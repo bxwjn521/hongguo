@@ -500,6 +500,18 @@ object ApiClient {
         return parseDramaArray(json.optJSONArray("results"))
     }
 
+    suspend fun toggleReservation(seriesId: String, reserved: Boolean): Boolean {
+        val json = postJson(
+            "/api/reservations",
+            JSONObject().put("seriesId", seriesId).put("reserved", reserved),
+            timeoutSeconds = 20
+        )
+        if (json.optBoolean("success", true) == false) {
+            throw ApiException(json.optString("error").ifBlank { if (reserved) "预约失败" else "取消预约失败" })
+        }
+        return json.optBoolean("reserved", reserved)
+    }
+
     private suspend fun <T> runBlockingIo(block: () -> T): T = withContext(Dispatchers.IO) { block() }
 
     private fun optNullableString(obj: JSONObject, key: String): String? =

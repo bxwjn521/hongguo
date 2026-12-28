@@ -75,6 +75,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
@@ -259,6 +260,8 @@ fun PlayerScreen(
     var relatedItems by remember { mutableStateOf<List<RelatedSeason>>(emptyList()) }
     var relatedLoading by remember { mutableStateOf(false) }
     var relatedError by remember { mutableStateOf<String?>(null) }
+    var reservedSeriesIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var reservationBusyId by remember { mutableStateOf("") }
 
     var clockText by remember { mutableStateOf("") }
     var netSpeedMb by remember { mutableStateOf(0.0) }
@@ -589,17 +592,55 @@ fun PlayerScreen(
         }
     }
 
-    fun openRelated(item: RelatedSeason) {
-        if (item.seriesId.isBlank() || item.seriesId == currentDetail.seriesId || item.upcoming) return
+    fun toggleRelatedReservation(item: RelatedSeason) {
+        val id = item.seriesId.trim()
+        if (id.isBlank() || reservationBusyId.isNotBlank()) return
+        if (!signedIn) {
+            episodeSwitchHint = ""
+            osdText = "请先登录红果账号"
+            return
+        }
+        reservationBusyId = id
+        val target = id !in reservedSeriesIds
+        // 立即更新卡片预约状态，后台提交，失败回滚
+        reservedSeriesIds = if (target) reservedSeriesIds + id else reservedSeriesIds - id
+        episodeSwitchHint = ""
+        osdText = if (target) "预约成功" else "已取消预约"
         scope.launch {
-            val newDetail = runCatching { ApiClient.getSeriesDetail(item.seriesId) }.getOrNull() ?: return@launch
-            val first = newDetail.episodes.firstOrNull() ?: return@launch
-            sidebarMode = PlayerSidebar.NONE
-            sidebarHasFocus = false
-            relatedItems = emptyList()
+            val result = runCatching { ApiClient.toggleReservation(id, target) }
+            reservationBusyId = ""
+            result.onSuccess { actual ->
+                reservedSeriesIds = if (actual) reservedSeriesIds + id else reservedSeriesIds - id
+            }.onFailure { err ->
+                reservedSeriesIds = if (target) reservedSeriesIds - id else reservedSeriesIds + id
+                episodeSwitchHint = ""
+                osdText = err.message ?: "预约操作失败"
+            }
+        }
+    }
+
+    fun openRelated(item: RelatedSeason) {
+        val id = item.seriesId.trim()
+        if (id.isBlank() || id == currentDetail.seriesId) return
+        if (item.upcoming) {
+            toggleRelatedReservation(item)
+            return
+        }
+        scope.launch {
+            val newDetail = runCatching { ApiClient.getSeriesDetail(id) }.getOrNull() ?: return@launch
+            val savedIndex = newDetail.savedEpisodeIndex
+            val target = newDetail.episodes.firstOrNull { it.index == savedIndex }
+                ?: newDetail.episodes.firstOrNull()
+                ?: return@launch
+            val savedPosMs = if (target.index == savedIndex && newDetail.savedPositionSec > 0.0) {
+                (newDetail.savedPositionSec * 1000.0).toLong()
+            } else {
+                -1L
+            }
+            // 选中相关剧集立即在左侧播放；保留相关剧集侧边栏不关闭，焦点留在原卡片
+            pendingSeekMs = savedPosMs
             currentDetail = newDetail
-            currentEpisodeIndex = first.index
-            focusAfter(relatedFocus, 100)
+            currentEpisodeIndex = target.index
         }
     }
 
@@ -862,21 +903,32 @@ fun PlayerScreen(
         commentsLoading = false
     }
 
-    LaunchedEffect(sidebarMode, currentDetail.seriesId) {
+    LaunchedEffect(sidebarMode) {
         if (sidebarMode != PlayerSidebar.RELATED) return@LaunchedEffect
+        val detailSnap = currentDetail
         val self = RelatedSeason(
-            seriesId = currentDetail.seriesId,
-            title = currentDetail.title,
-            cover = currentDetail.cover,
-            episodeCount = currentDetail.total,
+            seriesId = detailSnap.seriesId,
+            title = detailSnap.title,
+            cover = detailSnap.cover,
+            episodeCount = detailSnap.total,
             seasonIndex = 0,
-            seasonLabel = "当前",
+            seasonLabel = "",
             upcoming = false
         )
         relatedItems = listOf(self)
         relatedLoading = true
         relatedError = null
-        val result = runCatching { ApiClient.getRelatedSeasons(currentDetail.seriesId) }
+        if (signedIn) {
+            scope.launch {
+                val list = runCatching { ApiClient.getReservations(false) }.getOrNull()
+                if (list != null && sidebarMode == PlayerSidebar.RELATED) {
+                    reservedSeriesIds = list.map { it.seriesId }.toSet()
+                }
+            }
+        } else {
+            reservedSeriesIds = emptySet()
+        }
+        val result = runCatching { ApiClient.getRelatedSeasons(detailSnap.seriesId) }
         if (sidebarMode == PlayerSidebar.RELATED) {
             result.onSuccess { list ->
                 relatedItems = listOf(self) + list.filter { it.seriesId != self.seriesId }
@@ -1068,11 +1120,12 @@ fun PlayerScreen(
                 }
             }
     ) {
+        val uiScale = playerUiScale()
         val sidebarOpen = sidebarMode != PlayerSidebar.NONE
         val sidebarWidth = 430.dp
         val videoAreaWidth = if (sidebarOpen) (maxWidth - sidebarWidth).coerceAtLeast(360.dp) else maxWidth
         val compactControls = sidebarOpen
-        val controlGap = if (compactControls) 4.dp else 8.dp
+        val controlGap = (if (compactControls) 4f else 8f).let { it * uiScale }.dp
         val controlFontSize = if (compactControls) 11 else 14
         val controlHPad = if (compactControls) 6 else 14
         val controlVPad = if (compactControls) 7 else 8
@@ -1139,46 +1192,62 @@ fun PlayerScreen(
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
                     .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xDD000000))))
-                    .padding(horizontal = if (compactControls) 20.dp else 40.dp, vertical = 18.dp)
+                    .padding(
+                        horizontal = ((if (compactControls) 20f else 40f) * uiScale).dp,
+                        vertical = (18f * uiScale).dp
+                    )
             ) {
-                Text(
-                    text = "${currentDetail.title}  第 ${episode?.index ?: currentEpisodeIndex} 集 / 共 ${currentDetail.total} 集",
-                    color = Color.White,
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Spacer(Modifier.height(6.dp))
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy((2f * uiScale).dp)
+                ) {
+                    Text(
+                        text = "第 ${episode?.index ?: currentEpisodeIndex} 集 / 共 ${currentDetail.total} 集",
+                        color = Color.White,
+                        fontSize = (24f * uiScale).sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
+                    )
+                    Text(
+                        text = currentDetail.title,
+                        color = Color.White,
+                        fontSize = (28f * uiScale).sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Spacer(Modifier.height((6f * uiScale).dp))
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(16.dp)
+                    horizontalArrangement = Arrangement.spacedBy((16f * uiScale).dp)
                 ) {
                     val playStateText = when {
                         isBuffering -> "缓冲中"
                         isPlaying -> "播放中"
                         else -> "已暂停"
                     }
-                    Text(playStateText, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    Text(playStateText, color = Color.White, fontSize = (14f * uiScale).sp, fontWeight = FontWeight.SemiBold)
                     Text(
                         "${formatPlayerTime(currentPositionMs)} / ${formatPlayerTime(durationMs)}",
                         color = Color(0xFFE5E7EB),
-                        fontSize = 14.sp
+                        fontSize = (14f * uiScale).sp
                     )
                     Text(
                         if (videoWidth > 0 && videoHeight > 0) "${videoWidth}×${videoHeight}" else "分辨率 --",
                         color = Color(0xFFE5E7EB),
-                        fontSize = 14.sp
+                        fontSize = (14f * uiScale).sp
                     )
-                    Text("${playbackRateLabel}X", color = Color(0xFFE5E7EB), fontSize = 14.sp)
+                    Text("${playbackRateLabel}X", color = Color(0xFFE5E7EB), fontSize = (14f * uiScale).sp)
                 }
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height((8f * uiScale).dp))
                 PlayerProgressBar(
                     positionMs = currentPositionMs,
                     bufferedMs = bufferedPositionMs,
-                    durationMs = durationMs
+                    durationMs = durationMs,
+                    scale = uiScale
                 )
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height((10f * uiScale).dp))
                 Box(modifier = Modifier.fillMaxWidth()) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -1352,16 +1421,16 @@ fun PlayerScreen(
                 }
 
                 if (episodePanelOpen) {
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height((10f * uiScale).dp))
                     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                         LazyVerticalGrid(
                             columns = GridCells.Fixed(10),
                             state = episodeGridState,
                             modifier = Modifier
-                                .width(if (compactControls) 460.dp else 720.dp)
-                                .height(92.dp),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                .width(((if (compactControls) 460f else 720f) * uiScale).dp)
+                                .height((92f * uiScale).dp),
+                            horizontalArrangement = Arrangement.spacedBy((6f * uiScale).dp),
+                            verticalArrangement = Arrangement.spacedBy((6f * uiScale).dp)
                         ) {
                             items(
                                 count = currentDetail.episodes.size,
@@ -1373,7 +1442,7 @@ fun PlayerScreen(
                                     label = "${ep.index}",
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .height(40.dp)
+                                        .height((40f * uiScale).dp)
                                         .focusRequester(fr),
                                     selected = ep.index == currentEpisodeIndex,
                                     fontSize = 13,
@@ -1393,18 +1462,18 @@ fun PlayerScreen(
         }
 
         if (controlsVisible) {
-        val popupShape = RoundedCornerShape(14.dp)
+        val popupShape = RoundedCornerShape((14f * uiScale).dp)
                         if (speedMenuOpen) {
                             Row(
                                 modifier = Modifier
                                 .align(Alignment.BottomCenter)
-                                .padding(bottom = if (compactControls) 62.dp else 66.dp)
+                                .padding(bottom = ((if (compactControls) 62f else 66f) * uiScale).dp)
                                     .anchoredAbove(speedAnchorX)
-                                    .shadow(14.dp, popupShape)
+                                    .shadow((14f * uiScale).dp, popupShape)
                                     .clip(popupShape)
                                     .background(Color(0xF21B1D27))
                                     .border(1.dp, Color(0x55FFFFFF), popupShape)
-                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    .padding(horizontal = (10f * uiScale).dp, vertical = (8f * uiScale).dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 SPEED_OPTIONS.forEachIndexed { index, rate ->
@@ -1425,13 +1494,13 @@ fun PlayerScreen(
                             Row(
                                 modifier = Modifier
                                 .align(Alignment.BottomCenter)
-                                .padding(bottom = if (compactControls) 62.dp else 66.dp)
+                                .padding(bottom = ((if (compactControls) 62f else 66f) * uiScale).dp)
                                     .anchoredAbove(qualityAnchorX)
-                                    .shadow(14.dp, popupShape)
+                                    .shadow((14f * uiScale).dp, popupShape)
                                     .clip(popupShape)
                                     .background(Color(0xF21B1D27))
                                     .border(1.dp, Color(0x55FFFFFF), popupShape)
-                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    .padding(horizontal = (10f * uiScale).dp, vertical = (8f * uiScale).dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 QUALITY_OPTIONS.forEachIndexed { index, option ->
@@ -1452,22 +1521,22 @@ fun PlayerScreen(
                             Column(
                                 modifier = Modifier
                                     .align(Alignment.BottomCenter)
-                                    .padding(bottom = if (compactControls) 62.dp else 66.dp)
+                                    .padding(bottom = ((if (compactControls) 62f else 66f) * uiScale).dp)
                                     .anchoredAbove(danmakuAnchorX)
-                                    .width(340.dp)
-                                    .shadow(14.dp, popupShape)
+                                    .width((340f * uiScale).dp)
+                                    .shadow((14f * uiScale).dp, popupShape)
                                     .clip(popupShape)
                                     .background(Color(0xF21B1D27))
                                     .border(1.dp, Color(0x55FFFFFF), popupShape)
-                                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                                    .padding(horizontal = (14f * uiScale).dp, vertical = (12f * uiScale).dp),
+                                verticalArrangement = Arrangement.spacedBy((10f * uiScale).dp)
                             ) {
-                                Text("弹幕设置", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                                Text("弹幕设置", color = Color.White, fontSize = (15f * uiScale).sp, fontWeight = FontWeight.Bold)
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    horizontalArrangement = Arrangement.spacedBy((8f * uiScale).dp)
                                 ) {
-                                    Text("弹幕", color = TextSub, fontSize = 13.sp, modifier = Modifier.width(64.dp))
+                                    Text("弹幕", color = TextSub, fontSize = (13f * uiScale).sp, modifier = Modifier.width((64f * uiScale).dp))
                                     DanmakuOptionButton(
                                         key = "toggle",
                                         label = if (danmakuEnabled) "已开启" else "已关闭",
@@ -1478,9 +1547,9 @@ fun PlayerScreen(
                                 }
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    horizontalArrangement = Arrangement.spacedBy((8f * uiScale).dp)
                                 ) {
-                                    Text("显示行数", color = TextSub, fontSize = 13.sp, modifier = Modifier.width(64.dp))
+                                    Text("显示行数", color = TextSub, fontSize = (13f * uiScale).sp, modifier = Modifier.width((64f * uiScale).dp))
                                     listOf(1, 3, 5).forEach { n ->
                                         DanmakuOptionButton(
                                             key = "rows$n",
@@ -1493,9 +1562,9 @@ fun PlayerScreen(
                                 }
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    horizontalArrangement = Arrangement.spacedBy((8f * uiScale).dp)
                                 ) {
-                                    Text("滚动速度", color = TextSub, fontSize = 13.sp, modifier = Modifier.width(64.dp))
+                                    Text("滚动速度", color = TextSub, fontSize = (13f * uiScale).sp, modifier = Modifier.width((64f * uiScale).dp))
                                     listOf("fast" to "快", "medium" to "中", "slow" to "慢").forEach { (value, label) ->
                                         DanmakuOptionButton(
                                             key = "speed$value",
@@ -1508,9 +1577,9 @@ fun PlayerScreen(
                                 }
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    horizontalArrangement = Arrangement.spacedBy((8f * uiScale).dp)
                                 ) {
-                                    Text("不透明度", color = TextSub, fontSize = 13.sp, modifier = Modifier.width(64.dp))
+                                    Text("不透明度", color = TextSub, fontSize = (13f * uiScale).sp, modifier = Modifier.width((64f * uiScale).dp))
                                     DanmakuOptionButton(
                                         key = "opacityDown",
                                         label = "降低",
@@ -1520,9 +1589,9 @@ fun PlayerScreen(
                                     Text(
                                         "${Math.round(danmakuOpacity * 100)}%",
                                         color = Color.White,
-                                        fontSize = 13.sp,
+                                        fontSize = (13f * uiScale).sp,
                                         textAlign = TextAlign.Center,
-                                        modifier = Modifier.width(44.dp)
+                                        modifier = Modifier.width((44f * uiScale).dp)
                                     )
                                     DanmakuOptionButton(
                                         key = "opacityUp",
@@ -1532,29 +1601,29 @@ fun PlayerScreen(
                                     )
                                 }
                                 if (danmakuNotice.isNotBlank()) {
-                                    Text(danmakuNotice, color = Color(0xFFFFB4AB), fontSize = 12.sp)
+                                    Text(danmakuNotice, color = Color(0xFFFFB4AB), fontSize = (12f * uiScale).sp)
                                 }
                             }
                         } else if (settingsPanelOpen) {
                             Column(
                                 modifier = Modifier
                                     .align(Alignment.BottomCenter)
-                                    .padding(bottom = if (compactControls) 62.dp else 66.dp)
+                                    .padding(bottom = ((if (compactControls) 62f else 66f) * uiScale).dp)
                                     .anchoredAbove(settingsAnchorX)
-                                    .width(260.dp)
-                                    .shadow(14.dp, popupShape)
+                                    .width((260f * uiScale).dp)
+                                    .shadow((14f * uiScale).dp, popupShape)
                                     .clip(popupShape)
                                     .background(Color(0xF21B1D27))
                                     .border(1.dp, Color(0x55FFFFFF), popupShape)
-                                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                                    .padding(horizontal = (14f * uiScale).dp, vertical = (12f * uiScale).dp),
+                                verticalArrangement = Arrangement.spacedBy((10f * uiScale).dp)
                             ) {
-                                Text("显示设置", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                                Text("显示设置", color = Color.White, fontSize = (15f * uiScale).sp, fontWeight = FontWeight.Bold)
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    horizontalArrangement = Arrangement.spacedBy((8f * uiScale).dp)
                                 ) {
-                                    Text("时间", color = TextSub, fontSize = 13.sp, modifier = Modifier.width(64.dp))
+                                    Text("时间", color = TextSub, fontSize = (13f * uiScale).sp, modifier = Modifier.width((64f * uiScale).dp))
                                     DanmakuOptionButton(
                                         key = "clockToggle",
                                         label = if (showClock) "显示" else "隐藏",
@@ -1565,9 +1634,9 @@ fun PlayerScreen(
                                 }
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    horizontalArrangement = Arrangement.spacedBy((8f * uiScale).dp)
                                 ) {
-                                    Text("网速", color = TextSub, fontSize = 13.sp, modifier = Modifier.width(64.dp))
+                                    Text("网速", color = TextSub, fontSize = (13f * uiScale).sp, modifier = Modifier.width((64f * uiScale).dp))
                                     DanmakuOptionButton(
                                         key = "netToggle",
                                         label = if (showNetSpeed) "显示" else "隐藏",
@@ -1665,6 +1734,8 @@ fun PlayerScreen(
                 currentSeriesId = currentDetail.seriesId,
                 loading = relatedLoading,
                 error = relatedError,
+                reservedSeriesIds = reservedSeriesIds,
+                reservationBusyId = reservationBusyId,
                 focusRequesters = relatedItemFocus,
                 focusRequestTick = sidebarRefocusTick,
                 onSidebarFocusChanged = { sidebarHasFocus = it },
@@ -1673,6 +1744,15 @@ fun PlayerScreen(
             PlayerSidebar.NONE -> Unit
         }
     }
+}
+
+// 以模拟器 1920x1080@280dpi（约 1097x617dp）为基准，按屏幕尺寸比例缩放控制栏元素
+@Composable
+private fun playerUiScale(): Float {
+    val cfg = LocalConfiguration.current
+    val sw = cfg.screenWidthDp.toFloat().takeIf { it > 0f } ?: 1097f
+    val sh = cfg.screenHeightDp.toFloat().takeIf { it > 0f } ?: 617f
+    return minOf(sw / 1097f, sh / 617f).coerceIn(0.75f, 2.5f)
 }
 
 // 让弹窗水平居中显示在对应按钮上方（靠近屏幕边缘时自动夹紧到屏幕内）
@@ -1696,9 +1776,10 @@ private fun PlayerPlayPauseButton(
 ) {
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
-    val height = if (compact) 36.dp else 40.dp
-    val width = if (compact) 46.dp else 56.dp
-    val iconSize = if (compact) 16.dp else 18.dp
+    val scale = playerUiScale()
+    val height = ((if (compact) 36f else 40f) * scale).dp
+    val width = ((if (compact) 46f else 56f) * scale).dp
+    val iconSize = ((if (compact) 16f else 18f) * scale).dp
     Box(
         modifier = modifier
             .graphicsLayer {
@@ -1708,12 +1789,12 @@ private fun PlayerPlayPauseButton(
             }
             .height(height)
             .width(width)
-            .clip(RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape((10f * scale).dp))
             .background(if (focused) CardBgHover else Color(0xCC1B1D27))
             .border(
-                width = if (focused) 2.5.dp else 1.dp,
+                width = if (focused) (2.5f * scale).dp else 1.dp,
                 color = if (focused) Color.White else Color(0x44FFFFFF),
-                shape = RoundedCornerShape(10.dp)
+                shape = RoundedCornerShape((10f * scale).dp)
             )
             .clickable(
                 interactionSource = interaction,
@@ -1764,8 +1845,9 @@ private fun PlayerFavoriteButton(
 ) {
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
-    val buttonSize = if (compact) 36.dp else 40.dp
-    val iconSize = if (compact) 18.dp else 22.dp
+    val scale = playerUiScale()
+    val buttonSize = ((if (compact) 36f else 40f) * scale).dp
+    val iconSize = ((if (compact) 18f else 22f) * scale).dp
     Box(
         modifier = modifier
             .graphicsLayer {
@@ -1777,7 +1859,7 @@ private fun PlayerFavoriteButton(
             .clip(CircleShape)
             .background(if (focused) CardBgHover else Color(0xCC1B1D27))
             .border(
-                width = if (focused) 2.5.dp else 1.dp,
+                width = if (focused) (2.5f * scale).dp else 1.dp,
                 color = if (focused) Color.White else Color(0x44FFFFFF),
                 shape = CircleShape
             )
@@ -1830,6 +1912,7 @@ private fun PlayerControlButton(
     horizontalPadding: Int = 14,
     verticalPadding: Int = 8
 ) {
+    val scale = playerUiScale()
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
     Box(
@@ -1839,7 +1922,7 @@ private fun PlayerControlButton(
                 scaleX = s
                 scaleY = s
             }
-            .clip(RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape((10f * scale).dp))
             .background(
                 when {
                     focused -> CardBgHover
@@ -1848,22 +1931,22 @@ private fun PlayerControlButton(
                 }
             )
             .border(
-                width = if (focused) 2.5.dp else 1.dp,
+                width = if (focused) (2.5f * scale).dp else 1.dp,
                 color = if (focused) Color.White else Color(0x44FFFFFF),
-                shape = RoundedCornerShape(10.dp)
+                shape = RoundedCornerShape((10f * scale).dp)
             )
             .clickable(
                 interactionSource = interaction,
                 indication = null,
                 onClick = onClick
             )
-            .padding(horizontal = horizontalPadding.dp, vertical = verticalPadding.dp),
+            .padding(horizontal = (horizontalPadding * scale).dp, vertical = (verticalPadding * scale).dp),
         contentAlignment = Alignment.Center
     ) {
         Text(
             text = label,
             color = Color.White,
-            fontSize = fontSize.sp,
+            fontSize = (fontSize * scale).sp,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
             textAlign = TextAlign.Center
@@ -1896,12 +1979,13 @@ private fun PlayerProgressBar(
     positionMs: Long,
     bufferedMs: Long,
     durationMs: Long,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    scale: Float = 1f
 ) {
     val fraction = if (durationMs > 0L) (positionMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f
     val bufferedFraction = if (durationMs > 0L) (bufferedMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f
-    BoxWithConstraints(modifier = modifier.fillMaxWidth().height(18.dp)) {
-        val trackHeight = 5.dp
+    BoxWithConstraints(modifier = modifier.fillMaxWidth().height((18f * scale).dp)) {
+        val trackHeight = (5f * scale).dp
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1929,8 +2013,8 @@ private fun PlayerProgressBar(
         Box(
             modifier = Modifier
                 .align(Alignment.CenterStart)
-                .offset(x = (maxWidth * fraction - 6.dp).coerceAtLeast(0.dp))
-                .size(12.dp)
+                .offset(x = (maxWidth * fraction - (6f * scale).dp).coerceAtLeast(0.dp))
+                .size((12f * scale).dp)
                 .clip(RoundedCornerShape(999.dp))
                 .background(Color.White)
         )
@@ -2573,6 +2657,8 @@ private fun PlayerRelatedSidebar(
     currentSeriesId: String,
     loading: Boolean,
     error: String?,
+    reservedSeriesIds: Set<String>,
+    reservationBusyId: String,
     focusRequesters: MutableMap<String, FocusRequester>,
     focusRequestTick: Int,
     onSidebarFocusChanged: (Boolean) -> Unit,
@@ -2680,6 +2766,8 @@ private fun PlayerRelatedSidebar(
                     PlayerRelatedCard(
                         item = item,
                         isSelf = item.seriesId == currentSeriesId,
+                        reserved = item.seriesId in reservedSeriesIds,
+                        reservationBusy = reservationBusyId == item.seriesId,
                         focusRequester = fr,
                         onFocused = { focusedIndex = index },
                         onClick = { onOpen(item) }
@@ -2694,60 +2782,94 @@ private fun PlayerRelatedSidebar(
 private fun PlayerRelatedCard(
     item: RelatedSeason,
     isSelf: Boolean,
+    reserved: Boolean,
+    reservationBusy: Boolean,
     focusRequester: FocusRequester,
     onFocused: () -> Unit,
     onClick: () -> Unit
 ) {
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
-    val clickable = !isSelf && !item.upcoming && item.seriesId.isNotBlank()
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .focusRequester(focusRequester)
-            .onFocusChanged { if (it.isFocused) onFocused() }
-            .clip(RoundedCornerShape(10.dp))
-            .background(if (focused) CardBgHover else Color(0xCC1B1D27))
-            .border(
-                width = if (focused) 2.5.dp else 1.dp,
-                color = if (focused) Color.White else Color(0x22FFFFFF),
-                shape = RoundedCornerShape(10.dp)
-            )
-            .clickable(
-                interactionSource = interaction,
-                indication = null,
-                onClick = { if (clickable) onClick() }
-            )
-            .padding(10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        AsyncImage(
-            model = item.cover,
-            contentDescription = item.title,
-            contentScale = ContentScale.Crop,
+    val clickable = !isSelf && item.seriesId.isNotBlank()
+    Box(modifier = Modifier.fillMaxWidth()) {
+        Row(
             modifier = Modifier
-                .width(58.dp)
-                .height(78.dp)
-                .clip(RoundedCornerShape(8.dp))
-                .background(Color(0xFF222530))
-        )
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(
-                text = item.title,
-                color = TextMain,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
+                .fillMaxWidth()
+                .focusRequester(focusRequester)
+                .onFocusChanged { if (it.isFocused) onFocused() }
+                .clip(RoundedCornerShape(10.dp))
+                .background(if (focused) CardBgHover else Color(0xCC1B1D27))
+                .border(
+                    width = if (focused) 2.5.dp else 1.dp,
+                    color = if (focused) Color.White else Color(0x22FFFFFF),
+                    shape = RoundedCornerShape(10.dp)
+                )
+                .clickable(
+                    interactionSource = interaction,
+                    indication = null,
+                    onClick = { if (clickable) onClick() }
+                )
+                .padding(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            AsyncImage(
+                model = item.cover,
+                contentDescription = item.title,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .width(58.dp)
+                    .height(78.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Color(0xFF222530))
             )
-            val subtitle = when {
-                isSelf -> "当前播放 · 共 ${item.episodeCount} 集"
-                item.upcoming -> "未上线"
-                item.seasonLabel.isNotBlank() -> "${item.seasonLabel} · 共 ${item.episodeCount} 集"
-                else -> "共 ${item.episodeCount} 集"
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = if (item.upcoming) 64.dp else 0.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = item.title,
+                    color = TextMain,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                val subtitle = when {
+                    isSelf -> "当前播放 · 共 ${item.episodeCount} 集"
+                    item.upcoming && item.seasonLabel.isNotBlank() -> "${item.seasonLabel} · 未上线"
+                    item.upcoming -> "未上线"
+                    item.seasonLabel.isNotBlank() -> "${item.seasonLabel} · 共 ${item.episodeCount} 集"
+                    else -> "共 ${item.episodeCount} 集"
+                }
+                Text(subtitle, color = TextSub, fontSize = 12.sp)
             }
-            Text(subtitle, color = TextSub, fontSize = 12.sp)
+        }
+        if (item.upcoming) {
+            val label = when {
+                reservationBusy -> "处理中..."
+                reserved -> "已预约"
+                else -> "预约"
+            }
+            Text(
+                text = label,
+                color = if (reserved) Color.White else Color(0xFFFFD0D8),
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 10.dp, bottom = 10.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(if (reserved) Accent else Color(0x33FFFFFF))
+                    .border(
+                        1.dp,
+                        if (reserved) Color(0x66FFFFFF) else Color(0x44FFFFFF),
+                        RoundedCornerShape(999.dp)
+                    )
+                    .padding(horizontal = 10.dp, vertical = 4.dp)
+            )
         }
     }
 }

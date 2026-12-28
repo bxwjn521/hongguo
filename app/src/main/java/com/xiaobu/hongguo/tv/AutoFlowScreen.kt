@@ -6,6 +6,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -617,28 +618,28 @@ fun AutoFlowTabContent(
                 .align(Alignment.TopStart)
                 .padding(start = 16.dp, top = 96.dp)
         ) {
-            Row(
+            Column(
                 modifier = Modifier
+                    .widthIn(max = 640.dp)
                     .clip(RoundedCornerShape(999.dp))
                     .background(Color(0x80FFFAF0))
                     .border(2.dp, Color(0x59FFFFFF), RoundedCornerShape(999.dp))
-                    .padding(horizontal = 22.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .padding(horizontal = 24.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 Text(
                     detail?.title ?: drama?.title ?: "加载中...",
                     color = Color(0xFF1C1F24),
-                    fontSize = 20.sp,
+                    fontSize = 24.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                Spacer(Modifier.width(12.dp))
                 val total = detail?.total ?: drama?.episodeCount ?: 0
                 Text(
                     if (total > 0) "第 $currentEpisodeIndex 集 / 共 $total 集" else "第 $currentEpisodeIndex 集",
                     color = Color(0xCC1C1F24),
-                    fontSize = 16.sp
+                    fontSize = 20.sp
                 )
             }
             val badge = detail?.badge ?: drama?.badge
@@ -657,19 +658,18 @@ fun AutoFlowTabContent(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .padding(end = 18.dp, bottom = 18.dp)
-                    .widthIn(max = 520.dp)
+                    .widthIn(max = 328.dp)
                     .clip(RoundedCornerShape(24.dp))
                     .background(Color(0x80FFFAF0))
                     .border(1.5.dp, Color(0x59FFFFFF), RoundedCornerShape(24.dp))
                     .padding(horizontal = 24.dp, vertical = 16.dp)
             ) {
                 Text(
-                    intro,
+                    intro.chunked(15).joinToString("\n"),
                     color = Color(0xFF1C1F24),
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
+                    fontSize = 18.sp,
+                    lineHeight = 26.sp,
+                    fontWeight = FontWeight.Medium
                 )
             }
         }
