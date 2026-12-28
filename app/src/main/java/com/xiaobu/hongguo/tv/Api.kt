@@ -165,6 +165,7 @@ object ApiClient {
 
     @Volatile
     private var deviceId: String = ""
+    private var deviceName: String = ""
 
     @Volatile
     private var accountToken: String = ""
@@ -178,6 +179,10 @@ object ApiClient {
         deviceId = id.trim()
     }
 
+    fun setDeviceName(name: String) {
+        deviceName = name.trim()
+    }
+
     fun setAccountToken(token: String) {
         accountToken = token.trim()
     }
@@ -186,6 +191,7 @@ object ApiClient {
 
     private fun okhttp3.Request.Builder.withClientHeaders(): okhttp3.Request.Builder {
         if (deviceId.isNotBlank()) header("X-Device-Id", deviceId)
+        if (deviceName.isNotBlank()) header("X-Device-Name", encodeUrl(deviceName))
         header("X-Client-Type", "android")
         if (accountToken.isNotBlank()) header("Authorization", "Bearer $accountToken")
         return this
@@ -491,13 +497,6 @@ object ApiClient {
     suspend fun logoutAccount(): Boolean =
         runCatching { postJson("/api/auth/logout", timeoutSeconds = 12) }.isSuccess
 
-    suspend fun getPreferences(): JSONObject =
-        getJson("/api/preferences", timeoutSeconds = 8)
-
-    suspend fun savePreferences(updates: JSONObject) {
-        runCatching { postJson("/api/preferences", updates, timeoutSeconds = 8) }
-    }
-
     suspend fun getAccountFavorites(): List<Drama> {
         val json = getJson("/api/account/favorites", timeoutSeconds = 30)
         return parseDramaArray(json.optJSONArray("results"))
@@ -798,7 +797,8 @@ object ApiClient {
         episodeIndex: Int,
         vid: String,
         positionSec: Double,
-        durationSec: Double
+        durationSec: Double,
+        episodeCount: Int = 0
     ): Boolean = runBlockingIo {
         val payload = JSONObject()
             .put("series_id", seriesId)
@@ -823,6 +823,27 @@ object ApiClient {
     suspend fun getHistory(): List<Drama> {
         val text = getJsonArrayText("/api/history")
         return parseDramaArray(JSONArray(text))
+    }
+
+    suspend fun reportPresence(
+        seriesId: String,
+        seriesTitle: String,
+        episodeIndex: Int,
+        episodeCount: Int,
+        playing: Boolean
+    ) {
+        runCatching {
+            postJson(
+                "/api/presence",
+                JSONObject()
+                    .put("series_id", seriesId)
+                    .put("series_title", seriesTitle)
+                    .put("episode_index", episodeIndex)
+                    .put("episode_count", episodeCount)
+                    .put("playing", playing),
+                timeoutSeconds = 6
+            )
+        }
     }
 
     suspend fun getFavorites(): List<Drama> {

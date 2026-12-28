@@ -207,7 +207,8 @@ fun AutoFlowTabContent(
                 episodeIndex = ep.index,
                 vid = ep.vid,
                 positionSec = posMs / 1000.0,
-                durationSec = durMs / 1000.0
+                durationSec = durMs / 1000.0,
+                episodeCount = d.total
             )
         }
     }
@@ -355,9 +356,17 @@ fun AutoFlowTabContent(
                     episodeIndex = ep.index,
                     vid = ep.vid,
                     positionSec = posMs / 1000.0,
-                    durationSec = durMs / 1000.0
+                    durationSec = durMs / 1000.0,
+                    episodeCount = d.total
                 )
             }
+            ApiClient.reportPresence(
+                seriesId = d.seriesId,
+                seriesTitle = d.title,
+                episodeIndex = epIdx,
+                episodeCount = d.total,
+                playing = exoPlayer.isPlaying
+            )
             delay(2000)
         }
     }

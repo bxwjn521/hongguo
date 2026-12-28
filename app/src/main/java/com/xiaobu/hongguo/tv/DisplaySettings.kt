@@ -14,6 +14,7 @@ object DisplaySettings {
     private const val KEY_SHOW_NET_SPEED = "show_net_speed"
     private const val KEY_SHOW_HOME_INTRO = "show_home_intro"
     private const val KEY_SHOW_HOME_EPISODE_INFO = "show_home_episode_info"
+    private const val KEY_SHOW_ACCOUNT = "show_account"
 
     private var appContext: Context? = null
 
@@ -25,6 +26,8 @@ object DisplaySettings {
         private set
     var showHomeEpisodeInfo by mutableStateOf(true)
         private set
+    var showAccount by mutableStateOf(true)
+        private set
 
     fun init(context: Context) {
         appContext = context.applicationContext
@@ -33,6 +36,7 @@ object DisplaySettings {
         showNetSpeed = prefs.getBoolean(KEY_SHOW_NET_SPEED, true)
         showHomeIntro = prefs.getBoolean(KEY_SHOW_HOME_INTRO, true)
         showHomeEpisodeInfo = prefs.getBoolean(KEY_SHOW_HOME_EPISODE_INFO, true)
+        showAccount = prefs.getBoolean(KEY_SHOW_ACCOUNT, true)
     }
 
     fun updateShowClock(value: Boolean) {
@@ -53,6 +57,11 @@ object DisplaySettings {
     fun updateShowHomeEpisodeInfo(value: Boolean) {
         showHomeEpisodeInfo = value
         save(KEY_SHOW_HOME_EPISODE_INFO, value)
+    }
+
+    fun updateShowAccount(value: Boolean) {
+        showAccount = value
+        save(KEY_SHOW_ACCOUNT, value)
     }
 
     private fun save(key: String, value: Boolean) {

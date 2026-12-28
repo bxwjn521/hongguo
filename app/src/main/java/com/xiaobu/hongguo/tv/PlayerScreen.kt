@@ -48,6 +48,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -380,8 +381,9 @@ fun PlayerScreen(
 
     val danmakuEnabled = DanmakuSettings.enabled
     val danmakuRows = DanmakuSettings.rows
-    val danmakuSpeed = DanmakuSettings.speed
+    val danmakuScrollSeconds = DanmakuSettings.scrollSeconds
     val danmakuOpacity = DanmakuSettings.opacity
+    val danmakuFontSize = DanmakuSettings.fontSize
     val showClock = DisplaySettings.showClock
     val showNetSpeed = DisplaySettings.showNetSpeed
     var danmakuItems by remember { mutableStateOf<List<DanmakuItem>>(emptyList()) }
@@ -445,6 +447,59 @@ fun PlayerScreen(
     val speedOptionFocus = remember { mutableMapOf<String, FocusRequester>() }
     val qualityOptionFocus = remember { mutableMapOf<String, FocusRequester>() }
     val danmakuOptionFocus = remember { mutableMapOf<String, FocusRequester>() }
+    var focusedDanmakuKey by remember { mutableStateOf("toggle") }
+    val danmakuPanelRows = listOf(
+        listOf("toggle"),
+        listOf("rowsLess", "rowsMore"),
+        listOf("fontSmall", "fontBig"),
+        listOf("speedSlow", "speedFast"),
+        listOf("opacityDown", "opacityUp")
+    )
+    fun moveDanmakuFocus(key: Key) {
+        var rowIndex = 0
+        var colIndex = 0
+        danmakuPanelRows.forEachIndexed { r, row ->
+            val c = row.indexOf(focusedDanmakuKey)
+            if (c >= 0) {
+                rowIndex = r
+                colIndex = c
+            }
+        }
+        var targetRow = rowIndex
+        var targetCol = colIndex
+        when (key) {
+            Key.DirectionUp -> {
+                if (rowIndex <= 0) return
+                targetRow = rowIndex - 1
+                val targetRowSize = danmakuPanelRows[targetRow].size
+                targetCol = if (targetRowSize == 1) 0 else colIndex.coerceIn(0, targetRowSize - 1)
+            }
+            Key.DirectionDown -> {
+                if (rowIndex >= danmakuPanelRows.lastIndex) return
+                targetRow = rowIndex + 1
+                val targetRowSize = danmakuPanelRows[targetRow].size
+                targetCol = if (targetRowSize == 1) 0 else colIndex.coerceIn(0, targetRowSize - 1)
+            }
+            Key.DirectionLeft -> {
+                if (colIndex <= 0) return
+                targetCol = colIndex - 1
+            }
+            Key.DirectionRight -> {
+                if (colIndex >= danmakuPanelRows[rowIndex].lastIndex) return
+                targetCol = colIndex + 1
+            }
+            else -> return
+        }
+        val targetKey = danmakuPanelRows[targetRow][targetCol]
+        focusedDanmakuKey = targetKey
+        val requester = danmakuOptionFocus.getOrPut(targetKey) { FocusRequester() }
+        if (runCatching { requester.requestFocus() }.isFailure) {
+            scope.launch {
+                delay(30)
+                runCatching { requester.requestFocus() }
+            }
+        }
+    }
     val settingsOptionFocus = remember { mutableMapOf<String, FocusRequester>() }
     val commentItemFocus = remember { mutableMapOf<String, FocusRequester>() }
     val relatedItemFocus = remember { mutableMapOf<String, FocusRequester>() }
@@ -1061,9 +1116,17 @@ fun PlayerScreen(
                     episodeIndex = episode.index,
                     vid = episode.vid,
                     positionSec = positionSec,
-                    durationSec = durationSec
+                    durationSec = durationSec,
+                    episodeCount = detailNow.total
                 )
             }
+            ApiClient.reportPresence(
+                seriesId = detailNow.seriesId,
+                seriesTitle = detailNow.title,
+                episodeIndex = episode.index,
+                episodeCount = detailNow.total,
+                playing = exoPlayer.isPlaying
+            )
             delay(5000)
         }
     }
@@ -1221,8 +1284,13 @@ fun PlayerScreen(
 
     LaunchedEffect(danmakuPanelOpen) {
         if (danmakuPanelOpen) {
-            delay(100)
-            runCatching { danmakuOptionFocus.getOrPut("toggle") { FocusRequester() }.requestFocus() }
+            focusedDanmakuKey = "toggle"
+            delay(80)
+            val requester = danmakuOptionFocus.getOrPut("toggle") { FocusRequester() }
+            repeat(20) {
+                if (runCatching { requester.requestFocus() }.isSuccess) return@LaunchedEffect
+                delay(50)
+            }
         }
     }
 
@@ -1323,10 +1391,10 @@ fun PlayerScreen(
                                                 qualityOptionFocus.getOrPut(videoQuality) { FocusRequester() },
                                                 40
                                             )
-                                            danmakuPanelOpen -> focusAfter(
-                                                danmakuOptionFocus.getOrPut("toggle") { FocusRequester() },
-                                                40
-                                            )
+                                            danmakuPanelOpen -> {
+                                                focusedDanmakuKey = "toggle"
+                                                focusAfter(danmakuOptionFocus.getOrPut("toggle") { FocusRequester() }, 40)
+                                            }
                                             settingsPanelOpen -> focusAfter(
                                                 settingsOptionFocus.getOrPut("clockToggle") { FocusRequester() },
                                                 40
@@ -1388,8 +1456,9 @@ fun PlayerScreen(
                 exoPlayer = exoPlayer,
                 items = danmakuPool,
                 rows = danmakuRows,
-                speed = danmakuSpeed,
+                speedSeconds = danmakuScrollSeconds,
                 opacity = danmakuOpacity,
+                fontSize = danmakuFontSize,
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .padding(top = 52.dp)
@@ -1752,7 +1821,17 @@ fun PlayerScreen(
                                     .clip(popupShape)
                                     .background(Color(0xF21B1D27))
                                     .border(1.dp, Color(0x55FFFFFF), popupShape)
-                                    .padding(horizontal = (14f * uiScale).dp, vertical = (12f * uiScale).dp),
+                                    .padding(horizontal = (14f * uiScale).dp, vertical = (12f * uiScale).dp)
+                                    .onPreviewKeyEvent { event ->
+                                        if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                                        when (event.key) {
+                                            Key.DirectionLeft, Key.DirectionRight, Key.DirectionUp, Key.DirectionDown -> {
+                                                moveDanmakuFocus(event.key)
+                                                true
+                                            }
+                                            else -> false
+                                        }
+                                    },
                                 verticalArrangement = Arrangement.spacedBy((10f * uiScale).dp)
                             ) {
                                 Text("弹幕设置", color = Color.White, fontSize = (15f * uiScale).sp, fontWeight = FontWeight.Bold)
@@ -1766,6 +1845,7 @@ fun PlayerScreen(
                                         label = if (danmakuEnabled) "已开启" else "已关闭",
                                         selected = danmakuEnabled,
                                         focusMap = danmakuOptionFocus,
+                                        onFocused = { focusedDanmakuKey = "toggle" },
                                         onClick = { DanmakuSettings.updateEnabled(!danmakuEnabled) }
                                     )
                                 }
@@ -1774,30 +1854,81 @@ fun PlayerScreen(
                                     horizontalArrangement = Arrangement.spacedBy((8f * uiScale).dp)
                                 ) {
                                     Text("显示行数", color = TextSub, fontSize = (13f * uiScale).sp, modifier = Modifier.width((64f * uiScale).dp))
-                                    listOf(1, 3, 5).forEach { n ->
-                                        DanmakuOptionButton(
-                                            key = "rows$n",
-                                            label = "${n} 行",
-                                            selected = danmakuRows == n,
-                                            focusMap = danmakuOptionFocus,
-                                            onClick = { DanmakuSettings.updateRows(n) }
-                                        )
-                                    }
+                                    DanmakuOptionButton(
+                                        key = "rowsLess",
+                                        label = "少",
+                                        focusMap = danmakuOptionFocus,
+                                        onFocused = { focusedDanmakuKey = "rowsLess" },
+                                        onClick = { DanmakuSettings.updateRows(danmakuRows - 1) }
+                                    )
+                                    Text(
+                                        "${danmakuRows}行",
+                                        color = Color.White,
+                                        fontSize = (13f * uiScale).sp,
+                                        textAlign = TextAlign.Center,
+                                        modifier = Modifier.width((44f * uiScale).dp)
+                                    )
+                                    DanmakuOptionButton(
+                                        key = "rowsMore",
+                                        label = "多",
+                                        focusMap = danmakuOptionFocus,
+                                        onFocused = { focusedDanmakuKey = "rowsMore" },
+                                        onClick = { DanmakuSettings.updateRows(danmakuRows + 1) }
+                                    )
+                                }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy((8f * uiScale).dp)
+                                ) {
+                                    Text("字号", color = TextSub, fontSize = (13f * uiScale).sp, modifier = Modifier.width((64f * uiScale).dp))
+                                    DanmakuOptionButton(
+                                        key = "fontSmall",
+                                        label = "小",
+                                        focusMap = danmakuOptionFocus,
+                                        onFocused = { focusedDanmakuKey = "fontSmall" },
+                                        onClick = { DanmakuSettings.updateFontSize(danmakuFontSize - 1) }
+                                    )
+                                    Text(
+                                        "${danmakuFontSize}号",
+                                        color = Color.White,
+                                        fontSize = (13f * uiScale).sp,
+                                        textAlign = TextAlign.Center,
+                                        modifier = Modifier.width((44f * uiScale).dp)
+                                    )
+                                    DanmakuOptionButton(
+                                        key = "fontBig",
+                                        label = "大",
+                                        focusMap = danmakuOptionFocus,
+                                        onFocused = { focusedDanmakuKey = "fontBig" },
+                                        onClick = { DanmakuSettings.updateFontSize(danmakuFontSize + 1) }
+                                    )
                                 }
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy((8f * uiScale).dp)
                                 ) {
                                     Text("滚动速度", color = TextSub, fontSize = (13f * uiScale).sp, modifier = Modifier.width((64f * uiScale).dp))
-                                    listOf("fast" to "快", "medium" to "中", "slow" to "慢").forEach { (value, label) ->
-                                        DanmakuOptionButton(
-                                            key = "speed$value",
-                                            label = label,
-                                            selected = danmakuSpeed == value,
-                                            focusMap = danmakuOptionFocus,
-                                            onClick = { DanmakuSettings.updateSpeed(value) }
-                                        )
-                                    }
+                                    DanmakuOptionButton(
+                                        key = "speedSlow",
+                                        label = "慢",
+                                        focusMap = danmakuOptionFocus,
+                                        onFocused = { focusedDanmakuKey = "speedSlow" },
+                                        onClick = { DanmakuSettings.updateScrollSeconds(danmakuScrollSeconds + 1) }
+                                    )
+                                    Text(
+                                        "${danmakuScrollSeconds}秒",
+                                        color = Color.White,
+                                        fontSize = (13f * uiScale).sp,
+                                        textAlign = TextAlign.Center,
+                                        modifier = Modifier.width((44f * uiScale).dp)
+                                    )
+                                    DanmakuOptionButton(
+                                        key = "speedFast",
+                                        label = "快",
+                                        focusMap = danmakuOptionFocus,
+                                        onFocused = { focusedDanmakuKey = "speedFast" },
+                                        onClick = { DanmakuSettings.updateScrollSeconds(danmakuScrollSeconds - 1) }
+                                    )
                                 }
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
@@ -1806,9 +1937,10 @@ fun PlayerScreen(
                                     Text("不透明度", color = TextSub, fontSize = (13f * uiScale).sp, modifier = Modifier.width((64f * uiScale).dp))
                                     DanmakuOptionButton(
                                         key = "opacityDown",
-                                        label = "降低",
+                                        label = "低",
                                         focusMap = danmakuOptionFocus,
-                                        onClick = { DanmakuSettings.updateOpacity(danmakuOpacity - 0.1f) }
+                                        onFocused = { focusedDanmakuKey = "opacityDown" },
+                                        onClick = { DanmakuSettings.updateOpacity(danmakuOpacity - 0.01f) }
                                     )
                                     Text(
                                         "${Math.round(danmakuOpacity * 100)}%",
@@ -1819,9 +1951,10 @@ fun PlayerScreen(
                                     )
                                     DanmakuOptionButton(
                                         key = "opacityUp",
-                                        label = "提高",
+                                        label = "高",
                                         focusMap = danmakuOptionFocus,
-                                        onClick = { DanmakuSettings.updateOpacity(danmakuOpacity + 0.1f) }
+                                        onFocused = { focusedDanmakuKey = "opacityUp" },
+                                        onClick = { DanmakuSettings.updateOpacity(danmakuOpacity + 0.01f) }
                                     )
                                 }
                                 if (danmakuNotice.isNotBlank()) {
@@ -2330,13 +2463,58 @@ private fun PlayerControlButton(
     selected: Boolean = false,
     fontSize: Int = 14,
     horizontalPadding: Int = 14,
-    verticalPadding: Int = 8
+    verticalPadding: Int = 8,
+    repeatOnHold: Boolean = false
 ) {
     val scale = playerUiScale()
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
+    val repeatScope = rememberCoroutineScope()
+    val latestClick by rememberUpdatedState(onClick)
+    var repeatJob by remember { mutableStateOf<Job?>(null) }
+    DisposableEffect(Unit) {
+        onDispose { repeatJob?.cancel() }
+    }
     Box(
         modifier = modifier
+            .then(
+                if (repeatOnHold) {
+                    Modifier
+                        .onFocusChanged {
+                            if (!it.isFocused) {
+                                repeatJob?.cancel()
+                                repeatJob = null
+                            }
+                        }
+                        .onPreviewKeyEvent { event ->
+                            val isCenter = event.key == Key.DirectionCenter || event.key == Key.Enter || event.key == Key.Spacebar
+                            if (!isCenter) return@onPreviewKeyEvent false
+                            when (event.type) {
+                                KeyEventType.KeyDown -> {
+                                    if (repeatJob == null) {
+                                        latestClick()
+                                        repeatJob = repeatScope.launch {
+                                            delay(350)
+                                            while (isActive) {
+                                                latestClick()
+                                                delay(100)
+                                            }
+                                        }
+                                    }
+                                    true
+                                }
+                                KeyEventType.KeyUp -> {
+                                    repeatJob?.cancel()
+                                    repeatJob = null
+                                    true
+                                }
+                                else -> false
+                            }
+                        }
+                } else {
+                    Modifier
+                }
+            )
             .graphicsLayer {
                 val s = if (focused) 1.05f else 1f
                 scaleX = s
@@ -2380,16 +2558,22 @@ private fun DanmakuOptionButton(
     label: String,
     focusMap: MutableMap<String, FocusRequester>,
     selected: Boolean = false,
+    onFocused: (() -> Unit)? = null,
     onClick: () -> Unit
 ) {
     val fr = focusMap.getOrPut(key) { FocusRequester() }
     PlayerControlButton(
         label = label,
-        modifier = Modifier.focusRequester(fr),
+        modifier = Modifier
+            .focusRequester(fr)
+            .then(
+                if (onFocused != null) Modifier.onFocusChanged { if (it.isFocused) onFocused() } else Modifier
+            ),
         selected = selected,
         fontSize = 13,
         horizontalPadding = 10,
         verticalPadding = 6,
+        repeatOnHold = true,
         onClick = onClick
     )
 }
@@ -2512,9 +2696,10 @@ private fun danmakuColorByLikes(likes: Int): Color = when {
     else -> Color.White
 }
 
-private fun danmakuRenderWidthDp(item: DanmakuItem, fontScale: Float): Float {
-    var w = estimateDanmakuWidthDp(item.text) * fontScale
-    if (item.likes > 0) w += 6f + ("+${item.likes}").length * 8f
+private fun danmakuRenderWidthDp(item: DanmakuItem, fontSizeSp: Float, fontScale: Float): Float {
+    val ratio = (fontSizeSp / 17f).coerceIn(0.6f, 2f)
+    var w = estimateDanmakuWidthDp(item.text) * fontScale * ratio
+    if (item.likes > 0) w += (6f + ("+${item.likes}").length * 8f) * ratio
     return w
 }
 
@@ -2523,15 +2708,16 @@ private fun prioritizeDanmaku(
     items: List<DanmakuItem>,
     rows: Int,
     screenWidthDp: Float,
-    speed: String,
-    fontScale: Float = 1f
+    speedSeconds: Int,
+    fontScale: Float = 1f,
+    fontSizeSp: Float = 17f
 ): List<PrioritizedDanmaku> {
     if (items.isEmpty() || rows <= 0) return emptyList()
     data class Candidate(val originalIndex: Int, val item: DanmakuItem, val time: Double, val likes: Int, val width: Float)
     val screenWidth = maxOf(320f, screenWidthDp)
-    // 与网页端一致：固定像素速度，快/中/慢分别约 12/16/20 秒穿过一屏宽度
-    val speedDpPerSec = screenWidth / when (speed) { "fast" -> 12f; "slow" -> 20f; else -> 16f }
-    fun estimateWidth(item: DanmakuItem): Float = danmakuRenderWidthDp(item, fontScale)
+    // 所有弹幕使用相同速度，speedSeconds 表示穿过一屏宽度所需秒数（越小越快）
+    val speedDpPerSec = screenWidth / speedSeconds.coerceIn(3, 60).toFloat()
+    fun estimateWidth(item: DanmakuItem): Float = danmakuRenderWidthDp(item, fontSizeSp, fontScale)
     fun requiredGap(wPrev: Float, wNext: Float): Double {
         return ((maxOf(wPrev, wNext) + 12f) / speedDpPerSec).toDouble()
     }
@@ -2602,18 +2788,22 @@ private fun DanmakuOverlay(
     exoPlayer: ExoPlayer,
     items: List<DanmakuItem>,
     rows: Int,
-    speed: String,
+    speedSeconds: Int = 16,
     opacity: Float,
+    fontSize: Int = 30,
     modifier: Modifier = Modifier
 ) {
     if (items.isEmpty() || rows <= 0) return
     val fontScale = LocalDensity.current.fontScale.coerceAtLeast(0.8f)
-    // 行高随系统字号缩放，避免大字号时上下两排文字互相遮挡
-    val rowHeightDp = maxOf(34f, 17f * fontScale * 1.45f + 10f)
+    val fontSizeSp = fontSize.toFloat()
+    // 行高随系统字号与弹幕字号缩放，避免大字号时上下两排文字互相遮挡
+    val rowHeightDp = maxOf(34f, fontSizeSp * fontScale * 1.45f + 10f)
     val spawnClock = remember { mutableStateMapOf<Int, Double>() }
+    val spawnDistanceDp = remember { mutableStateMapOf<Int, Float>() }
     val spawnTrack = remember { mutableStateMapOf<Int, Int>() }
     val skipped = remember { mutableStateMapOf<Int, Boolean>() }
     var playClockSec by remember { mutableStateOf(0.0) }
+    var playDistanceDp by remember { mutableStateOf(0f) }
 
     BoxWithConstraints(
         modifier = modifier
@@ -2622,20 +2812,26 @@ private fun DanmakuOverlay(
             .graphicsLayer { alpha = opacity }
     ) {
         val screenWidthDp = maxWidth.value
-        val speedDpPerSec = screenWidthDp / when (speed) { "fast" -> 12f; "slow" -> 20f; else -> 16f }
-        val planned = remember(items, rows, speed, screenWidthDp, fontScale) {
-            prioritizeDanmaku(items, rows, screenWidthDp, speed, fontScale)
+        val speedDpPerSec = screenWidthDp / speedSeconds.coerceIn(3, 60).toFloat()
+        val latestSpeedDpPerSec by rememberUpdatedState(speedDpPerSec)
+        val planned = remember(items, rows, speedSeconds, screenWidthDp, fontScale, fontSize) {
+            prioritizeDanmaku(items, rows, screenWidthDp, speedSeconds, fontScale, fontSizeSp)
         }
         val plannedSet = remember(planned) { planned.map { it.originalIndex }.toSet() }
+        val latestFontSizeSp by rememberUpdatedState(fontSizeSp)
+        val latestPlannedSet by rememberUpdatedState(plannedSet)
         val lastSpawnClock = remember(rows) { DoubleArray(rows) { Double.NEGATIVE_INFINITY } }
         val lastSpawnWidth = remember(rows) { FloatArray(rows) { 0f } }
 
         // 弹幕滚动使用独立的现实播放时钟（不乘播放倍速）：倍速只影响视频进度，不影响弹幕移动速度
-        LaunchedEffect(exoPlayer, items, rows, speed, screenWidthDp, fontScale) {
+        // 调整字号不重启此循环，已经出现的弹幕会原地同步缩放大小
+        LaunchedEffect(exoPlayer, items, rows, screenWidthDp, fontScale) {
             spawnClock.clear()
+            spawnDistanceDp.clear()
             spawnTrack.clear()
             skipped.clear()
             playClockSec = 0.0
+            playDistanceDp = 0f
             lastSpawnClock.fill(Double.NEGATIVE_INFINITY)
             lastSpawnWidth.fill(0f)
             var lastWallNs = System.nanoTime()
@@ -2646,20 +2842,25 @@ private fun DanmakuOverlay(
                 val realDelta = ((nowNs - lastWallNs) / 1_000_000_000.0).coerceIn(0.0, 0.25)
                 lastWallNs = nowNs
                 val playing = exoPlayer.isPlaying
-                if (playing) playClockSec += realDelta
+                if (playing) {
+                    playClockSec += realDelta
+                    playDistanceDp += realDelta.toFloat() * latestSpeedDpPerSec
+                }
                 val videoSec = exoPlayer.currentPosition.coerceAtLeast(0L) / 1000.0
                 val jumped = videoSec < lastVideoSec - 0.5 || kotlin.math.abs(videoSec - lastVideoSec) > 3.0
                 if (jumped) {
                     spawnClock.clear()
+                    spawnDistanceDp.clear()
                     spawnTrack.clear()
                     skipped.clear()
+                    playDistanceDp = 0f
                     lastSpawnClock.fill(Double.NEGATIVE_INFINITY)
                     lastSpawnWidth.fill(0f)
                 } else if (playing) {
                     val due = mutableListOf<Pair<Int, DanmakuItem>>()
                     for ((index, item) in items.withIndex()) {
                         if (spawnClock.containsKey(index) || skipped.containsKey(index)) continue
-                        if (index !in plannedSet) {
+                        if (index !in latestPlannedSet) {
                             skipped[index] = true
                             continue
                         }
@@ -2675,7 +2876,7 @@ private fun DanmakuOverlay(
                                 .thenBy { it.first }
                         )
                         for ((index, item) in due) {
-                            val width = danmakuRenderWidthDp(item, fontScale)
+                            val width = danmakuRenderWidthDp(item, latestFontSizeSp, fontScale)
                             var chosen = -1
                             var bestFree = Double.NEGATIVE_INFINITY
                             for (k in 0 until rows) {
@@ -2684,7 +2885,7 @@ private fun DanmakuOverlay(
                                     break
                                 }
                                 val elapsed = playClockSec - lastSpawnClock[k]
-                                val required = ((lastSpawnWidth[k] + 12f) / speedDpPerSec).toDouble()
+                                val required = ((lastSpawnWidth[k] + 12f) / latestSpeedDpPerSec).toDouble()
                                 if (elapsed >= required && elapsed - required > bestFree) {
                                     bestFree = elapsed - required
                                     chosen = k
@@ -2692,6 +2893,7 @@ private fun DanmakuOverlay(
                             }
                             if (chosen >= 0) {
                                 spawnClock[index] = playClockSec
+                                spawnDistanceDp[index] = playDistanceDp
                                 spawnTrack[index] = chosen
                                 lastSpawnClock[chosen] = playClockSec
                                 lastSpawnWidth[chosen] = width
@@ -2705,23 +2907,20 @@ private fun DanmakuOverlay(
             }
         }
 
-        val clockNow = playClockSec
-        spawnClock.entries.toList().forEach { (index, spawn) ->
+        val distanceNow = playDistanceDp
+        spawnDistanceDp.entries.toList().forEach { (index, spawnDistance) ->
             val item = items.getOrNull(index) ?: return@forEach
             val track = spawnTrack[index] ?: return@forEach
-            val elapsed = clockNow - spawn
-            if (elapsed < 0.0) return@forEach
-            val textWidthDp = danmakuRenderWidthDp(item, fontScale)
-            val duration = (screenWidthDp + textWidthDp) / speedDpPerSec
-            if (elapsed > duration) return@forEach
-            val x = (screenWidthDp - elapsed * speedDpPerSec).toFloat()
+            val textWidthDp = danmakuRenderWidthDp(item, fontSizeSp, fontScale)
+            val x = screenWidthDp - (distanceNow - spawnDistance)
+            if (x < -(textWidthDp + 40f)) return@forEach
             Text(
                 text = buildAnnotatedString {
                     append(item.text)
                     if (item.likes > 0) {
                         withStyle(
                             SpanStyle(
-                                fontSize = 11.sp,
+                                fontSize = (fontSizeSp * 0.65f).sp,
                                 baselineShift = BaselineShift.Superscript,
                                 fontWeight = FontWeight.Bold
                             )
@@ -2731,7 +2930,7 @@ private fun DanmakuOverlay(
                     }
                 },
                 color = danmakuColorByLikes(item.likes),
-                fontSize = 17.sp,
+                fontSize = fontSizeSp.sp,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 softWrap = false,

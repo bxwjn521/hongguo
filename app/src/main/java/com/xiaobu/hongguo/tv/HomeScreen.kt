@@ -618,6 +618,7 @@ private fun TopBar(
     onTabFocused: (HomeTab) -> Unit = {},
     onDownToContent: ((HomeTab) -> Unit)? = null
 ) {
+    val showAccount = DisplaySettings.showAccount
     val accountFocus = remember { FocusRequester() }
     val searchFocus = remember { FocusRequester() }
     val settingsFocus = remember { FocusRequester() }
@@ -660,14 +661,16 @@ private fun TopBar(
             .height(86.dp)
             .padding(horizontal = 28.dp)
     ) {
-        AccountPill(
-            modifier = Modifier
-                .align(Alignment.CenterStart)
-                .focusRequester(accountFocus)
-                .onPreviewKeyEvent { event -> handleTopBarKey(0, event) },
-            account = account,
-            onClick = onAccount
-        )
+        if (showAccount) {
+            AccountPill(
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .focusRequester(accountFocus)
+                    .onPreviewKeyEvent { event -> handleTopBarKey(0, event) },
+                account = account,
+                onClick = onAccount
+            )
+        }
         NavTabs(
             selected = selected,
             onSelect = onSelect,
@@ -2506,6 +2509,7 @@ private fun SettingsDialog(onDismiss: () -> Unit, onEditServer: () -> Unit, onCh
     val showNetSpeed = DisplaySettings.showNetSpeed
     val showHomeIntro = DisplaySettings.showHomeIntro
     val showHomeEpisodeInfo = DisplaySettings.showHomeEpisodeInfo
+    val showAccount = DisplaySettings.showAccount
     val danmakuEnabled = DanmakuSettings.enabled
     val firstFocus = remember { FocusRequester() }
     LaunchedEffect(Unit) {
@@ -2542,14 +2546,15 @@ private fun SettingsDialog(onDismiss: () -> Unit, onEditServer: () -> Unit, onCh
                     overflow = TextOverflow.Ellipsis
                 )
                 Spacer(Modifier.height(14.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     DialogButton(
                         label = "修改服务器",
                         primary = true,
                         modifier = Modifier.focusRequester(firstFocus),
                         onClick = onEditServer
                     )
-                    DialogButton(label = "检查更新", primary = false, onClick = onCheckUpdate)
+                    Spacer(Modifier.weight(1f))
+                    DialogButton(label = "检查更新", primary = true, onClick = onCheckUpdate)
                 }
             }
             Spacer(Modifier.height(18.dp))
@@ -2572,16 +2577,16 @@ private fun SettingsDialog(onDismiss: () -> Unit, onEditServer: () -> Unit, onCh
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     HomeSettingToggle(
-                        label = "首页简介",
-                        enabled = showHomeIntro,
-                        modifier = Modifier.weight(1f),
-                        onClick = { DisplaySettings.updateShowHomeIntro(!showHomeIntro) }
-                    )
-                    HomeSettingToggle(
-                        label = "首页剧集信息",
+                        label = "剧名",
                         enabled = showHomeEpisodeInfo,
                         modifier = Modifier.weight(1f),
                         onClick = { DisplaySettings.updateShowHomeEpisodeInfo(!showHomeEpisodeInfo) }
+                    )
+                    HomeSettingToggle(
+                        label = "简介",
+                        enabled = showHomeIntro,
+                        modifier = Modifier.weight(1f),
+                        onClick = { DisplaySettings.updateShowHomeIntro(!showHomeIntro) }
                     )
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -2591,7 +2596,12 @@ private fun SettingsDialog(onDismiss: () -> Unit, onEditServer: () -> Unit, onCh
                         modifier = Modifier.weight(1f),
                         onClick = { DanmakuSettings.updateEnabled(!danmakuEnabled) }
                     )
-                    Spacer(Modifier.weight(1f))
+                    HomeSettingToggle(
+                        label = "账户",
+                        enabled = showAccount,
+                        modifier = Modifier.weight(1f),
+                        onClick = { DisplaySettings.updateShowAccount(!showAccount) }
+                    )
                 }
             }
             Spacer(Modifier.height(20.dp))

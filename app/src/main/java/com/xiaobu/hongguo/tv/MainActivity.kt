@@ -75,6 +75,12 @@ private fun AppRoot() {
         }
         if (id != stored) prefs.edit().putString(KEY_DEVICE_ID, id).apply()
         ApiClient.setDeviceId(id)
+        val model = listOf(android.os.Build.MANUFACTURER, android.os.Build.MODEL)
+            .filter { it.isNotBlank() }
+            .distinct()
+            .joinToString(" ")
+            .ifBlank { "Android TV" }
+        ApiClient.setDeviceName(model)
         id
     }
     val bandwidthMeter = remember {
@@ -101,7 +107,6 @@ private fun AppRoot() {
     var pendingSearchRestore by remember { mutableStateOf<SearchSession?>(null) }
     var pendingPosterRestore by remember { mutableStateOf<PosterReturnInfo?>(null) }
     var account by remember { mutableStateOf<AccountInfo?>(null) }
-    var preferencesLoaded by remember { mutableStateOf(false) }
     var savedHost by remember { mutableStateOf(prefs.getString(KEY_HOST, "").orEmpty()) }
     var savedPort by remember { mutableStateOf(prefs.getString(KEY_PORT, "").orEmpty()) }
     var savedScheme by remember {
@@ -148,14 +153,6 @@ private fun AppRoot() {
                 } else if (result != null) {
                     ApiClient.setAccountToken("")
                     prefs.edit().putString(KEY_ACCOUNT_TOKEN, "").apply()
-                }
-            }
-            if (!preferencesLoaded) {
-                preferencesLoaded = true
-                val remotePrefs = runCatching { ApiClient.getPreferences() }.getOrNull()
-                if (remotePrefs != null) {
-                    PlaybackSettings.applyFromServer(remotePrefs.optString("playbackRate"))
-                    DanmakuSettings.applyFromServer(remotePrefs)
                 }
             }
         }
@@ -219,7 +216,6 @@ private fun AppRoot() {
             onEditServer = {
                 runCatching { exoPlayer.pause() }
                 initialError = ""
-                preferencesLoaded = false
                 screen = AppScreen.Connect
             }
         )
