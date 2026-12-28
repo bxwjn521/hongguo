@@ -33,6 +33,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.InlineTextContent
+import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -76,7 +78,11 @@ import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.Placeholder
+import androidx.compose.ui.text.PlaceholderVerticalAlign
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -87,6 +93,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackParameters
@@ -97,6 +104,9 @@ import androidx.media3.exoplayer.upstream.BandwidthMeter
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
+import coil.compose.AsyncImagePainter
+import coil.compose.SubcomposeAsyncImage
+import coil.compose.SubcomposeAsyncImageContent
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -106,7 +116,7 @@ import java.util.Date
 import java.util.Locale
 import kotlin.math.roundToInt
 
-private enum class PlayerSidebar { NONE, COMMENTS, RELATED }
+private enum class PlayerSidebar { NONE, COMMENTS, RELATED, EPISODES }
 
 private data class ReplyState(
     val open: Boolean = false,
@@ -144,8 +154,141 @@ private fun formatPlayerTime(ms: Long): String {
     else String.format(Locale.US, "%02d:%02d", m, s)
 }
 
+private val COMMENT_EMOJI_MAP = mapOf(
+    "笑哭" to "😂", "赞" to "👍", "强" to "👍", "弱" to "👎", "爽" to "😎", "酷" to "😎",
+    "捂脸" to "🤦", "打脸" to "🤦", "偷笑" to "🤭", "捂嘴笑" to "🤭", "送心" to "💝",
+    "爱心" to "❤️", "心碎" to "💔", "比心" to "❤️", "大笑" to "😆", "笑" to "😄",
+    "微笑" to "🙂", "嘿嘿" to "😁", "呲牙" to "😁", "得意" to "😄", "吃瓜" to "🍉",
+    "看戏" to "🍉", "鼓掌" to "👏", "吐" to "🤮", "送花" to "💐", "玫瑰" to "🌹",
+    "爱慕" to "😍", "色" to "😍", "委屈" to "🥺", "可怜" to "🥺", "飞吻" to "😘",
+    "快哭了" to "😢", "流泪" to "😭", "大哭" to "😭", "哭" to "😭", "奸笑" to "😏",
+    "机智" to "😏", "没看够" to "🤤", "尬笑" to "😅", "汗" to "😅", "狗头" to "🐶",
+    "doge" to "🐶", "666" to "👍", "ok" to "👌", "OK" to "👌", "思考" to "🤔",
+    "惊呆" to "😱", "惊恐" to "😱", "发怒" to "😡", "怒" to "😡", "白眼" to "🙄",
+    "困" to "😪", "睡" to "😴", "晕" to "😵", "发呆" to "😶", "害羞" to "😊",
+    "可爱" to "🥰", "摸头" to "🥰", "哇" to "😮", "抱抱" to "🤗", "握手" to "🤝",
+    "加油" to "💪", "胜利" to "✌️", "耶" to "✌️", "打招呼" to "👋", "再见" to "👋",
+    "拜拜" to "👋", "感谢" to "🙏", "祈祷" to "🙏", "鞠躬" to "🙇", "灵光一闪" to "💡",
+    "蛋糕" to "🎂", "礼物" to "🎁", "红包" to "🧧", "钱" to "💰", "咖啡" to "☕",
+    "啤酒" to "🍺", "干杯" to "🍻", "裂开" to "💔", "骷髅" to "💀", "调皮" to "😜",
+    "傲慢" to "😤", "哼" to "😤", "衰" to "😩", "火箭" to "🚀", "火" to "🔥",
+    "赞赞" to "👍", "棒" to "👍", "厉害" to "👍", "鼓掌鼓掌" to "👏"
+)
+
+// 红果官网播放器表情编号表（53 个），图片走官方 CDN，与官网/官方 App 同款
+private val COMMENT_OFFICIAL_EMOJI_IDS = mapOf(
+    "微笑" to 1, "偷笑" to 2, "笑" to 3, "什么" to 4, "害羞" to 5,
+    "爱慕" to 6, "飞吻" to 7, "奸笑" to 8, "尬笑" to 9, "思考" to 10,
+    "撇嘴" to 11, "做鬼脸" to 12, "酷" to 13, "翻白眼" to 14, "惊呆" to 15,
+    "震惊" to 16, "送心" to 17, "委屈" to 18, "快哭了" to 19, "笑哭" to 20,
+    "哭" to 21, "大笑" to 22, "舔屏" to 23, "怒" to 24, "捂脸" to 25,
+    "吐" to 26, "恐惧" to 27, "抓狂" to 28, "敬礼" to 29, "石化" to 30,
+    "OK" to 31, "赞" to 32, "爱心" to 33, "伤心" to 34, "KISS" to 35,
+    "懂了" to 36, "探究" to 37, "重拳出击" to 38, "吃瓜" to 39, "盯" to 40,
+    "你细品" to 41, "赶稿中" to 42, "注意" to 43, "饱了" to 44, "码住" to 45,
+    "学会了" to 46, "顶帖" to 47, "求爆更" to 48, "求关注" to 49, "爽" to 50,
+    "鼓掌" to 51, "没看够" to 52, "送花" to 53
+)
+
+private const val COMMENT_OFFICIAL_EMOJI_BASE =
+    "https://lf3-static.bytednsdoc.com/obj/eden-cn/ukj-slcvu-oadvyn/ljhwZthlaukjlkulzlp/share/emoji/8662/emoji_dr_"
+
+private val COMMENT_EMOJI_REGEX = Regex("\\[([^\\[\\]]{1,8})\\]")
+
+private fun commentEmojiFallback(key: String): String? =
+    COMMENT_EMOJI_MAP[key] ?: COMMENT_EMOJI_MAP[key.lowercase()]
+
+private fun commentEmojiOfficialId(key: String): Int? =
+    COMMENT_OFFICIAL_EMOJI_IDS[key] ?: COMMENT_OFFICIAL_EMOJI_IDS[key.uppercase()]
+
+// 用于弹幕等纯文本场景：官方表情图片无法内嵌时回退成 Unicode emoji
+private fun parseCommentRichText(text: String): AnnotatedString {
+    if (text.isEmpty()) return AnnotatedString("")
+    return buildAnnotatedString {
+        var last = 0
+        for (match in COMMENT_EMOJI_REGEX.findAll(text)) {
+            val key = match.groupValues[1]
+            val emoji = commentEmojiFallback(key)
+            if (emoji == null) continue
+            if (match.range.first > last) append(text.substring(last, match.range.first))
+            append(emoji)
+            last = match.range.last + 1
+        }
+        if (last < text.length) append(text.substring(last))
+    }
+}
+
+// 评论区富文本：官方表情按官网 CDN 图片内嵌显示，未知/加载失败回退系统 emoji
+@Composable
+private fun CommentRichText(
+    text: String,
+    fontSize: androidx.compose.ui.unit.TextUnit,
+    lineHeight: androidx.compose.ui.unit.TextUnit,
+    color: Color = TextMain,
+    modifier: Modifier = Modifier
+) {
+    if (text.isEmpty()) return
+    val inlineContent = mutableMapOf<String, InlineTextContent>()
+    val emojiSize = (fontSize.value * 1.16f).sp
+    var emojiIndex = 0
+    val annotated = buildAnnotatedString {
+        var last = 0
+        for (match in COMMENT_EMOJI_REGEX.findAll(text)) {
+            val key = match.groupValues[1]
+            val officialId = commentEmojiOfficialId(key)
+            val fallback = commentEmojiFallback(key)
+            if (officialId == null && fallback == null) continue
+            if (match.range.first > last) append(text.substring(last, match.range.first))
+            if (officialId != null) {
+                val id = "hg_emoji_${emojiIndex++}"
+                inlineContent[id] = InlineTextContent(
+                    Placeholder(
+                        width = emojiSize,
+                        height = emojiSize,
+                        placeholderVerticalAlign = PlaceholderVerticalAlign.Center
+                    )
+                ) {
+                    SubcomposeAsyncImage(
+                        model = "${COMMENT_OFFICIAL_EMOJI_BASE}${officialId}.png",
+                        contentDescription = key,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        if (painter.state is AsyncImagePainter.State.Error) {
+                            Text(fallback ?: "[$key]", color = color, fontSize = fontSize)
+                        } else {
+                            SubcomposeAsyncImageContent()
+                        }
+                    }
+                }
+                appendInlineContent(id, fallback ?: "[$key]")
+            } else if (fallback != null) {
+                withStyle(SpanStyle(fontSize = (fontSize.value * 1.16f).sp)) { append(fallback) }
+            }
+            last = match.range.last + 1
+        }
+        if (last < text.length) append(text.substring(last))
+    }
+    Text(
+        text = annotated,
+        inlineContent = inlineContent,
+        color = color,
+        fontSize = fontSize,
+        lineHeight = lineHeight,
+        modifier = modifier
+    )
+}
+
 private fun formatCommentDate(ms: Long): String {
     if (ms <= 0L) return ""
+    val diff = (System.currentTimeMillis() - ms).coerceAtLeast(0L)
+    when {
+        diff < 60_000L -> return "刚刚"
+        diff < 3_600_000L -> return "${diff / 60_000L}分钟前"
+        diff < 86_400_000L -> return "${diff / 3_600_000L}小时前"
+        diff < 172_800_000L -> return "一天前"
+        diff < 259_200_000L -> return "两天前"
+    }
     return runCatching {
         SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date(ms))
     }.getOrDefault("")
@@ -227,7 +370,6 @@ fun PlayerScreen(
         )
     }
 
-    var episodePanelOpen by remember { mutableStateOf(false) }
     var speedMenuOpen by remember { mutableStateOf(false) }
     var qualityMenuOpen by remember { mutableStateOf(false) }
     var danmakuPanelOpen by remember { mutableStateOf(false) }
@@ -270,6 +412,8 @@ fun PlayerScreen(
     var episodeSwitchHint by remember { mutableStateOf("") }
     var relatedSwitchHint by remember { mutableStateOf("") }
     var relatedSwitchHintKey by remember { mutableIntStateOf(0) }
+    var autoNextEpisodeHint by remember { mutableStateOf("") }
+    var autoNextEpisodeHintKey by remember { mutableIntStateOf(0) }
     var fastHoldHint by remember { mutableStateOf("") }
     var arrowHoldDirection by remember { mutableIntStateOf(0) }
     var arrowHoldFast by remember { mutableStateOf(false) }
@@ -277,6 +421,7 @@ fun PlayerScreen(
     var arrowHoldWasPlaying by remember { mutableStateOf(true) }
 
     val rootFocus = remember { FocusRequester() }
+    val progressFocus = remember { FocusRequester() }
     val prevFocus = remember { FocusRequester() }
     val playPauseFocus = remember { FocusRequester() }
     val nextFocus = remember { FocusRequester() }
@@ -288,14 +433,21 @@ fun PlayerScreen(
     val settingsFocus = remember { FocusRequester() }
     val commentsFocus = remember { FocusRequester() }
     val relatedFocus = remember { FocusRequester() }
-    val episodeOptionFocus = remember { mutableMapOf<Int, FocusRequester>() }
+    var focusedControlIndex by remember { mutableIntStateOf(0) }
+    val controlFocusLoop = listOf(
+        playPauseFocus, prevFocus, nextFocus, favoriteFocus, settingsFocus,
+        episodeFocus, speedFocus, qualityFocus, danmakuFocus, commentsFocus, relatedFocus
+    )
+    val episodeSlotFocus = remember { List(200) { FocusRequester() } }
+    var episodeWindowStart by remember { mutableIntStateOf(0) }
+    var episodeVisibleRows by remember { mutableIntStateOf(6) }
+    var focusedEpisodeSlot by remember { mutableIntStateOf(-1) }
     val speedOptionFocus = remember { mutableMapOf<String, FocusRequester>() }
     val qualityOptionFocus = remember { mutableMapOf<String, FocusRequester>() }
     val danmakuOptionFocus = remember { mutableMapOf<String, FocusRequester>() }
     val settingsOptionFocus = remember { mutableMapOf<String, FocusRequester>() }
     val commentItemFocus = remember { mutableMapOf<String, FocusRequester>() }
     val relatedItemFocus = remember { mutableMapOf<String, FocusRequester>() }
-    val episodeGridState = rememberLazyGridState()
     var settingsAnchorX by remember { mutableIntStateOf(0) }
     var speedAnchorX by remember { mutableIntStateOf(0) }
     var qualityAnchorX by remember { mutableIntStateOf(0) }
@@ -308,6 +460,41 @@ fun PlayerScreen(
                 val ok = runCatching { requester.requestFocus() }.getOrDefault(false)
                 if (ok) return@launch
                 delay(70)
+            }
+        }
+    }
+
+    fun focusEpisodeAt(targetPos: Int) {
+        val episodes = currentDetail.episodes
+        if (episodes.isEmpty()) return
+        val cols = 5
+        val visibleRows = episodeVisibleRows.coerceAtLeast(1)
+        val pos = targetPos.coerceIn(0, episodes.lastIndex)
+        val targetRow = pos / cols
+        val totalRows = (episodes.size + cols - 1) / cols
+        val currentFirstRow = episodeWindowStart / cols
+        var firstRow = currentFirstRow
+        val relativeRow = targetRow - currentFirstRow
+        if (relativeRow < 0) {
+            firstRow = targetRow
+        } else if (relativeRow >= visibleRows) {
+            firstRow = targetRow - (visibleRows - 1)
+        }
+        firstRow = firstRow.coerceIn(0, (totalRows - visibleRows).coerceAtLeast(0))
+        val slotRow = (targetRow - firstRow).coerceIn(0, visibleRows - 1)
+        val slot = slotRow * cols + (pos % cols)
+        val newStart = firstRow * cols
+        if (newStart != episodeWindowStart) {
+            // 固定格子位置，直接替换窗口里的集数内容，不滑动
+            episodeWindowStart = newStart
+        }
+        val requester = episodeSlotFocus[slot]
+        if (runCatching { requester.requestFocus() }.isSuccess) return
+        scope.launch {
+            delay(40)
+            repeat(16) {
+                if (runCatching { requester.requestFocus() }.isSuccess) return@launch
+                delay(40)
             }
         }
     }
@@ -423,12 +610,13 @@ fun PlayerScreen(
                 speedMenuOpen = false
                 focusAfter(speedFocus)
             }
-            episodePanelOpen -> {
-                episodePanelOpen = false
-                focusAfter(episodeFocus)
-            }
             sidebarMode != PlayerSidebar.NONE -> {
-                val target = if (sidebarMode == PlayerSidebar.COMMENTS) commentsFocus else relatedFocus
+                val target = when (sidebarMode) {
+                    PlayerSidebar.COMMENTS -> commentsFocus
+                    PlayerSidebar.RELATED -> relatedFocus
+                    PlayerSidebar.EPISODES -> episodeFocus
+                    PlayerSidebar.NONE -> rootFocus
+                }
                 sidebarMode = PlayerSidebar.NONE
                 sidebarHasFocus = false
                 commentsReplyFocused = false
@@ -446,6 +634,15 @@ fun PlayerScreen(
         val total = detail.total.takeIf { it > 0 } ?: detail.episodes.size
         episodeSwitchHint = "${index}集/${total}集"
         osdText = ""
+    }
+
+    fun showAutoNextEpisodeHint(detail: SeriesDetail, index: Int) {
+        val total = detail.total.takeIf { it > 0 } ?: detail.episodes.size
+        episodeSwitchHint = ""
+        relatedSwitchHint = ""
+        osdText = ""
+        autoNextEpisodeHint = "第 $index 集 / 共 $total 集"
+        autoNextEpisodeHintKey++
     }
 
     fun playPreviousEpisode() {
@@ -537,6 +734,16 @@ fun PlayerScreen(
         }
     }
 
+    fun mergeAndSortReplies(comment: CommentItem, extra: List<CommentItem>): List<CommentItem> {
+        val merged = mutableListOf<CommentItem>()
+        val seen = mutableSetOf<String>()
+        for (item in comment.previewReplies + extra) {
+            val key = item.commentId.ifBlank { "${item.author}|${item.createdAt}|${item.content}" }
+            if (seen.add(key)) merged.add(item)
+        }
+        return merged.sortedBy { it.createdAt }
+    }
+
     fun toggleReplies(comment: CommentItem) {
         val id = comment.commentId
         if (id.isBlank()) return
@@ -551,7 +758,8 @@ fun PlayerScreen(
         }
         val seriesId = currentDetail.seriesId
         val vid = episode?.vid.orEmpty()
-        replyStates[id] = ReplyState(open = true, loading = true)
+        val previews = comment.previewReplies.sortedBy { it.createdAt }
+        replyStates[id] = ReplyState(open = true, loading = true, items = previews)
         scope.launch {
             val page = runCatching { ApiClient.getCommentReplies(seriesId, vid, id, "", 20) }.getOrNull()
             val current = replyStates[id] ?: ReplyState(open = true)
@@ -559,7 +767,7 @@ fun PlayerScreen(
                 ReplyState(
                     open = true,
                     loading = false,
-                    items = page.items,
+                    items = mergeAndSortReplies(comment, page.items),
                     nextCursor = page.nextCursor,
                     hasMore = page.hasMore && page.nextCursor.isNotBlank()
                 )
@@ -584,7 +792,7 @@ fun PlayerScreen(
             replyStates[id] = if (page != null) {
                 current.copy(
                     loading = false,
-                    items = (current.items + page.items).distinctBy { it.commentId },
+                    items = mergeAndSortReplies(comment, current.items + page.items),
                     nextCursor = page.nextCursor,
                     hasMore = page.hasMore && page.nextCursor.isNotBlank()
                 )
@@ -652,7 +860,6 @@ fun PlayerScreen(
     }
 
     fun toggleSidebar(mode: PlayerSidebar, fallbackFocus: FocusRequester) {
-        episodePanelOpen = false
         speedMenuOpen = false
         qualityMenuOpen = false
         danmakuPanelOpen = false
@@ -726,6 +933,12 @@ fun PlayerScreen(
         if (relatedSwitchHintKey == 0) return@LaunchedEffect
         delay(3000)
         if (relatedSwitchHint.isNotBlank()) relatedSwitchHint = ""
+    }
+
+    LaunchedEffect(autoNextEpisodeHintKey) {
+        if (autoNextEpisodeHintKey == 0) return@LaunchedEffect
+        delay(1500)
+        if (autoNextEpisodeHint.isNotBlank()) autoNextEpisodeHint = ""
     }
 
     LaunchedEffect(signedIn) {
@@ -802,6 +1015,7 @@ fun PlayerScreen(
         val nextEpisode = detailNow.episodes.firstOrNull { it.index > currentEpisodeIndex }
         if (nextEpisode != null) {
             currentEpisodeIndex = nextEpisode.index
+            showAutoNextEpisodeHint(detailNow, nextEpisode.index)
             return@LaunchedEffect
         }
         val nextSeason = runCatching { resolveNextSeasonDetail(detailNow) }.getOrNull()
@@ -809,6 +1023,7 @@ fun PlayerScreen(
         if (nextSeason != null && firstEpisode != null) {
             currentDetail = nextSeason
             currentEpisodeIndex = firstEpisode.index
+            showAutoNextEpisodeHint(nextSeason, firstEpisode.index)
         }
     }
 
@@ -955,8 +1170,8 @@ fun PlayerScreen(
         runCatching { rootFocus.requestFocus() }
     }
 
-    LaunchedEffect(controlsVisible, interactionTick, episodePanelOpen, speedMenuOpen, qualityMenuOpen, danmakuPanelOpen, settingsPanelOpen, sidebarMode) {
-        if (controlsVisible && !episodePanelOpen && !speedMenuOpen && !qualityMenuOpen
+    LaunchedEffect(controlsVisible, interactionTick, speedMenuOpen, qualityMenuOpen, danmakuPanelOpen, settingsPanelOpen, sidebarMode) {
+        if (controlsVisible && !speedMenuOpen && !qualityMenuOpen
             && !danmakuPanelOpen && !settingsPanelOpen && sidebarMode == PlayerSidebar.NONE) {
             delay(6000)
             controlsVisible = false
@@ -964,20 +1179,29 @@ fun PlayerScreen(
         }
     }
 
-    LaunchedEffect(episodePanelOpen, currentEpisodeIndex) {
-        if (episodePanelOpen) {
+    LaunchedEffect(sidebarMode, episodeVisibleRows) {
+        if (sidebarMode == PlayerSidebar.EPISODES) {
+            val cols = 5
+            val visibleRows = episodeVisibleRows.coerceAtLeast(1)
             val episodes = currentDetail.episodes
             val targetPos = episodes.indexOfFirst { it.index == currentEpisodeIndex }.takeIf { it >= 0 } ?: 0
-            val targetIndex = episodes.getOrNull(targetPos)?.index ?: currentEpisodeIndex
+            val targetRow = targetPos / cols
+            val totalRows = (episodes.size + cols - 1) / cols
+            val firstRow = (targetRow - (visibleRows - 1) / 2).coerceIn(0, (totalRows - visibleRows).coerceAtLeast(0))
+            episodeWindowStart = firstRow * cols
+            val slot = ((targetRow - firstRow) * cols + (targetPos % cols)).coerceIn(0, episodeSlotFocus.lastIndex)
             delay(80)
-            val rowStart = (targetPos / 10) * 10
-            runCatching { episodeGridState.scrollToItem(rowStart) }
-            delay(70)
-            val requester = episodeOptionFocus.getOrPut(targetIndex) { FocusRequester() }
-            repeat(10) {
-                if (runCatching { requester.requestFocus() }.isSuccess) return@LaunchedEffect
-                delay(60)
+            repeat(24) {
+                if (runCatching { episodeSlotFocus[slot].requestFocus() }.isSuccess) return@LaunchedEffect
+                delay(50)
             }
+        }
+    }
+
+    LaunchedEffect(sidebarRefocusTick) {
+        if (sidebarMode == PlayerSidebar.EPISODES && sidebarRefocusTick > 0 && !sidebarHasFocus) {
+            val targetPos = currentDetail.episodes.indexOfFirst { it.index == currentEpisodeIndex }.takeIf { it >= 0 } ?: 0
+            focusEpisodeAt(targetPos)
         }
     }
 
@@ -1091,16 +1315,6 @@ fun PlayerScreen(
                                 Key.DirectionLeft, Key.DirectionRight, Key.DirectionUp, Key.DirectionDown -> {
                                     if (sidebarMode == PlayerSidebar.NONE) {
                                         when {
-                                            episodePanelOpen -> {
-                                                val targetIndex = currentDetail.episodes
-                                                    .firstOrNull { it.index == currentEpisodeIndex }?.index
-                                                    ?: currentDetail.episodes.firstOrNull()?.index
-                                                    ?: currentEpisodeIndex
-                                                focusAfter(
-                                                    episodeOptionFocus.getOrPut(targetIndex) { FocusRequester() },
-                                                    40
-                                                )
-                                            }
                                             speedMenuOpen -> focusAfter(
                                                 speedOptionFocus.getOrPut(playbackRateLabel) { FocusRequester() },
                                                 40
@@ -1136,7 +1350,13 @@ fun PlayerScreen(
         val uiScale = playerUiScale()
         val sidebarOpen = sidebarMode != PlayerSidebar.NONE
         val sidebarWidth = 430.dp
-        val videoAreaWidth = if (sidebarOpen) (maxWidth - sidebarWidth).coerceAtLeast(360.dp) else maxWidth
+        val landscapeVideo = videoWidth > 0 && videoHeight > 0 && videoWidth > videoHeight
+        val videoSidebarGap = if (sidebarOpen && landscapeVideo) 16.dp else 0.dp
+        val videoAreaWidth = if (sidebarOpen) {
+            (maxWidth - sidebarWidth - videoSidebarGap).coerceAtLeast(360.dp)
+        } else {
+            maxWidth
+        }
         val compactControls = sidebarOpen
         val controlGap = (if (compactControls) 4f else 8f).let { it * uiScale }.dp
         val controlFontSize = if (compactControls) 11 else 14
@@ -1258,25 +1478,52 @@ fun PlayerScreen(
                     positionMs = currentPositionMs,
                     bufferedMs = bufferedPositionMs,
                     durationMs = durationMs,
-                    scale = uiScale
+                    scale = uiScale,
+                    focusRequester = progressFocus,
+                    onSeekBy = { deltaMs ->
+                        val duration = exoPlayer.duration.takeIf { it > 0L } ?: Long.MAX_VALUE
+                        val target = (exoPlayer.currentPosition + deltaMs)
+                            .coerceAtLeast(0L)
+                            .coerceAtMost(duration)
+                        runCatching { exoPlayer.seekTo(target) }
+                        currentPositionMs = target
+                    }
                 )
                 Spacer(Modifier.height((10f * uiScale).dp))
                 Box(modifier = Modifier.fillMaxWidth()) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .onPreviewKeyEvent { event ->
+                                if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                                if (event.key != Key.DirectionLeft && event.key != Key.DirectionRight) return@onPreviewKeyEvent false
+                                val count = controlFocusLoop.size
+                                val index = focusedControlIndex.coerceIn(0, count - 1)
+                                val nextIndex = if (event.key == Key.DirectionLeft) {
+                                    (index - 1 + count) % count
+                                } else {
+                                    (index + 1) % count
+                                }
+                                runCatching { controlFocusLoop[nextIndex].requestFocus() }
+                                true
+                            },
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         // 开始/暂停图标在最左边，紧跟上一集/下一集
                         PlayerPlayPauseButton(
                             isPlaying = isPlaying,
-                            modifier = Modifier.focusRequester(playPauseFocus),
+                            modifier = Modifier
+                                .focusRequester(playPauseFocus)
+                                .onFocusChanged { if (it.isFocused) focusedControlIndex = 0 },
                             compact = compactControls,
                             onClick = { togglePlay() }
                         )
                         Spacer(Modifier.width(controlGap))
                         PlayerControlButton(
                             label = "上一集",
-                            modifier = Modifier.focusRequester(prevFocus),
+                            modifier = Modifier
+                                .focusRequester(prevFocus)
+                                .onFocusChanged { if (it.isFocused) focusedControlIndex = 1 },
                             fontSize = controlFontSize,
                             horizontalPadding = controlHPad,
                             verticalPadding = controlVPad,
@@ -1285,7 +1532,9 @@ fun PlayerScreen(
                         Spacer(Modifier.width(controlGap))
                         PlayerControlButton(
                             label = "下一集",
-                            modifier = Modifier.focusRequester(nextFocus),
+                            modifier = Modifier
+                                .focusRequester(nextFocus)
+                                .onFocusChanged { if (it.isFocused) focusedControlIndex = 2 },
                             fontSize = controlFontSize,
                             horizontalPadding = controlHPad,
                             verticalPadding = controlVPad,
@@ -1294,7 +1543,9 @@ fun PlayerScreen(
                         Spacer(Modifier.width(controlGap))
                         PlayerFavoriteButton(
                             favorited = currentDetail.seriesId in favoriteIds,
-                            modifier = Modifier.focusRequester(favoriteFocus),
+                            modifier = Modifier
+                                .focusRequester(favoriteFocus)
+                                .onFocusChanged { if (it.isFocused) focusedControlIndex = 3 },
                             compact = compactControls,
                             onClick = { toggleFavoriteCurrent() }
                         )
@@ -1305,7 +1556,8 @@ fun PlayerScreen(
                                 .onGloballyPositioned { coords ->
                                     settingsAnchorX = (coords.positionInRoot().x + coords.size.width / 2f).roundToInt()
                                 }
-                                .focusRequester(settingsFocus),
+                                .focusRequester(settingsFocus)
+                                .onFocusChanged { if (it.isFocused) focusedControlIndex = 4 },
                             selected = settingsPanelOpen,
                             fontSize = controlFontSize,
                             horizontalPadding = controlHPad,
@@ -1313,7 +1565,6 @@ fun PlayerScreen(
                             onClick = {
                                 val open = !settingsPanelOpen
                                 settingsPanelOpen = open
-                                episodePanelOpen = false
                                 speedMenuOpen = false
                                 qualityMenuOpen = false
                                 danmakuPanelOpen = false
@@ -1324,21 +1575,14 @@ fun PlayerScreen(
                         Spacer(Modifier.weight(1f))
                         PlayerControlButton(
                             label = "选集",
-                            modifier = Modifier.focusRequester(episodeFocus),
-                            selected = episodePanelOpen,
+                            modifier = Modifier
+                                .focusRequester(episodeFocus)
+                                .onFocusChanged { if (it.isFocused) focusedControlIndex = 5 },
+                            selected = sidebarMode == PlayerSidebar.EPISODES,
                             fontSize = controlFontSize,
                             horizontalPadding = controlHPad,
                             verticalPadding = controlVPad,
-                            onClick = {
-                                val open = !episodePanelOpen
-                                episodePanelOpen = open
-                                speedMenuOpen = false
-                                qualityMenuOpen = false
-                                danmakuPanelOpen = false
-                                settingsPanelOpen = false
-                                interactionTick++
-                                if (!open) focusAfter(episodeFocus)
-                            }
+                            onClick = { toggleSidebar(PlayerSidebar.EPISODES, episodeFocus) }
                         )
                         Spacer(Modifier.width(controlGap))
                         PlayerControlButton(
@@ -1347,7 +1591,8 @@ fun PlayerScreen(
                                 .onGloballyPositioned { coords ->
                                     speedAnchorX = (coords.positionInRoot().x + coords.size.width / 2f).roundToInt()
                                 }
-                                .focusRequester(speedFocus),
+                                .focusRequester(speedFocus)
+                                .onFocusChanged { if (it.isFocused) focusedControlIndex = 6 },
                             selected = speedMenuOpen,
                             fontSize = controlFontSize,
                             horizontalPadding = controlHPad,
@@ -1355,7 +1600,6 @@ fun PlayerScreen(
                             onClick = {
                                 val open = !speedMenuOpen
                                 speedMenuOpen = open
-                                episodePanelOpen = false
                                 qualityMenuOpen = false
                                 danmakuPanelOpen = false
                                 settingsPanelOpen = false
@@ -1370,7 +1614,8 @@ fun PlayerScreen(
                                 .onGloballyPositioned { coords ->
                                     qualityAnchorX = (coords.positionInRoot().x + coords.size.width / 2f).roundToInt()
                                 }
-                                .focusRequester(qualityFocus),
+                                .focusRequester(qualityFocus)
+                                .onFocusChanged { if (it.isFocused) focusedControlIndex = 7 },
                             selected = qualityMenuOpen,
                             fontSize = controlFontSize,
                             horizontalPadding = controlHPad,
@@ -1378,7 +1623,6 @@ fun PlayerScreen(
                             onClick = {
                                 val open = !qualityMenuOpen
                                 qualityMenuOpen = open
-                                episodePanelOpen = false
                                 speedMenuOpen = false
                                 danmakuPanelOpen = false
                                 settingsPanelOpen = false
@@ -1393,7 +1637,8 @@ fun PlayerScreen(
                                 .onGloballyPositioned { coords ->
                                     danmakuAnchorX = (coords.positionInRoot().x + coords.size.width / 2f).roundToInt()
                                 }
-                                .focusRequester(danmakuFocus),
+                                .focusRequester(danmakuFocus)
+                                .onFocusChanged { if (it.isFocused) focusedControlIndex = 8 },
                             selected = danmakuPanelOpen,
                             fontSize = controlFontSize,
                             horizontalPadding = controlHPad,
@@ -1401,7 +1646,6 @@ fun PlayerScreen(
                             onClick = {
                                 val open = !danmakuPanelOpen
                                 danmakuPanelOpen = open
-                                episodePanelOpen = false
                                 speedMenuOpen = false
                                 qualityMenuOpen = false
                                 settingsPanelOpen = false
@@ -1412,7 +1656,9 @@ fun PlayerScreen(
                         Spacer(Modifier.width(controlGap))
                         PlayerControlButton(
                             label = "评论",
-                            modifier = Modifier.focusRequester(commentsFocus),
+                            modifier = Modifier
+                                .focusRequester(commentsFocus)
+                                .onFocusChanged { if (it.isFocused) focusedControlIndex = 9 },
                             selected = sidebarMode == PlayerSidebar.COMMENTS,
                             fontSize = controlFontSize,
                             horizontalPadding = controlHPad,
@@ -1422,7 +1668,9 @@ fun PlayerScreen(
                         Spacer(Modifier.width(controlGap))
                         PlayerControlButton(
                             label = "相关剧集",
-                            modifier = Modifier.focusRequester(relatedFocus),
+                            modifier = Modifier
+                                .focusRequester(relatedFocus)
+                                .onFocusChanged { if (it.isFocused) focusedControlIndex = 10 },
                             selected = sidebarMode == PlayerSidebar.RELATED,
                             fontSize = controlFontSize,
                             horizontalPadding = controlHPad,
@@ -1433,44 +1681,7 @@ fun PlayerScreen(
 
                 }
 
-                if (episodePanelOpen) {
-                    Spacer(Modifier.height((10f * uiScale).dp))
-                    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                        LazyVerticalGrid(
-                            columns = GridCells.Fixed(10),
-                            state = episodeGridState,
-                            modifier = Modifier
-                                .width(((if (compactControls) 460f else 720f) * uiScale).dp)
-                                .height((92f * uiScale).dp),
-                            horizontalArrangement = Arrangement.spacedBy((6f * uiScale).dp),
-                            verticalArrangement = Arrangement.spacedBy((6f * uiScale).dp)
-                        ) {
-                            items(
-                                count = currentDetail.episodes.size,
-                                key = { currentDetail.episodes[it].index }
-                            ) { idx ->
-                                val ep = currentDetail.episodes[idx]
-                                val fr = episodeOptionFocus.getOrPut(ep.index) { FocusRequester() }
-                                PlayerControlButton(
-                                    label = "${ep.index}",
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height((40f * uiScale).dp)
-                                        .focusRequester(fr),
-                                    selected = ep.index == currentEpisodeIndex,
-                                    fontSize = 13,
-                                    horizontalPadding = 4,
-                                    verticalPadding = 2,
-                                    onClick = {
-                                        if (ep.index != currentEpisodeIndex) currentEpisodeIndex = ep.index
-                                        episodePanelOpen = false
-                                        focusAfter(episodeFocus)
-                                    }
-                                )
-                            }
-                        }
-                    }
-                }
+
             }
         }
 
@@ -1691,7 +1902,24 @@ fun PlayerScreen(
         }
 
         val osdHint = fastHoldHint.ifBlank { osdText }
-        if (relatedSwitchHint.isNotBlank() && osdHint.isBlank()) {
+        if (autoNextEpisodeHint.isNotBlank() && osdHint.isBlank()) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(start = 28.dp, top = 18.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(Color(0xFFFFFAF0))
+                    .border(2.dp, Color(0x80FFFFFF), RoundedCornerShape(999.dp))
+                    .padding(horizontal = 22.dp, vertical = 10.dp)
+            ) {
+                Text(
+                    autoNextEpisodeHint,
+                    color = Color(0xFF1C1F24),
+                    fontSize = (24f * uiScale).sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        } else if (relatedSwitchHint.isNotBlank() && osdHint.isBlank()) {
             Box(
                 modifier = Modifier
                     .align(Alignment.TopStart)
@@ -1771,6 +1999,101 @@ fun PlayerScreen(
                 onSidebarFocusChanged = { sidebarHasFocus = it },
                 onOpen = { openRelated(it) }
             )
+            PlayerSidebar.EPISODES -> Column(
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .width(430.dp)
+                    .fillMaxHeight()
+                    .padding(top = 14.dp, bottom = 14.dp, end = 10.dp)
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(Color(0xF214161D))
+                    .border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(24.dp))
+                    .onFocusChanged { sidebarHasFocus = it.hasFocus }
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "选集 (${currentDetail.total.takeIf { it > 0 } ?: currentDetail.episodes.size})",
+                        color = Color.White,
+                        fontSize = 24.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .padding(horizontal = 12.dp)
+                ) {
+                    BoxWithConstraints(Modifier.fillMaxSize()) {
+                        val cols = 5
+                        val gap = 6.dp
+                        val cellHeight = 72.dp
+                        val visibleRows = ((maxHeight.value + gap.value) / (cellHeight.value + gap.value))
+                            .toInt()
+                            .coerceAtLeast(1)
+                        LaunchedEffect(visibleRows) {
+                            if (episodeVisibleRows != visibleRows) episodeVisibleRows = visibleRows
+                        }
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(gap)
+                        ) {
+                            for (slotRow in 0 until visibleRows) {
+                                Row(
+                                    modifier = Modifier
+                                        .zIndex(if (focusedEpisodeSlot >= 0 && focusedEpisodeSlot / cols == slotRow) 1f else 0f)
+                                        .fillMaxWidth()
+                                        .height(cellHeight),
+                                    horizontalArrangement = Arrangement.spacedBy(gap)
+                                ) {
+                                    for (col in 0 until cols) {
+                                        val slot = slotRow * cols + col
+                                        val pos = episodeWindowStart + slot
+                                        val ep = currentDetail.episodes.getOrNull(pos)
+                                        if (ep == null) {
+                                            Spacer(Modifier.weight(1f).fillMaxHeight())
+                                        } else {
+                                            EpisodeButton(
+                                                label = "${ep.index}",
+                                                selected = ep.index == currentEpisodeIndex,
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .fillMaxHeight()
+                                                    .focusRequester(episodeSlotFocus[slot])
+                                                    .onPreviewKeyEvent { event ->
+                                                        if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                                                        val targetPos = when (event.key) {
+                                                            Key.DirectionLeft -> pos - 1
+                                                            Key.DirectionRight -> pos + 1
+                                                            Key.DirectionUp -> pos - cols
+                                                            Key.DirectionDown -> pos + cols
+                                                            else -> return@onPreviewKeyEvent false
+                                                        }
+                                                        if (targetPos !in currentDetail.episodes.indices) {
+                                                            return@onPreviewKeyEvent true
+                                                        }
+                                                        focusEpisodeAt(targetPos)
+                                                        true
+                                                    },
+                                                fontSize = 16,
+                                                onFocused = { focusedEpisodeSlot = slot },
+                                                onClick = {
+                                                    if (ep.index != currentEpisodeIndex) currentEpisodeIndex = ep.index
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             PlayerSidebar.NONE -> Unit
         }
     }
@@ -1933,6 +2256,73 @@ private fun PlayerFavoriteButton(
 }
 
 @Composable
+private fun EpisodeButton(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    fontSize: Int = 16,
+    onFocused: () -> Unit = {}
+) {
+    val scale = playerUiScale()
+    val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+    val shape = RoundedCornerShape((12f * scale).dp)
+    Box(
+        modifier = modifier
+            .zIndex(if (focused) 2f else 0f)
+            .graphicsLayer {
+                val s = if (focused) 1.2f else 1f
+                scaleX = s
+                scaleY = s
+            }
+            .then(
+                if (focused) {
+                    Modifier.shadow(
+                        elevation = (14f * scale).dp,
+                        shape = shape,
+                        clip = false,
+                        ambientColor = Color.White,
+                        spotColor = Color.White
+                    )
+                } else {
+                    Modifier
+                }
+            )
+            .clip(shape)
+            .background(
+                when {
+                    selected -> Color.White
+                    focused -> CardBgHover
+                    else -> Color(0xCC1B1D27)
+                }
+            )
+            .border(
+                width = if (focused) (3f * scale).dp else if (selected) (1.5f * scale).dp else 1.dp,
+                color = if (focused || selected) Color.White else Color(0x44FFFFFF),
+                shape = shape
+            )
+            .onFocusChanged { if (it.isFocused) onFocused() }
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                onClick = onClick
+            )
+            .padding(horizontal = (4 * scale).dp, vertical = (4 * scale).dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            color = if (selected) Color(0xFF14161D) else Color.White,
+            fontSize = (fontSize * scale).sp,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
+            maxLines = 1,
+            textAlign = TextAlign.Center
+        )
+    }
+}
+
+@Composable
 private fun PlayerControlButton(
     label: String,
     onClick: () -> Unit,
@@ -2010,11 +2400,33 @@ private fun PlayerProgressBar(
     bufferedMs: Long,
     durationMs: Long,
     modifier: Modifier = Modifier,
-    scale: Float = 1f
+    scale: Float = 1f,
+    focusRequester: FocusRequester? = null,
+    onSeekBy: ((Long) -> Unit)? = null
 ) {
     val fraction = if (durationMs > 0L) (positionMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f
     val bufferedFraction = if (durationMs > 0L) (bufferedMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f
-    BoxWithConstraints(modifier = modifier.fillMaxWidth().height((18f * scale).dp)) {
+    var focused by remember { mutableStateOf(false) }
+    var barModifier = modifier
+        .fillMaxWidth()
+        .height((18f * scale).dp)
+    if (focusRequester != null && onSeekBy != null) {
+        barModifier = barModifier
+            .focusRequester(focusRequester)
+            .onFocusChanged { focused = it.isFocused }
+            .focusable()
+            .onPreviewKeyEvent { event ->
+                if (event.key == Key.DirectionLeft || event.key == Key.DirectionRight) {
+                    if (event.type == KeyEventType.KeyDown) {
+                        onSeekBy(if (event.key == Key.DirectionLeft) -10_000L else 10_000L)
+                    }
+                    true
+                } else {
+                    false
+                }
+            }
+    }
+    BoxWithConstraints(modifier = barModifier) {
         val trackHeight = (5f * scale).dp
         Box(
             modifier = Modifier
@@ -2040,14 +2452,32 @@ private fun PlayerProgressBar(
                 .clip(RoundedCornerShape(999.dp))
                 .background(Accent)
         )
+        val thumbOuterSize = if (focused) (28f * scale).dp else (12f * scale).dp
+        val thumbInnerSize = (12f * scale).dp
         Box(
             modifier = Modifier
                 .align(Alignment.CenterStart)
-                .offset(x = (maxWidth * fraction - (6f * scale).dp).coerceAtLeast(0.dp))
-                .size((12f * scale).dp)
+                .offset(
+                    x = (maxWidth * fraction - thumbOuterSize / 2)
+                        .coerceIn(0.dp, (maxWidth - thumbOuterSize).coerceAtLeast(0.dp))
+                )
+                .size(thumbOuterSize)
                 .clip(RoundedCornerShape(999.dp))
-                .background(Color.White)
-        )
+                .background(if (focused) Color(0x33FFFFFF) else Color.Transparent)
+                .border(
+                    width = if (focused) (2f * scale).dp else 0.dp,
+                    color = if (focused) Color.White else Color.Transparent,
+                    shape = RoundedCornerShape(999.dp)
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(thumbInnerSize)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(Color.White)
+            )
+        }
     }
 }
 
@@ -2064,7 +2494,7 @@ private fun buildCommentDanmakuItems(list: List<CommentItem>, durationSec: Doubl
         val time = (0.5 + ratio * maxOf(0.0, lastSlot - 0.5)).let { (it * 1000.0).toLong() / 1000.0 }
         DanmakuItem(
             time = time,
-            text = comment.content.replace('\n', ' ').trim(),
+            text = parseCommentRichText(comment.content).text.replace('\n', ' ').trim(),
             color = "#ffffff",
             mode = "rtl",
             likes = comment.likes.coerceAtLeast(0)
@@ -2082,25 +2512,28 @@ private fun danmakuColorByLikes(likes: Int): Color = when {
     else -> Color.White
 }
 
+private fun danmakuRenderWidthDp(item: DanmakuItem, fontScale: Float): Float {
+    var w = estimateDanmakuWidthDp(item.text) * fontScale
+    if (item.likes > 0) w += 6f + ("+${item.likes}").length * 8f
+    return w
+}
+
 // 参考网页端 prioritizeDanmakuItems：多轨道防碰撞，高赞弹幕优先上屏
 private fun prioritizeDanmaku(
     items: List<DanmakuItem>,
     rows: Int,
     screenWidthDp: Float,
-    speed: String
+    speed: String,
+    fontScale: Float = 1f
 ): List<PrioritizedDanmaku> {
     if (items.isEmpty() || rows <= 0) return emptyList()
     data class Candidate(val originalIndex: Int, val item: DanmakuItem, val time: Double, val likes: Int, val width: Float)
     val screenWidth = maxOf(320f, screenWidthDp)
     // 与网页端一致：固定像素速度，快/中/慢分别约 12/16/20 秒穿过一屏宽度
     val speedDpPerSec = screenWidth / when (speed) { "fast" -> 12f; "slow" -> 20f; else -> 16f }
-    fun estimateWidth(item: DanmakuItem): Float {
-        var w = estimateDanmakuWidthDp(item.text)
-        if (item.likes > 0) w += 6f + ("+${item.likes}").length * 8f
-        return w
-    }
+    fun estimateWidth(item: DanmakuItem): Float = danmakuRenderWidthDp(item, fontScale)
     fun requiredGap(wPrev: Float, wNext: Float): Double {
-        return ((maxOf(wPrev, wNext) + 8f) / speedDpPerSec).toDouble()
+        return ((maxOf(wPrev, wNext) + 12f) / speedDpPerSec).toDouble()
     }
     val candidates = items.mapIndexed { index, item ->
         Candidate(index, item, item.time, item.likes.coerceAtLeast(0), estimateWidth(item))
@@ -2174,62 +2607,114 @@ private fun DanmakuOverlay(
     modifier: Modifier = Modifier
 ) {
     if (items.isEmpty() || rows <= 0) return
-    val spawnTimes = remember { mutableStateMapOf<Int, Double>() }
+    val fontScale = LocalDensity.current.fontScale.coerceAtLeast(0.8f)
+    // 行高随系统字号缩放，避免大字号时上下两排文字互相遮挡
+    val rowHeightDp = maxOf(34f, 17f * fontScale * 1.45f + 10f)
+    val spawnClock = remember { mutableStateMapOf<Int, Double>() }
+    val spawnTrack = remember { mutableStateMapOf<Int, Int>() }
+    val skipped = remember { mutableStateMapOf<Int, Boolean>() }
     var playClockSec by remember { mutableStateOf(0.0) }
 
-    // 弹幕滚动使用独立的现实播放时钟（不乘播放倍速）：倍速只影响视频进度，不影响弹幕移动速度
-    LaunchedEffect(exoPlayer, items) {
-        spawnTimes.clear()
-        playClockSec = 0.0
-        var lastWallNs = System.nanoTime()
-        var lastVideoSec = exoPlayer.currentPosition.coerceAtLeast(0L) / 1000.0
-        while (isActive) {
-            delay(33)
-            val nowNs = System.nanoTime()
-            val realDelta = ((nowNs - lastWallNs) / 1_000_000_000.0).coerceIn(0.0, 0.25)
-            lastWallNs = nowNs
-            val playing = exoPlayer.isPlaying
-            if (playing) playClockSec += realDelta
-            val videoSec = exoPlayer.currentPosition.coerceAtLeast(0L) / 1000.0
-            val jumped = videoSec < lastVideoSec - 0.5 || kotlin.math.abs(videoSec - lastVideoSec) > 3.0
-            if (jumped) {
-                spawnTimes.clear()
-            } else if (playing) {
-                for ((index, item) in items.withIndex()) {
-                    if (spawnTimes.containsKey(index)) continue
-                    if (item.time > lastVideoSec - 0.08 && item.time <= videoSec + 0.05) {
-                        spawnTimes[index] = playClockSec
-                    }
-                }
-            }
-            lastVideoSec = videoSec
-        }
-    }
-
-    val clockNow = playClockSec
     BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
-            .height((rows * 34 + 8).dp)
+            .height((rows * rowHeightDp + 8f).dp)
             .graphicsLayer { alpha = opacity }
     ) {
         val screenWidthDp = maxWidth.value
-        // 与网页端一致：所有弹幕使用相同像素速度，长短弹幕横向速度一致，文字越长离屏越晚
         val speedDpPerSec = screenWidthDp / when (speed) { "fast" -> 12f; "slow" -> 20f; else -> 16f }
-        val prioritized = remember(items, rows, speed, screenWidthDp) {
-            prioritizeDanmaku(items, rows, screenWidthDp, speed)
+        val planned = remember(items, rows, speed, screenWidthDp, fontScale) {
+            prioritizeDanmaku(items, rows, screenWidthDp, speed, fontScale)
         }
-        prioritized.forEach { entry ->
-            val item = entry.item
-            val spawn = spawnTimes[entry.originalIndex] ?: return@forEach
+        val plannedSet = remember(planned) { planned.map { it.originalIndex }.toSet() }
+        val lastSpawnClock = remember(rows) { DoubleArray(rows) { Double.NEGATIVE_INFINITY } }
+        val lastSpawnWidth = remember(rows) { FloatArray(rows) { 0f } }
+
+        // 弹幕滚动使用独立的现实播放时钟（不乘播放倍速）：倍速只影响视频进度，不影响弹幕移动速度
+        LaunchedEffect(exoPlayer, items, rows, speed, screenWidthDp, fontScale) {
+            spawnClock.clear()
+            spawnTrack.clear()
+            skipped.clear()
+            playClockSec = 0.0
+            lastSpawnClock.fill(Double.NEGATIVE_INFINITY)
+            lastSpawnWidth.fill(0f)
+            var lastWallNs = System.nanoTime()
+            var lastVideoSec = exoPlayer.currentPosition.coerceAtLeast(0L) / 1000.0
+            while (isActive) {
+                delay(33)
+                val nowNs = System.nanoTime()
+                val realDelta = ((nowNs - lastWallNs) / 1_000_000_000.0).coerceIn(0.0, 0.25)
+                lastWallNs = nowNs
+                val playing = exoPlayer.isPlaying
+                if (playing) playClockSec += realDelta
+                val videoSec = exoPlayer.currentPosition.coerceAtLeast(0L) / 1000.0
+                val jumped = videoSec < lastVideoSec - 0.5 || kotlin.math.abs(videoSec - lastVideoSec) > 3.0
+                if (jumped) {
+                    spawnClock.clear()
+                    spawnTrack.clear()
+                    skipped.clear()
+                    lastSpawnClock.fill(Double.NEGATIVE_INFINITY)
+                    lastSpawnWidth.fill(0f)
+                } else if (playing) {
+                    val due = mutableListOf<Pair<Int, DanmakuItem>>()
+                    for ((index, item) in items.withIndex()) {
+                        if (spawnClock.containsKey(index) || skipped.containsKey(index)) continue
+                        if (index !in plannedSet) {
+                            skipped[index] = true
+                            continue
+                        }
+                        if (item.time > lastVideoSec - 0.08 && item.time <= videoSec + 0.05) {
+                            due.add(index to item)
+                        }
+                    }
+                    if (due.isNotEmpty()) {
+                        // 同一帧到期的弹幕高赞优先，逐条检查轨道实际占用情况，宁可不显示也不重叠
+                        due.sortWith(
+                            compareByDescending<Pair<Int, DanmakuItem>> { it.second.likes }
+                                .thenBy { it.second.time }
+                                .thenBy { it.first }
+                        )
+                        for ((index, item) in due) {
+                            val width = danmakuRenderWidthDp(item, fontScale)
+                            var chosen = -1
+                            var bestFree = Double.NEGATIVE_INFINITY
+                            for (k in 0 until rows) {
+                                if (lastSpawnClock[k] == Double.NEGATIVE_INFINITY) {
+                                    chosen = k
+                                    break
+                                }
+                                val elapsed = playClockSec - lastSpawnClock[k]
+                                val required = ((lastSpawnWidth[k] + 12f) / speedDpPerSec).toDouble()
+                                if (elapsed >= required && elapsed - required > bestFree) {
+                                    bestFree = elapsed - required
+                                    chosen = k
+                                }
+                            }
+                            if (chosen >= 0) {
+                                spawnClock[index] = playClockSec
+                                spawnTrack[index] = chosen
+                                lastSpawnClock[chosen] = playClockSec
+                                lastSpawnWidth[chosen] = width
+                            } else {
+                                skipped[index] = true
+                            }
+                        }
+                    }
+                }
+                lastVideoSec = videoSec
+            }
+        }
+
+        val clockNow = playClockSec
+        spawnClock.entries.toList().forEach { (index, spawn) ->
+            val item = items.getOrNull(index) ?: return@forEach
+            val track = spawnTrack[index] ?: return@forEach
             val elapsed = clockNow - spawn
             if (elapsed < 0.0) return@forEach
-            var textWidthDp = estimateDanmakuWidthDp(item.text)
-            if (item.likes > 0) textWidthDp += 6f + ("+${item.likes}").length * 8f
+            val textWidthDp = danmakuRenderWidthDp(item, fontScale)
             val duration = (screenWidthDp + textWidthDp) / speedDpPerSec
             if (elapsed > duration) return@forEach
             val x = (screenWidthDp - elapsed * speedDpPerSec).toFloat()
-            val row = entry.track
             Text(
                 text = buildAnnotatedString {
                     append(item.text)
@@ -2253,7 +2738,7 @@ private fun DanmakuOverlay(
                 style = TextStyle(
                     shadow = Shadow(Color.Black, Offset(1f, 1f), 2f)
                 ),
-                modifier = Modifier.offset(x = x.dp, y = (row * 34 + 4).dp)
+                modifier = Modifier.offset(x = x.dp, y = (track * rowHeightDp + 4f).dp)
             )
         }
     }
@@ -2286,6 +2771,8 @@ private fun PlayerCommentsSidebar(
     var focusedReplyParentId by remember { mutableStateOf<String?>(null) }
     var focusedReplyIndex by remember { mutableIntStateOf(-1) }
     var pendingReplyFocusCommentId by remember { mutableStateOf<String?>(null) }
+    var pendingExpandScrollIndex by remember { mutableIntStateOf(-1) }
+    var pendingExpandScrollOffset by remember { mutableIntStateOf(0) }
 
     fun clearReplyFocusState() {
         focusedReplyKey = null
@@ -2343,21 +2830,23 @@ private fun PlayerCommentsSidebar(
             return@LaunchedEffect
         }
         pendingReplyFocusCommentId = null
-        val parentIndex = comments.indexOfFirst { it.commentId == parentId }
-        if (parentIndex < 0) return@LaunchedEffect
-        var focused = false
+        val keepIndex = pendingExpandScrollIndex
+        val keepOffset = pendingExpandScrollOffset
+        pendingExpandScrollIndex = -1
+        pendingExpandScrollOffset = 0
         for (attempt in 0 until 10) {
-            if (focusReply(parentId, firstReply, 0)) {
-                focused = true
-                break
-            }
+            if (focusReply(parentId, firstReply, 0)) break
             delay(50)
         }
-        if (!focused) {
-            // 父评论当前不在可见区域时才滚动到父评论，再聚焦第一条回复
-            runCatching { listState.scrollToItem(parentIndex) }
-            delay(80)
-            focusReply(parentId, firstReply, 0)
+        // 展开回复后焦点移到第一条回复，但保持列表滚动位置不变，只让父评论向下展开
+        if (keepIndex >= 0) {
+            delay(40)
+            runCatching { listState.scrollToItem(keepIndex, keepOffset) }
+            delay(40)
+            if (listState.firstVisibleItemIndex != keepIndex ||
+                listState.firstVisibleItemScrollOffset != keepOffset) {
+                runCatching { listState.scrollToItem(keepIndex, keepOffset) }
+            }
         }
     }
 
@@ -2374,8 +2863,10 @@ private fun PlayerCommentsSidebar(
         modifier = modifier
             .width(430.dp)
             .fillMaxHeight()
+            .padding(top = 14.dp, bottom = 14.dp, end = 10.dp)
+            .clip(RoundedCornerShape(24.dp))
             .background(Color(0xF214161D))
-            .border(1.dp, Color(0x33FFFFFF))
+            .border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(24.dp))
             .onFocusChanged { onSidebarFocusChanged(it.hasFocus) }
             .onPreviewKeyEvent { event ->
                 if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
@@ -2486,6 +2977,13 @@ private fun PlayerCommentsSidebar(
                             },
                             onToggleReplies = {
                                 val willOpen = replyState?.open != true
+                                if (willOpen) {
+                                    pendingExpandScrollIndex = listState.firstVisibleItemIndex
+                                    pendingExpandScrollOffset = listState.firstVisibleItemScrollOffset
+                                } else {
+                                    pendingExpandScrollIndex = -1
+                                    pendingExpandScrollOffset = 0
+                                }
                                 pendingReplyFocusCommentId = if (willOpen) comment.commentId else null
                                 if (!willOpen) clearReplyFocusState()
                                 onToggleReplies(comment)
@@ -2509,6 +3007,121 @@ private fun replyFocusKey(parentId: String, reply: CommentItem, index: Int): Str
     "$parentId:${reply.commentId.ifBlank { "r$index" }}"
 
 @Composable
+private fun CommentAiBadge() {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(999.dp))
+            .background(Color(0xFF2C6BED))
+            .padding(horizontal = 6.dp, vertical = 2.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text("AI", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
+    }
+}
+
+@Composable
+private fun CommentImagesGrid(
+    images: List<CommentImage>,
+    maxCount: Int,
+    cellSize: androidx.compose.ui.unit.Dp,
+    contentDescription: String
+) {
+    val rows = images.filter { it.url.isNotBlank() }.take(maxCount).chunked(3)
+    if (rows.isEmpty()) return
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        rows.forEach { rowImages ->
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                rowImages.forEach { image ->
+                    AsyncImage(
+                        model = image.url,
+                        contentDescription = contentDescription,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(cellSize)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color(0xFF222530))
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CommentAvatar(
+    url: String,
+    name: String,
+    size: androidx.compose.ui.unit.Dp = 26.dp,
+    fontSize: androidx.compose.ui.unit.TextUnit = 16.sp
+) {
+    if (url.isNotBlank()) {
+        AsyncImage(
+            model = url,
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier
+                .size(size)
+                .clip(RoundedCornerShape(50))
+        )
+    } else {
+        Box(
+            modifier = Modifier
+                .size(size)
+                .clip(RoundedCornerShape(50))
+                .background(AppBgSoft),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(name.take(1).ifBlank { "红" }, color = TextSub, fontSize = fontSize)
+        }
+    }
+}
+
+@Composable
+private fun CommentPreviewReplies(previews: List<CommentItem>) {
+    if (previews.isEmpty()) return
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        previews.take(2).forEach { preview ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Color(0x1A7FB2FF))
+                    .border(1.dp, Color(0x337FB2FF), RoundedCornerShape(8.dp))
+                    .padding(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.Top
+            ) {
+                CommentAvatar(preview.avatar, preview.author, size = 24.dp, fontSize = 15.sp)
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            preview.author.ifBlank { "红果用户" },
+                            color = Color(0xFF9CC4FF),
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        if (preview.isAiBot) CommentAiBadge()
+                        Text(formatCommentDate(preview.createdAt), color = TextDim, fontSize = 14.sp)
+                    }
+                    if (preview.content.isNotBlank()) {
+                        CommentRichText(preview.content, fontSize = 17.sp, lineHeight = 24.sp)
+                    }
+                    if (preview.images.isNotEmpty()) {
+                        CommentImagesGrid(preview.images, maxCount = 4, cellSize = 84.dp, contentDescription = "回复图片")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun PlayerCommentCard(
     comment: CommentItem,
     replyState: ReplyState?,
@@ -2520,7 +3133,12 @@ private fun PlayerCommentCard(
 ) {
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
-    val hasReplies = comment.replyCount > 0 || !replyState?.items.isNullOrEmpty()
+    val hasReplies = comment.replyCount > 0 || comment.previewReplies.isNotEmpty() || !replyState?.items.isNullOrEmpty()
+    val replyTotal = maxOf(
+        comment.replyCount,
+        comment.previewReplies.size,
+        replyState?.items?.size ?: 0
+    )
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -2550,62 +3168,35 @@ private fun PlayerCommentCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                if (comment.avatar.isNotBlank()) {
-                    AsyncImage(
-                        model = comment.avatar,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .size(26.dp)
-                            .clip(RoundedCornerShape(50))
-                    )
-                } else {
-                    Box(
-                        modifier = Modifier
-                            .size(26.dp)
-                            .clip(RoundedCornerShape(50))
-                            .background(AppBgSoft),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(comment.author.take(1), color = TextSub, fontSize = 16.sp)
-                    }
-                }
+                CommentAvatar(comment.avatar, comment.author)
                 Text(comment.author, color = TextMain, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                if (comment.isAiBot) CommentAiBadge()
                 Text(formatCommentDate(comment.createdAt), color = TextDim, fontSize = 15.sp)
                 if (comment.likes > 0) {
                     Text("赞 ${comment.likes}", color = TextDim, fontSize = 15.sp)
                 }
             }
             if (comment.content.isNotBlank()) {
-                Text(comment.content, color = TextMain, fontSize = 18.sp, lineHeight = 26.sp)
+                CommentRichText(comment.content, fontSize = 18.sp, lineHeight = 26.sp)
             }
             if (comment.images.isNotEmpty()) {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    comment.images.take(3).forEach { image ->
-                        AsyncImage(
-                            model = image.url,
-                            contentDescription = "评论图片",
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .width(220.dp)
-                                .height(130.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(Color(0xFF222530))
-                        )
-                    }
-                }
+                CommentImagesGrid(comment.images, maxCount = 9, cellSize = 116.dp, contentDescription = "评论图片")
             }
             if (hasReplies) {
                 Text(
                     text = when {
                         replyState?.open == true -> "收起回复"
                         replyState?.loading == true -> "正在加载回复…"
-                        else -> "查看 ${maxOf(comment.replyCount, replyState?.items?.size ?: 0)} 条回复"
+                        else -> "查看 ${replyTotal} 条回复"
                     },
                     color = Color(0xFF7FB2FF),
                     fontSize = 16.sp,
                     fontWeight = FontWeight.SemiBold
                 )
+            }
+            // 官方评论列表会内嵌 AI 自动回复（如小果），未展开回复时直接显示，不用展开翻找
+            if (replyState?.open != true) {
+                CommentPreviewReplies(comment.previewReplies)
             }
         }
         if (replyState?.open == true) {
@@ -2626,10 +3217,20 @@ private fun PlayerCommentCard(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(8.dp))
-                            .background(if (replyFocused) Color(0x22FFFFFF) else Color.Transparent)
+                            .background(
+                                when {
+                                    replyFocused -> Color(0x22FFFFFF)
+                                    reply.isAiBot -> Color(0x1A7FB2FF)
+                                    else -> Color.Transparent
+                                }
+                            )
                             .border(
-                                width = if (replyFocused) 2.dp else 0.dp,
-                                color = if (replyFocused) Color.White else Color.Transparent,
+                                width = if (replyFocused) 2.dp else if (reply.isAiBot) 1.dp else 0.dp,
+                                color = when {
+                                    replyFocused -> Color.White
+                                    reply.isAiBot -> Color(0x337FB2FF)
+                                    else -> Color.Transparent
+                                },
                                 shape = RoundedCornerShape(8.dp)
                             )
                             .focusRequester(replyFr)
@@ -2642,32 +3243,38 @@ private fun PlayerCommentCard(
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.Top
                         ) {
-                            Text(reply.author, color = TextSub, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                            Text(formatCommentDate(reply.createdAt), color = TextDim, fontSize = 14.sp)
-                        }
-                        val replyText = if (reply.replyToUser.isNotBlank()) {
-                            "回复 @${reply.replyToUser}：${reply.content}"
-                        } else {
-                            reply.content
-                        }
-                        if (replyText.isNotBlank()) {
-                            Text(replyText, color = TextMain, fontSize = 17.sp, lineHeight = 24.sp)
-                        }
-                        if (reply.images.isNotEmpty()) {
-                            reply.images.take(2).forEach { image ->
-                                AsyncImage(
-                                    model = image.url,
-                                    contentDescription = "回复图片",
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier
-                                        .width(180.dp)
-                                        .height(110.dp)
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(Color(0xFF222530))
-                                )
+                            CommentAvatar(reply.avatar, reply.author, size = 24.dp, fontSize = 15.sp)
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        reply.author,
+                                        color = if (reply.isAiBot) Color(0xFF9CC4FF) else TextSub,
+                                        fontSize = 16.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    if (reply.isAiBot) CommentAiBadge()
+                                    Text(formatCommentDate(reply.createdAt), color = TextDim, fontSize = 14.sp)
+                                }
+                                val replyText = if (reply.replyToUser.isNotBlank()) {
+                                    "回复 @${reply.replyToUser}：${reply.content}"
+                                } else {
+                                    reply.content
+                                }
+                                if (replyText.isNotBlank()) {
+                                    CommentRichText(replyText, fontSize = 17.sp, lineHeight = 24.sp)
+                                }
+                                if (reply.images.isNotEmpty()) {
+                                    CommentImagesGrid(reply.images, maxCount = 9, cellSize = 92.dp, contentDescription = "回复图片")
+                                }
                             }
                         }
                     }
@@ -2728,8 +3335,10 @@ private fun PlayerRelatedSidebar(
         modifier = modifier
             .width(430.dp)
             .fillMaxHeight()
+            .padding(top = 14.dp, bottom = 14.dp, end = 10.dp)
+            .clip(RoundedCornerShape(24.dp))
             .background(Color(0xF214161D))
-            .border(1.dp, Color(0x33FFFFFF))
+            .border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(24.dp))
             .onFocusChanged { onSidebarFocusChanged(it.hasFocus) }
             .onPreviewKeyEvent { event ->
                 if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false

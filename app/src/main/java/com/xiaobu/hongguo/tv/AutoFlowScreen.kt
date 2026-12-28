@@ -613,47 +613,49 @@ fun AutoFlowTabContent(
 
         val drama = currentDrama
         val detail = currentDetail
-        Column(
-            modifier = Modifier
-                .align(Alignment.TopStart)
-                .padding(start = 16.dp, top = 96.dp)
-        ) {
+        if (DisplaySettings.showHomeEpisodeInfo) {
             Column(
                 modifier = Modifier
-                    .widthIn(max = 640.dp)
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(Color(0x80FFFAF0))
-                    .border(2.dp, Color(0x59FFFFFF), RoundedCornerShape(999.dp))
-                    .padding(horizontal = 24.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
+                    .align(Alignment.TopStart)
+                    .padding(start = 16.dp, top = 96.dp)
             ) {
-                Text(
-                    detail?.title ?: drama?.title ?: "加载中...",
-                    color = Color(0xFF1C1F24),
-                    fontSize = 24.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                val total = detail?.total ?: drama?.episodeCount ?: 0
-                Text(
-                    if (total > 0) "第 $currentEpisodeIndex 集 / 共 $total 集" else "第 $currentEpisodeIndex 集",
-                    color = Color(0xCC1C1F24),
-                    fontSize = 20.sp
-                )
-            }
-            val badge = detail?.badge ?: drama?.badge
-            if (!badge.isNullOrBlank()) {
-                BadgePill(
-                    text = badge,
-                    color = parseBadgeColor(detail?.badgeColor ?: drama?.badgeColor),
-                    modifier = Modifier.padding(top = 8.dp)
-                )
+                Column(
+                    modifier = Modifier
+                        .widthIn(max = 640.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(Color(0x80FFFAF0))
+                        .border(2.dp, Color(0x59FFFFFF), RoundedCornerShape(999.dp))
+                        .padding(horizontal = 24.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        detail?.title ?: drama?.title ?: "加载中...",
+                        color = Color(0xFF1C1F24),
+                        fontSize = 24.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    val total = detail?.total ?: drama?.episodeCount ?: 0
+                    Text(
+                        if (total > 0) "第 $currentEpisodeIndex 集 / 共 $total 集" else "第 $currentEpisodeIndex 集",
+                        color = Color(0xCC1C1F24),
+                        fontSize = 20.sp
+                    )
+                }
+                val badge = detail?.badge ?: drama?.badge
+                if (!badge.isNullOrBlank()) {
+                    BadgePill(
+                        text = badge,
+                        color = parseBadgeColor(detail?.badgeColor ?: drama?.badgeColor),
+                        modifier = Modifier.padding(top = 8.dp)
+                    )
+                }
             }
         }
 
         val intro = detail?.intro?.ifBlank { null } ?: drama?.description.orEmpty()
-        if (intro.isNotBlank()) {
+        if (intro.isNotBlank() && DisplaySettings.showHomeIntro) {
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
@@ -673,7 +675,6 @@ fun AutoFlowTabContent(
                 )
             }
         }
-
     }
 }
 

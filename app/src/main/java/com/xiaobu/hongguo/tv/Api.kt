@@ -23,7 +23,8 @@ data class Drama(
     val tags: List<String> = emptyList(),
     val badge: String? = null,
     val badgeColor: String? = null,
-    val watchedIndex: Int = 0
+    val watchedIndex: Int = 0,
+    val updatedAt: Long = 0L
 )
 
 data class Episode(
@@ -124,7 +125,9 @@ data class CommentItem(
     val createdAt: Long,
     val likes: Int,
     val replyCount: Int,
-    val replyToUser: String = ""
+    val replyToUser: String = "",
+    val isAiBot: Boolean = false,
+    val previewReplies: List<CommentItem> = emptyList()
 )
 
 data class CommentPage(
@@ -210,37 +213,54 @@ object ApiClient {
         return if (!nextVid.isNullOrBlank()) "$base&next_vid=${encodeUrl(nextVid)}" else base
     }
 
+    private fun parseCommentItem(obj: JSONObject, withPreviews: Boolean): CommentItem? {
+        val images = mutableListOf<CommentImage>()
+        val imgArray = obj.optJSONArray("images")
+        if (imgArray != null) {
+            for (j in 0 until imgArray.length()) {
+                val image = imgArray.optJSONObject(j) ?: continue
+                val url = image.optString("url").trim()
+                if (url.isNotBlank()) {
+                    images.add(CommentImage(url, image.optInt("width", 0), image.optInt("height", 0)))
+                }
+            }
+        }
+        val content = obj.optString("content")
+        if (content.isBlank() && images.isEmpty()) return null
+        val previews = if (withPreviews) {
+            val arr = obj.optJSONArray("preview_replies")
+            val list = mutableListOf<CommentItem>()
+            if (arr != null) {
+                for (k in 0 until arr.length()) {
+                    val item = arr.optJSONObject(k) ?: continue
+                    parseCommentItem(item, withPreviews = false)?.let { list.add(it) }
+                }
+            }
+            list
+        } else {
+            emptyList()
+        }
+        return CommentItem(
+            commentId = obj.optString("comment_id"),
+            author = obj.optString("author").ifBlank { "红果用户" },
+            avatar = obj.optString("avatar"),
+            content = content,
+            images = images,
+            createdAt = obj.optLong("created_at", 0L),
+            likes = obj.optInt("likes", 0),
+            replyCount = obj.optInt("reply_count", 0),
+            replyToUser = obj.optString("reply_to_user"),
+            isAiBot = obj.optBoolean("is_ai_bot", false) || obj.optBoolean("isAiBot", false),
+            previewReplies = previews
+        )
+    }
+
     private fun parseCommentPage(json: JSONObject): CommentPage {
         val array = json.optJSONArray("items") ?: JSONArray()
         val list = mutableListOf<CommentItem>()
         for (i in 0 until array.length()) {
             val obj = array.optJSONObject(i) ?: continue
-            val images = mutableListOf<CommentImage>()
-            val imgArray = obj.optJSONArray("images")
-            if (imgArray != null) {
-                for (j in 0 until imgArray.length()) {
-                    val image = imgArray.optJSONObject(j) ?: continue
-                    val url = image.optString("url").trim()
-                    if (url.isNotBlank()) {
-                        images.add(CommentImage(url, image.optInt("width", 0), image.optInt("height", 0)))
-                    }
-                }
-            }
-            val content = obj.optString("content")
-            if (content.isBlank() && images.isEmpty()) continue
-            list.add(
-                CommentItem(
-                    commentId = obj.optString("comment_id"),
-                    author = obj.optString("author").ifBlank { "红果用户" },
-                    avatar = obj.optString("avatar"),
-                    content = content,
-                    images = images,
-                    createdAt = obj.optLong("created_at", 0L),
-                    likes = obj.optInt("likes", 0),
-                    replyCount = obj.optInt("reply_count", 0),
-                    replyToUser = obj.optString("reply_to_user")
-                )
-            )
+            parseCommentItem(obj, withPreviews = true)?.let { list.add(it) }
         }
         return CommentPage(
             items = list,
@@ -483,6 +503,15 @@ object ApiClient {
         return parseDramaArray(json.optJSONArray("results"))
     }
 
+    suspend fun getAccountHistory(): List<Drama> {
+        val json = getJson("/api/account/history?refresh=1", timeoutSeconds = 30)
+        return parseDramaArray(json.optJSONArray("results"))
+    }
+
+    suspend fun syncLocalHistoryToAccount() {
+        postJson("/api/account/history/sync-local", JSONObject(), timeoutSeconds = 30)
+    }
+
     suspend fun toggleAccountFavorite(seriesId: String, favorite: Boolean): Boolean {
         val json = postJson(
             "/api/account/favorites/toggle",
@@ -545,7 +574,8 @@ object ApiClient {
             tags = parseTags(obj),
             badge = optNullableString(obj, "official_badge"),
             badgeColor = optNullableString(obj, "official_badge_color"),
-            watchedIndex = obj.optInt("episode_index", 0).let { if (it > 0) it else obj.optInt("watched_index", 0) }
+            watchedIndex = obj.optInt("episode_index", 0).let { if (it > 0) it else obj.optInt("watched_index", 0) },
+            updatedAt = obj.optLong("updated_at", 0L)
         )
     }
 

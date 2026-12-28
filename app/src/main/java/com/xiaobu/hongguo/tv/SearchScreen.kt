@@ -74,9 +74,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private const val REMOTE_LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 private const val MAX_SEARCH_KEYWORD_LENGTH = 80
@@ -178,16 +180,14 @@ fun SearchScreen(
     var suggestFailed by remember { mutableStateOf(false) }
     var showPhoneInput by remember { mutableStateOf(false) }
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
-    val phoneAddresses = remember {
-        runCatching {
-            LanInputAddresses.find(context.getSystemService(ConnectivityManager::class.java))
-        }.getOrDefault(emptyList())
-    }
+    var phoneAddresses by remember { mutableStateOf<List<LanInputAddress>>(emptyList()) }
+    var phoneAddressesLoaded by remember { mutableStateOf(false) }
     var phoneAddressIndex by remember { mutableIntStateOf(0) }
     var phoneRegenerateTick by remember { mutableIntStateOf(0) }
     var phoneStatus by remember { mutableStateOf("正在开启手机输入…") }
     var phoneSessionUrl by remember { mutableStateOf("") }
     var phoneQrBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var phoneQrForUrl by remember { mutableStateOf("") }
     var activePhoneServer by remember { mutableStateOf<PhoneInputServer?>(null) }
     var pendingResultFocus by remember(session, initialQuery) {
         mutableStateOf(initialQuery.isNotBlank() && gridRestore == null)
@@ -327,7 +327,7 @@ fun SearchScreen(
             Key.DirectionDown -> {
                 if (row < 2) {
                     focusDigit(digit + 3)
-                } else if (row == 2 && col == 1) {
+                } else if (row == 2) {
                     focusDigit(0)
                 }
                 true
@@ -464,39 +464,57 @@ fun SearchScreen(
         }
     }
 
+    // 局域网地址检测放到后台，避免打开搜索页时卡住首帧
+    LaunchedEffect(Unit) {
+        val found = withContext(Dispatchers.IO) {
+            runCatching {
+                LanInputAddresses.find(context.getSystemService(ConnectivityManager::class.java))
+            }.getOrDefault(emptyList())
+        }
+        phoneAddresses = found
+        phoneAddressesLoaded = true
+    }
+
     // 手机输入服务随搜索页存在：只要搜索页还开着，手机页面就一直有效；退出搜索页才停止。
-    LaunchedEffect(phoneAddressIndex, phoneRegenerateTick) {
+    LaunchedEffect(phoneAddresses, phoneAddressIndex, phoneRegenerateTick) {
+        if (phoneAddresses.isEmpty() && !phoneAddressesLoaded) {
+            phoneStatus = "正在准备手机输入…"
+            return@LaunchedEffect
+        }
         val target = phoneAddresses.getOrNull(phoneAddressIndex)
         phoneSessionUrl = ""
         phoneQrBitmap = null
+        phoneQrForUrl = ""
         if (target == null) {
             phoneStatus = "未找到可用的 Wi-Fi 或网线局域网地址。请检查电视网络；手机和电视需要在可互通的局域网内。"
             return@LaunchedEffect
         }
         phoneStatus = "正在开启手机输入…"
         val holder = arrayOfNulls<PhoneInputServer>(1)
-        val created = runCatching {
-            PhoneInputServer(
-                address = target.address,
-                onConnected = {
-                    mainHandler.post {
-                        if (activePhoneServer != null && activePhoneServer === holder[0]) {
-                            phoneStatus = "手机已连接，请在手机上输入并发送。"
-                            // 手机扫码成功打开输入页后自动关闭二维码弹窗，手机页面继续有效
-                            showPhoneInput = false
+        val created = withContext(Dispatchers.IO) {
+            runCatching {
+                PhoneInputServer(
+                    address = target.address,
+                    onConnected = {
+                        mainHandler.post {
+                            if (activePhoneServer != null && activePhoneServer === holder[0]) {
+                                phoneStatus = "手机已连接，请在手机上输入并发送。"
+                                // 手机扫码成功打开输入页后自动关闭二维码弹窗，手机页面继续有效
+                                showPhoneInput = false
+                            }
+                        }
+                    },
+                    onQuery = { query ->
+                        mainHandler.post {
+                            if (activePhoneServer != null && activePhoneServer === holder[0]) {
+                                phoneStatus = "已收到「$query」，已发送到电视搜索；可继续在手机上输入。"
+                                submitKeyword(query)
+                            }
                         }
                     }
-                },
-                onQuery = { query ->
-                    mainHandler.post {
-                        if (activePhoneServer != null && activePhoneServer === holder[0]) {
-                            phoneStatus = "已收到「$query」，已发送到电视搜索；可继续在手机上输入。"
-                            submitKeyword(query)
-                        }
-                    }
-                }
-            )
-        }.getOrNull()
+                )
+            }.getOrNull()
+        }
         if (created == null) {
             phoneStatus = "此地址无法开启手机输入，请检查电视网络后重试。"
             return@LaunchedEffect
@@ -504,13 +522,25 @@ fun SearchScreen(
         holder[0] = created
         activePhoneServer = created
         phoneSessionUrl = created.url
-        phoneQrBitmap = makeQrBitmap(created.url, 480)
         phoneStatus = "等待手机连接…"
         try {
             awaitCancellation()
         } finally {
             if (activePhoneServer === created) activePhoneServer = null
             created.close()
+        }
+    }
+
+    // 二维码只在打开手机输入弹窗时后台生成，不阻塞搜索页打开
+    LaunchedEffect(showPhoneInput, phoneSessionUrl) {
+        val url = phoneSessionUrl
+        if (!showPhoneInput || url.isBlank()) return@LaunchedEffect
+        if (phoneQrForUrl == url && phoneQrBitmap != null) return@LaunchedEffect
+        phoneQrBitmap = null
+        val bitmap = withContext(Dispatchers.IO) { makeQrBitmap(url, 480) }
+        if (phoneSessionUrl == url) {
+            phoneQrBitmap = bitmap
+            phoneQrForUrl = url
         }
     }
 
