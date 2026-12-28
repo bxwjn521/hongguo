@@ -1,0 +1,705 @@
+package com.xiaobu.hongguo.tv
+
+import android.content.Context
+import android.view.KeyEvent
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import org.json.JSONObject
+
+// 自动播放流首页预取：当前部 + 后面 5 部的第一集（与网页端 HOME_FLOW_PREFETCH_UPCOMING 一致）
+private const val HOME_FLOW_PREFETCH_UPCOMING = 5
+
+// 自动播放流：本地记录已刷过的短剧，3 天后过期恢复（与网页端逻辑保持一致）
+private const val SWIPED_SERIES_PREFS = "hongguo_swiped_series_v1"
+private const val SWIPED_SERIES_MAP_KEY = "map"
+private const val SWIPED_SERIES_TTL_MS = 3L * 24 * 60 * 60 * 1000L
+
+private class SwipedSeriesStore(context: Context) {
+    private val prefs = context.applicationContext.getSharedPreferences(SWIPED_SERIES_PREFS, Context.MODE_PRIVATE)
+    private val map = mutableMapOf<String, Long>()
+
+    init {
+        load()
+    }
+
+    private fun load() {
+        val raw = prefs.getString(SWIPED_SERIES_MAP_KEY, null) ?: return
+        val now = System.currentTimeMillis()
+        var changed = false
+        runCatching {
+            val obj = JSONObject(raw)
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val id = keys.next()
+                val expire = obj.optLong(id, 0L)
+                if (id.isNotBlank() && expire > now) map[id] = expire else changed = true
+            }
+        }.onFailure { changed = true }
+        if (changed) save()
+    }
+
+    private fun save() {
+        val obj = JSONObject()
+        for ((id, expire) in map) obj.put(id, expire)
+        prefs.edit().putString(SWIPED_SERIES_MAP_KEY, obj.toString()).apply()
+    }
+
+    fun isSwiped(seriesId: String): Boolean {
+        val id = seriesId.trim()
+        if (id.isEmpty()) return false
+        val expire = map[id] ?: return false
+        if (expire > System.currentTimeMillis()) return true
+        map.remove(id)
+        save()
+        return false
+    }
+
+    fun markSwiped(seriesId: String) {
+        val id = seriesId.trim()
+        if (id.isEmpty()) return
+        map[id] = System.currentTimeMillis() + SWIPED_SERIES_TTL_MS
+        save()
+    }
+}
+
+private data class CanvasProgress(
+    val episodeIndex: Int,
+    val positionMs: Long
+)
+
+private class ArrowHoldState {
+    var direction = 0
+    var fast = false
+    var job: Job? = null
+    var wasPlaying = true
+    var prevSpeed = 1f
+}
+
+@Composable
+fun AutoFlowTabContent(
+    tab: HomeTab,
+    modifier: Modifier = Modifier,
+    focusRequester: FocusRequester,
+    exoPlayer: ExoPlayer,
+    restoreSnapshot: PlaybackSnapshot? = null,
+    onRestoreConsumed: () -> Unit = {},
+    onCanvasFocusChanged: (Boolean) -> Unit = {},
+    onOpenDetail: (Drama) -> Unit,
+    onPlay: (SeriesDetail, Int) -> Unit,
+    onRequestTopBarFocus: () -> Unit,
+    searchOpen: Boolean = false,
+    paused: Boolean = false
+) {
+    val category = when (tab) {
+        HomeTab.REAL -> "real-drama"
+        HomeTab.AI -> "ai-drama"
+        else -> "recommend"
+    }
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val swipedStore = remember { SwipedSeriesStore(context) }
+    var canvasFocused by remember { mutableStateOf(false) }
+
+    val restoredDrama = restoreSnapshot?.detail?.let { d ->
+        Drama(
+            seriesId = d.seriesId,
+            title = d.title,
+            cover = d.cover,
+            episodeCount = d.total,
+            description = d.intro,
+            tags = d.tags,
+            badge = d.badge,
+            badgeColor = d.badgeColor
+        )
+    }
+    val flowPending = remember(category) { mutableListOf<Drama>() }
+    // 从播放页返回时把当前剧放回历史，向下滑后再向上滑可返回该剧
+    val flowHistory = remember(category) {
+        mutableListOf<Drama>().apply {
+            if (restoredDrama != null) add(restoredDrama)
+        }
+    }
+    val flowSeenIds = remember(category) { mutableSetOf<String>() }
+    val flowMutex = remember(category) { Mutex() }
+    var flowHistoryIndex by remember(category) { mutableStateOf(if (restoredDrama != null) 0 else -1) }
+    var flowNextPage by remember(category) { mutableStateOf(1) }
+    var flowHasMore by remember(category) { mutableStateOf(true) }
+    var flowPendingVersion by remember(category) { mutableIntStateOf(0) }
+    var currentDrama by remember(category) { mutableStateOf<Drama?>(restoredDrama) }
+    var loading by remember(category) { mutableStateOf(true) }
+    var error by remember(category) { mutableStateOf<String?>(null) }
+    var currentEpisodeIndex by remember(category) { mutableStateOf(restoreSnapshot?.episodeIndex ?: 1) }
+    var currentDetail by remember(category) { mutableStateOf(restoreSnapshot?.detail) }
+    var loadingDetail by remember(category) { mutableStateOf(false) }
+    var endedTick by remember(category) { mutableIntStateOf(0) }
+    var restoredSession by remember(category) { mutableStateOf(restoreSnapshot != null) }
+
+    val arrowHold = remember(category) { ArrowHoldState() }
+    val searchOpenState = rememberUpdatedState(searchOpen || paused)
+    val canvasProgress = remember(category) { mutableMapOf<String, CanvasProgress>() }
+
+    suspend fun persistCanvasProgress(detail: SeriesDetail?, episodeIndex: Int) {
+        val d = detail ?: return
+        val ep = d.episodes.firstOrNull { it.index == episodeIndex } ?: return
+        val posMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+        if (posMs <= 0L) return
+        canvasProgress[d.seriesId] = CanvasProgress(episodeIndex, posMs)
+        val durMs = exoPlayer.duration.takeIf { it > 0L } ?: 0L
+        runCatching {
+            ApiClient.saveProgress(
+                seriesId = d.seriesId,
+                seriesTitle = d.title,
+                cover = d.cover,
+                episodeIndex = ep.index,
+                vid = ep.vid,
+                positionSec = posMs / 1000.0,
+                durationSec = durMs / 1000.0
+            )
+        }
+    }
+
+    suspend fun captureCurrentProgress() {
+        persistCanvasProgress(currentDetail, currentEpisodeIndex)
+    }
+
+    suspend fun appendFlowPage(): Boolean {
+        if (!flowHasMore) return false
+        val page = flowNextPage
+        val result = ApiClient.getCatalog(category, page)
+        flowNextPage = page + 1
+        flowHasMore = result.hasMore
+        val results = result.results
+        if (results.isEmpty()) flowHasMore = false
+        for (item in results) {
+            if (item.seriesId.isBlank()) continue
+            if (flowSeenIds.contains(item.seriesId)) continue
+            if (swipedStore.isSwiped(item.seriesId)) continue
+            flowSeenIds.add(item.seriesId)
+            flowPending.add(item)
+        }
+        if (results.isNotEmpty()) flowPendingVersion++
+        return flowPending.isNotEmpty()
+    }
+
+    fun takeNextFlowCandidateSync(): Drama? {
+        while (flowPending.isNotEmpty()) {
+            val item = flowPending.removeAt(0)
+            if (item.seriesId.isBlank()) continue
+            if (swipedStore.isSwiped(item.seriesId)) continue
+            return item
+        }
+        return null
+    }
+
+    suspend fun takeNextFlowCandidate(): Drama? {
+        var guard = 0
+        while (guard++ < 50) {
+            val item = takeNextFlowCandidateSync()
+            if (item != null) return item
+            if (!flowHasMore) return null
+            appendFlowPage()
+        }
+        return null
+    }
+
+    suspend fun playDramaFromFlow(drama: Drama) {
+        // 切换前先记录当前短剧的播放进度，滑动返回时可从原进度继续播放
+        captureCurrentProgress()
+        loadingDetail = true
+        try {
+            val detail = ApiClient.getSeriesDetail(drama.seriesId, drama)
+            currentDrama = drama
+            currentDetail = detail
+            val local = canvasProgress[drama.seriesId]
+            val localEpisode = local?.let { lp -> detail.episodes.firstOrNull { it.index == lp.episodeIndex } }
+            val savedEpisode = detail.savedEpisodeIndex.takeIf { it > 0 }
+                ?.let { idx -> detail.episodes.firstOrNull { it.index == idx } }
+            val targetEpisode = localEpisode ?: savedEpisode ?: detail.episodes.firstOrNull()
+            val startPositionMs = when {
+                targetEpisode == null -> 0L
+                localEpisode != null -> local?.positionMs ?: 0L
+                savedEpisode != null -> (detail.savedPositionSec * 1000.0).toLong()
+                else -> 0L
+            }.coerceAtLeast(0L)
+            if (targetEpisode != null) {
+                currentEpisodeIndex = targetEpisode.index
+                val item = MediaItem.fromUri(ApiClient.streamUrl(targetEpisode.vid))
+                if (startPositionMs > 0L) {
+                    exoPlayer.setMediaItem(item, startPositionMs)
+                } else {
+                    exoPlayer.setMediaItem(item)
+                }
+                exoPlayer.prepare()
+                PlaybackSettings.apply(exoPlayer)
+                exoPlayer.playWhenReady = !searchOpenState.value
+            }
+        } catch (e: Exception) {
+            error = e.message ?: "播放加载失败"
+        } finally {
+            loadingDetail = false
+        }
+    }
+
+    suspend fun playNextFlowSeries() {
+        val currentId = currentDetail?.seriesId?.takeIf { it.isNotBlank() }
+            ?: flowHistory.getOrNull(flowHistoryIndex)?.seriesId.orEmpty()
+        if (currentId.isNotBlank()) swipedStore.markSwiped(currentId)
+        restoredSession = false
+        var next: Drama? = null
+        if (flowHistoryIndex >= 0 && flowHistoryIndex < flowHistory.lastIndex) {
+            flowHistoryIndex += 1
+            next = flowHistory.getOrNull(flowHistoryIndex)
+        } else {
+            next = takeNextFlowCandidate()
+            if (next != null) {
+                flowHistory.add(next)
+                flowHistoryIndex = flowHistory.lastIndex
+            }
+        }
+        if (next != null) {
+            playDramaFromFlow(next)
+        } else {
+            error = "当前列表的短剧已全部刷完，3 天后会自动恢复"
+        }
+    }
+
+    suspend fun playPrevFlowSeries() {
+        if (flowHistoryIndex <= 0) return
+        flowHistoryIndex -= 1
+        val prev = flowHistory.getOrNull(flowHistoryIndex) ?: return
+        restoredSession = false
+        playDramaFromFlow(prev)
+    }
+
+    fun playEpisodeInCanvas(detail: SeriesDetail, episode: Episode) {
+        currentDetail = detail
+        currentEpisodeIndex = episode.index
+        exoPlayer.setMediaItem(MediaItem.fromUri(ApiClient.streamUrl(episode.vid)))
+        exoPlayer.prepare()
+        PlaybackSettings.apply(exoPlayer)
+        exoPlayer.playWhenReady = !searchOpenState.value
+    }
+
+    PrefetchNextEpisodesEffect(exoPlayer, currentDetail, currentEpisodeIndex)
+
+    // 画布播放期间持续记录播放进度（本地内存 + 服务端），供上下滑动返回和首页后续刷到该剧时续播
+    LaunchedEffect(category, currentDetail?.seriesId, currentEpisodeIndex) {
+        val d = currentDetail ?: return@LaunchedEffect
+        val epIdx = currentEpisodeIndex
+        val ep = d.episodes.firstOrNull { it.index == epIdx } ?: return@LaunchedEffect
+        while (isActive) {
+            delay(3000)
+            val posMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+            if (posMs <= 0L) continue
+            canvasProgress[d.seriesId] = CanvasProgress(epIdx, posMs)
+            val durMs = exoPlayer.duration.takeIf { it > 0L } ?: 0L
+            runCatching {
+                ApiClient.saveProgress(
+                    seriesId = d.seriesId,
+                    seriesTitle = d.title,
+                    cover = d.cover,
+                    episodeIndex = ep.index,
+                    vid = ep.vid,
+                    positionSec = posMs / 1000.0,
+                    durationSec = durMs / 1000.0
+                )
+            }
+            delay(2000)
+        }
+    }
+
+    // 照搬网页端 scheduleHomeFlowPrefetch：当前部 + 后续最多 5 部（历史回退项 + 待播队列）第一集交给服务端预取
+    LaunchedEffect(category, currentDetail?.seriesId, flowHistoryIndex, flowPendingVersion) {
+        val currentId = currentDetail?.seriesId.orEmpty()
+        if (currentId.isBlank()) return@LaunchedEffect
+        val upcoming = mutableListOf<Drama>()
+        val seen = mutableSetOf<String>()
+        val historyAfter = flowHistory.drop((flowHistoryIndex + 1).coerceAtLeast(0))
+        val historyIds = historyAfter.mapTo(mutableSetOf()) { it.seriesId }
+        val pool = historyAfter + flowPending
+        for (item in pool) {
+            val id = item.seriesId
+            if (id.isBlank() || id == currentId || !seen.add(id)) continue
+            if (id !in historyIds && swipedStore.isSwiped(id)) continue
+            upcoming.add(item)
+            if (upcoming.size >= HOME_FLOW_PREFETCH_UPCOMING) break
+        }
+        val vids = mutableListOf<String>()
+        val currentVid = firstEpisodeVidOf(currentDetail)
+        if (currentVid.isNotBlank()) vids.add(currentVid)
+        if (upcoming.isNotEmpty()) {
+            val details = coroutineScope {
+                upcoming.map { item ->
+                    async { runCatching { ApiClient.getSeriesDetail(item.seriesId, item) }.getOrNull() }
+                }.awaitAll()
+            }
+            if (!isActive) return@LaunchedEffect
+            for (detail in details) {
+                val vid = firstEpisodeVidOf(detail)
+                if (vid.isNotBlank() && vid !in vids) vids.add(vid)
+            }
+        }
+        if (vids.isNotEmpty() && isActive) {
+            ApiClient.prefetchHome(vids)
+        }
+    }
+
+    LaunchedEffect(searchOpen, paused) {
+        if (searchOpen || paused) {
+            runCatching {
+                exoPlayer.pause()
+                exoPlayer.playWhenReady = false
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        if (restoreSnapshot != null) onRestoreConsumed()
+    }
+
+    // 离开自动播放（进入播放页/切换其他标签）时取消首页预取批次（对齐网页端 cancelHomeFlowPrefetch）
+    DisposableEffect(Unit) {
+        onDispose {
+            ApiClient.cancelHomeFlowPrefetch()
+        }
+    }
+
+    DisposableEffect(exoPlayer, category) {
+        val listener = object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_ENDED) endedTick++
+            }
+        }
+        exoPlayer.addListener(listener)
+        onDispose {
+            arrowHold.job?.cancel()
+            arrowHold.job = null
+            arrowHold.direction = 0
+            exoPlayer.removeListener(listener)
+        }
+    }
+
+    LaunchedEffect(category) {
+        if (restoredSession) {
+            loading = false
+            restoreSnapshot?.detail?.seriesId?.takeIf { it.isNotBlank() }?.let { flowSeenIds.add(it) }
+            // 返回主页自动播放画布时自动恢复播放（即使刚在播放页暂停过）；搜索页打开时保持暂停
+            if (!searchOpenState.value) {
+                runCatching {
+                    PlaybackSettings.apply(exoPlayer)
+                    exoPlayer.playWhenReady = true
+                    exoPlayer.play()
+                }
+            }
+            return@LaunchedEffect
+        }
+        runCatching { exoPlayer.stop() }
+        loading = true
+        error = null
+        try {
+            val first = takeNextFlowCandidate()
+            if (first != null) {
+                flowHistory.add(first)
+                flowHistoryIndex = flowHistory.lastIndex
+                playDramaFromFlow(first)
+            } else {
+                error = "当前列表的短剧已全部刷完，3 天后会自动恢复"
+            }
+        } catch (e: Exception) {
+            error = e.message ?: "加载失败"
+        } finally {
+            loading = false
+        }
+    }
+
+    LaunchedEffect(endedTick) {
+        if (endedTick == 0) return@LaunchedEffect
+        val detail = currentDetail ?: return@LaunchedEffect
+        val nextEpisode = detail.episodes.firstOrNull { it.index > currentEpisodeIndex }
+        if (nextEpisode != null) {
+            // 自动播放页放完一集：自动进入播放页，从下一集继续播放
+            onPlay(detail, nextEpisode.index)
+            return@LaunchedEffect
+        }
+        // 当前季最后一集播完：优先进入播放页播放同一系列下一季的第一集
+        loadingDetail = true
+        val nextSeason = runCatching { resolveNextSeasonDetail(detail) }.getOrNull()
+        val nextSeasonFirst = nextSeason?.episodes?.firstOrNull()
+        loadingDetail = false
+        if (nextSeason != null && nextSeasonFirst != null) {
+            onPlay(nextSeason, nextSeasonFirst.index)
+            return@LaunchedEffect
+        }
+        // 没有下一季时再自动播放流里的下一部其他作品
+        flowMutex.withLock {
+            try {
+                playNextFlowSeries()
+            } catch (e: Exception) {
+                error = e.message ?: "切换短剧失败"
+            }
+        }
+    }
+
+    fun switchSeries(direction: Int) {
+        scope.launch {
+            flowMutex.withLock {
+                try {
+                    if (direction > 0) playNextFlowSeries() else playPrevFlowSeries()
+                } catch (e: Exception) {
+                    error = e.message ?: "切换短剧失败"
+                }
+            }
+        }
+    }
+
+    fun releaseArrow(dir: Int) {
+        val hold = arrowHold
+        if (hold.direction != dir) return
+        val wasFast = hold.fast
+        hold.job?.cancel()
+        hold.job = null
+        hold.direction = 0
+        hold.fast = false
+        if (wasFast) {
+            if (dir > 0) {
+                runCatching { exoPlayer.setPlaybackSpeed(PlaybackSettings.rateFloat()) }
+            } else if (hold.wasPlaying) {
+                runCatching { exoPlayer.play() }
+            }
+        } else {
+            if (dir > 0) exoPlayer.seekTo(exoPlayer.currentPosition + 10_000)
+            else exoPlayer.seekTo((exoPlayer.currentPosition - 10_000).coerceAtLeast(0))
+        }
+    }
+
+    fun startArrowHold(dir: Int) {
+        val hold = arrowHold
+        if (hold.direction == dir) return
+        if (hold.direction != 0) releaseArrow(hold.direction)
+        hold.direction = dir
+        hold.fast = false
+        hold.job = scope.launch {
+            delay(300)
+            if (hold.direction != dir) return@launch
+            hold.fast = true
+            if (dir > 0) {
+                exoPlayer.setPlaybackSpeed(3f)
+                if (!exoPlayer.isPlaying) runCatching { exoPlayer.play() }
+            } else {
+                hold.wasPlaying = exoPlayer.isPlaying
+                if (exoPlayer.isPlaying) exoPlayer.pause()
+                while (isActive && hold.direction == -1) {
+                    val next = (exoPlayer.currentPosition - 300).coerceAtLeast(0)
+                    exoPlayer.seekTo(next)
+                    if (next <= 0) break
+                    delay(100)
+                }
+            }
+        }
+    }
+
+    // 搜索页覆盖在主页上时，返回键必须交给搜索页关闭，不能被底层画布截走
+    BackHandler(enabled = canvasFocused && !searchOpen) { onRequestTopBarFocus() }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .onFocusChanged {
+                canvasFocused = it.hasFocus
+                onCanvasFocusChanged(it.hasFocus)
+            }
+            .focusRequester(focusRequester)
+            .focusable()
+            .onPreviewKeyEvent { event ->
+                val key = event.key
+                if (key == Key.DirectionLeft || key == Key.DirectionRight) {
+                    val dir = if (key == Key.DirectionLeft) -1 else 1
+                    if (event.type == KeyEventType.KeyDown) {
+                        startArrowHold(dir)
+                        return@onPreviewKeyEvent true
+                    }
+                    if (event.type == KeyEventType.KeyUp) {
+                        releaseArrow(dir)
+                        return@onPreviewKeyEvent true
+                    }
+                    return@onPreviewKeyEvent false
+                }
+                if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                when (key) {
+                    Key.DirectionUp -> { switchSeries(-1); true }
+                    Key.DirectionDown -> { switchSeries(1); true }
+                    Key.DirectionCenter, Key.Enter -> {
+                        val detail = currentDetail
+                        if (detail != null) onPlay(detail, currentEpisodeIndex)
+                        true
+                    }
+                    Key.Spacebar, Key.MediaPlayPause -> {
+                        if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
+                        true
+                    }
+                    Key.Menu -> {
+                        onRequestTopBarFocus()
+                        true
+                    }
+                    else -> false
+                }
+            }
+    ) {
+        if (loading && currentDetail == null) {
+            CenterState { CircularProgressIndicator(color = Accent) }
+        }
+        if (error != null && currentDetail == null) {
+            CenterState {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("加载失败", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                    Text(error ?: "", color = TextSub, fontSize = 15.sp)
+                }
+            }
+        }
+
+        val drama = currentDrama
+        val detail = currentDetail
+        Column(
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .padding(start = 16.dp, top = 96.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(Color(0x80FFFAF0))
+                    .border(2.dp, Color(0x59FFFFFF), RoundedCornerShape(999.dp))
+                    .padding(horizontal = 22.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    detail?.title ?: drama?.title ?: "加载中...",
+                    color = Color(0xFF1C1F24),
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.width(12.dp))
+                val total = detail?.total ?: drama?.episodeCount ?: 0
+                Text(
+                    if (total > 0) "第 $currentEpisodeIndex 集 / 共 $total 集" else "第 $currentEpisodeIndex 集",
+                    color = Color(0xCC1C1F24),
+                    fontSize = 16.sp
+                )
+            }
+            val badge = detail?.badge ?: drama?.badge
+            if (!badge.isNullOrBlank()) {
+                BadgePill(
+                    text = badge,
+                    color = parseBadgeColor(detail?.badgeColor ?: drama?.badgeColor),
+                    modifier = Modifier.padding(top = 8.dp)
+                )
+            }
+        }
+
+        val intro = detail?.intro?.ifBlank { null } ?: drama?.description.orEmpty()
+        if (intro.isNotBlank()) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 18.dp, bottom = 18.dp)
+                    .widthIn(max = 520.dp)
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(Color(0x80FFFAF0))
+                    .border(1.5.dp, Color(0x59FFFFFF), RoundedCornerShape(24.dp))
+                    .padding(horizontal = 24.dp, vertical = 16.dp)
+            ) {
+                Text(
+                    intro,
+                    color = Color(0xFF1C1F24),
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+
+    }
+}
+
+private fun firstEpisodeVidOf(detail: SeriesDetail?): String {
+    val episodes = detail?.episodes.orEmpty()
+    val first = episodes.firstOrNull { it.index == 1 } ?: episodes.firstOrNull()
+    return first?.vid.orEmpty()
+}
+
+private fun parseBadgeColor(value: String?): Color? {
+    if (value.isNullOrBlank()) return null
+    val raw = value.trim()
+    if (!raw.startsWith("#")) return null
+    return try {
+        when (raw.length) {
+            7 -> Color(android.graphics.Color.parseColor(raw))
+            9 -> {
+                val r = raw.substring(1, 3).toInt(16)
+                val g = raw.substring(3, 5).toInt(16)
+                val b = raw.substring(5, 7).toInt(16)
+                val a = raw.substring(7, 9).toInt(16)
+                if (a < 0x40) null else Color(r, g, b, a)
+            }
+            else -> null
+        }
+    } catch (_: Exception) {
+        null
+    }
+}
