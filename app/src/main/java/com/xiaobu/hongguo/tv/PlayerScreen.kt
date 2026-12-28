@@ -268,6 +268,8 @@ fun PlayerScreen(
 
     var osdText by remember { mutableStateOf("") }
     var episodeSwitchHint by remember { mutableStateOf("") }
+    var relatedSwitchHint by remember { mutableStateOf("") }
+    var relatedSwitchHintKey by remember { mutableIntStateOf(0) }
     var fastHoldHint by remember { mutableStateOf("") }
     var arrowHoldDirection by remember { mutableIntStateOf(0) }
     var arrowHoldFast by remember { mutableStateOf(false) }
@@ -641,6 +643,11 @@ fun PlayerScreen(
             pendingSeekMs = savedPosMs
             currentDetail = newDetail
             currentEpisodeIndex = target.index
+            val total = newDetail.total.takeIf { it > 0 } ?: newDetail.episodes.size
+            episodeSwitchHint = ""
+            osdText = ""
+            relatedSwitchHint = "第 ${target.index} 集 / 共 $total 集"
+            relatedSwitchHintKey++
         }
     }
 
@@ -713,6 +720,12 @@ fun PlayerScreen(
             delay(1800)
             if (episodeSwitchHint == hint) episodeSwitchHint = ""
         }
+    }
+
+    LaunchedEffect(relatedSwitchHintKey) {
+        if (relatedSwitchHintKey == 0) return@LaunchedEffect
+        delay(3000)
+        if (relatedSwitchHint.isNotBlank()) relatedSwitchHint = ""
     }
 
     LaunchedEffect(signedIn) {
@@ -1678,7 +1691,24 @@ fun PlayerScreen(
         }
 
         val osdHint = fastHoldHint.ifBlank { osdText }
-        if (episodeSwitchHint.isNotBlank() && osdHint.isBlank()) {
+        if (relatedSwitchHint.isNotBlank() && osdHint.isBlank()) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(start = 28.dp, top = 18.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(Color(0xFFFFFAF0))
+                    .border(2.dp, Color(0x80FFFFFF), RoundedCornerShape(999.dp))
+                    .padding(horizontal = 22.dp, vertical = 10.dp)
+            ) {
+                Text(
+                    relatedSwitchHint,
+                    color = Color(0xFF1C1F24),
+                    fontSize = (24f * uiScale).sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        } else if (episodeSwitchHint.isNotBlank() && osdHint.isBlank()) {
             Box(
                 modifier = Modifier
                     .align(Alignment.TopStart)
@@ -2406,24 +2436,24 @@ private fun PlayerCommentsSidebar(
             Text(
                 text = if (total > 0) "评论 ($total)" else "评论",
                 color = Color.White,
-                fontSize = 20.sp,
+                fontSize = 24.sp,
                 fontWeight = FontWeight.Bold
             )
         }
         when {
             loading && comments.isEmpty() -> {
                 Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
-                    Text("正在加载评论…", color = TextSub, fontSize = 15.sp)
+                    Text("正在加载评论…", color = TextSub, fontSize = 19.sp)
                 }
             }
             error != null && comments.isEmpty() -> {
                 Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
-                    Text(error, color = Color(0xFFFF98A9), fontSize = 15.sp)
+                    Text(error, color = Color(0xFFFF98A9), fontSize = 19.sp)
                 }
             }
             comments.isEmpty() -> {
                 Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
-                    Text("暂无评论", color = TextSub, fontSize = 15.sp)
+                    Text("暂无评论", color = TextSub, fontSize = 19.sp)
                 }
             }
             else -> {
@@ -2465,7 +2495,7 @@ private fun PlayerCommentsSidebar(
                     if (loading && comments.isNotEmpty()) {
                         item(key = "loading_more_comments") {
                             Box(Modifier.fillMaxWidth().padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
-                                Text("正在加载更多评论…", color = TextSub, fontSize = 12.sp)
+                                Text("正在加载更多评论…", color = TextSub, fontSize = 16.sp)
                             }
                         }
                     }
@@ -2537,17 +2567,17 @@ private fun PlayerCommentCard(
                             .background(AppBgSoft),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text(comment.author.take(1), color = TextSub, fontSize = 12.sp)
+                        Text(comment.author.take(1), color = TextSub, fontSize = 16.sp)
                     }
                 }
-                Text(comment.author, color = TextMain, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                Text(formatCommentDate(comment.createdAt), color = TextDim, fontSize = 11.sp)
+                Text(comment.author, color = TextMain, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                Text(formatCommentDate(comment.createdAt), color = TextDim, fontSize = 15.sp)
                 if (comment.likes > 0) {
-                    Text("赞 ${comment.likes}", color = TextDim, fontSize = 11.sp)
+                    Text("赞 ${comment.likes}", color = TextDim, fontSize = 15.sp)
                 }
             }
             if (comment.content.isNotBlank()) {
-                Text(comment.content, color = TextMain, fontSize = 14.sp, lineHeight = 20.sp)
+                Text(comment.content, color = TextMain, fontSize = 18.sp, lineHeight = 26.sp)
             }
             if (comment.images.isNotEmpty()) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -2573,7 +2603,7 @@ private fun PlayerCommentCard(
                         else -> "查看 ${maxOf(comment.replyCount, replyState?.items?.size ?: 0)} 条回复"
                     },
                     color = Color(0xFF7FB2FF),
-                    fontSize = 12.sp,
+                    fontSize = 16.sp,
                     fontWeight = FontWeight.SemiBold
                 )
             }
@@ -2586,7 +2616,7 @@ private fun PlayerCommentCard(
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 if (replyState.loading) {
-                    Text("正在加载回复…", color = TextSub, fontSize = 12.sp)
+                    Text("正在加载回复…", color = TextSub, fontSize = 16.sp)
                 }
                 replyState.items.forEachIndexed { replyIndex, reply ->
                     val replyKey = replyFocusKey(comment.commentId, reply, replyIndex)
@@ -2615,8 +2645,8 @@ private fun PlayerCommentCard(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Text(reply.author, color = TextSub, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                            Text(formatCommentDate(reply.createdAt), color = TextDim, fontSize = 10.sp)
+                            Text(reply.author, color = TextSub, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                            Text(formatCommentDate(reply.createdAt), color = TextDim, fontSize = 14.sp)
                         }
                         val replyText = if (reply.replyToUser.isNotBlank()) {
                             "回复 @${reply.replyToUser}：${reply.content}"
@@ -2624,7 +2654,7 @@ private fun PlayerCommentCard(
                             reply.content
                         }
                         if (replyText.isNotBlank()) {
-                            Text(replyText, color = TextMain, fontSize = 13.sp, lineHeight = 18.sp)
+                            Text(replyText, color = TextMain, fontSize = 17.sp, lineHeight = 24.sp)
                         }
                         if (reply.images.isNotEmpty()) {
                             reply.images.take(2).forEach { image ->
@@ -2643,7 +2673,7 @@ private fun PlayerCommentCard(
                     }
                 }
                 if (replyState.hasMore) {
-                    Text("还有更多回复", color = TextDim, fontSize = 12.sp)
+                    Text("还有更多回复", color = TextDim, fontSize = 16.sp)
                 }
             }
         }
@@ -2728,7 +2758,7 @@ private fun PlayerRelatedSidebar(
             Text(
                 text = "相关剧集",
                 color = Color.White,
-                fontSize = 20.sp,
+                fontSize = 24.sp,
                 fontWeight = FontWeight.Bold
             )
         }
@@ -2736,7 +2766,7 @@ private fun PlayerRelatedSidebar(
             Text(
                 "正在加载相关剧集…",
                 color = TextSub,
-                fontSize = 12.sp,
+                fontSize = 16.sp,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
             )
         }
@@ -2744,13 +2774,13 @@ private fun PlayerRelatedSidebar(
             Text(
                 error,
                 color = Color(0xFFFF98A9),
-                fontSize = 12.sp,
+                fontSize = 16.sp,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
             )
         }
         if (items.isEmpty() && !loading) {
             Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
-                Text("暂无相关剧集", color = TextSub, fontSize = 15.sp)
+                Text("暂无相关剧集", color = TextSub, fontSize = 19.sp)
             }
         } else {
             LazyColumn(
@@ -2826,13 +2856,13 @@ private fun PlayerRelatedCard(
             Column(
                 modifier = Modifier
                     .weight(1f)
-                    .padding(end = if (item.upcoming) 64.dp else 0.dp),
+                    .padding(end = if (item.upcoming) 84.dp else 0.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Text(
                     text = item.title,
                     color = TextMain,
-                    fontSize = 14.sp,
+                    fontSize = 18.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
@@ -2844,7 +2874,7 @@ private fun PlayerRelatedCard(
                     item.seasonLabel.isNotBlank() -> "${item.seasonLabel} · 共 ${item.episodeCount} 集"
                     else -> "共 ${item.episodeCount} 集"
                 }
-                Text(subtitle, color = TextSub, fontSize = 12.sp)
+                Text(subtitle, color = TextSub, fontSize = 16.sp)
             }
         }
         if (item.upcoming) {
@@ -2856,7 +2886,7 @@ private fun PlayerRelatedCard(
             Text(
                 text = label,
                 color = if (reserved) Color.White else Color(0xFFFFD0D8),
-                fontSize = 12.sp,
+                fontSize = 16.sp,
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
@@ -2868,7 +2898,7 @@ private fun PlayerRelatedCard(
                         if (reserved) Color(0x66FFFFFF) else Color(0x44FFFFFF),
                         RoundedCornerShape(999.dp)
                     )
-                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                    .padding(horizontal = 12.dp, vertical = 5.dp)
             )
         }
     }
