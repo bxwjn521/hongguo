@@ -195,22 +195,44 @@ object AppUpdateManager {
     }
 
     fun installApk(context: Context, file: File): Boolean {
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        fun launchInstaller(): Boolean {
+            val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                clipData = ClipData.newRawUri("apk", uri)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            if (runCatching { context.startActivity(viewIntent); true }.getOrDefault(false)) return true
+            val legacyIntent = Intent(Intent.ACTION_INSTALL_PACKAGE).apply {
+                data = uri
+                clipData = ClipData.newRawUri("apk", uri)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            return runCatching { context.startActivity(legacyIntent); true }.getOrDefault(false)
+        }
+        fun launchSettings(intent: Intent): Boolean =
+            runCatching { context.startActivity(intent); true }.getOrDefault(false)
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
             !context.packageManager.canRequestPackageInstalls()
         ) {
-            val intent = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES)
-                .setData(Uri.parse("package:${context.packageName}"))
+            val packageUri = Uri.parse("package:${context.packageName}")
+            val unknownSourcesIntent = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, packageUri)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            context.startActivity(intent)
-            return false
+            if (launchSettings(unknownSourcesIntent)) return false
+            // 部分电视/投影没有“安装未知应用”设置页，直接尝试调起系统安装器
+            if (launchInstaller()) return true
+            val detailsIntent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, packageUri)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (launchSettings(detailsIntent)) return false
+            val securityIntent = Intent(Settings.ACTION_SECURITY_SETTINGS)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (launchSettings(securityIntent)) return false
+            throw ApiException("当前设备没有安装未知应用设置页，请在系统设置中允许安装应用后重试")
         }
-        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-        val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, "application/vnd.android.package-archive")
-            clipData = ClipData.newRawUri("apk", uri)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        if (!launchInstaller()) {
+            throw ApiException("无法打开系统安装界面，请检查设备是否允许安装应用")
         }
-        context.startActivity(intent)
         return true
     }
 }
