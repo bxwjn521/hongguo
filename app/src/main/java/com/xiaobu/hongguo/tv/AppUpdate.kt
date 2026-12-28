@@ -66,7 +66,7 @@ data class UpdateInfo(
 
 object AppUpdateManager {
     private const val REPO = "bxwjn521/hongguo"
-    private const val API_LATEST = "https://api.github.com/repos/$REPO/releases/latest"
+    private const val MANIFEST_URL = "https://github.com/$REPO/releases/latest/download/latest.json"
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(8, TimeUnit.SECONDS)
@@ -97,68 +97,29 @@ object AppUpdateManager {
 
     suspend fun fetchLatest(): Result<UpdateInfo> = withContext(Dispatchers.IO) {
         runCatching {
+            val url = MANIFEST_URL + "?t=" + System.currentTimeMillis()
             val request = Request.Builder()
-                .url(API_LATEST)
-                .header("Accept", "application/vnd.github+json")
+                .url(url)
                 .header("User-Agent", "HongguoTv")
                 .header("Cache-Control", "no-cache")
                 .get()
                 .build()
-            val release = client.newCall(request).execute().use { resp ->
-                val text = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) {
-                    val msg = runCatching { JSONObject(text).optString("message") }.getOrNull().orEmpty()
-                    throw ApiException(msg.ifBlank { "检查更新失败 (HTTP ${resp.code})" })
-                }
-                JSONObject(text)
+            val text = client.newCall(request).execute().use { resp ->
+                val body = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) throw ApiException("检查更新失败 (HTTP ${resp.code})")
+                body
             }
-            val assets = release.optJSONArray("assets")
-            var manifestUrl = ""
-            if (assets != null) {
-                for (i in 0 until assets.length()) {
-                    val a = assets.optJSONObject(i) ?: continue
-                    if (a.optString("name") == "latest.json") {
-                        manifestUrl = a.optString("browser_download_url")
-                        break
-                    }
-                }
-            }
-            if (manifestUrl.isBlank()) throw ApiException("最新版本缺少更新清单")
-            val manifestReq = Request.Builder()
-                .url(manifestUrl)
-                .header("User-Agent", "HongguoTv")
-                .header("Cache-Control", "no-cache")
-                .get()
-                .build()
-            val manifestText = client.newCall(manifestReq).execute().use { resp ->
-                if (!resp.isSuccessful) throw ApiException("读取更新清单失败 (HTTP ${resp.code})")
-                resp.body?.string().orEmpty()
-            }
-            val json = JSONObject(manifestText)
-            val versionName = json.optString("version").ifBlank {
-                release.optString("tag_name").removePrefix("v")
-            }
+            val json = JSONObject(text)
+            val versionName = json.optString("version").trim()
             val versionCode = json.optInt("versionCode", 0)
-            val apkUrl = json.optString("apkUrl").ifBlank {
-                var url = ""
-                if (assets != null) {
-                    for (i in 0 until assets.length()) {
-                        val a = assets.optJSONObject(i) ?: continue
-                        if (a.optString("name").endsWith(".apk")) {
-                            url = a.optString("browser_download_url")
-                            break
-                        }
-                    }
-                }
-                url
-            }
-            if (apkUrl.isBlank()) throw ApiException("最新版本缺少安装包")
+            val apkUrl = json.optString("apkUrl").trim()
+            if (versionName.isBlank() || apkUrl.isBlank()) throw ApiException("更新清单格式无效")
             UpdateInfo(
                 versionName = versionName,
                 versionCode = versionCode,
                 apkUrl = apkUrl,
-                sha256 = json.optString("sha256"),
-                notes = json.optString("notes").ifBlank { release.optString("body") }
+                sha256 = json.optString("sha256").trim(),
+                notes = json.optString("notes")
             )
         }
     }
