@@ -288,7 +288,11 @@ private fun LandscapeHomeInfoPanel(
                     fontSize = 13.sp
                 )
                 Spacer(Modifier.height(16.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     val canPlay = detail != null && detail.episodes.isNotEmpty()
                     PillButton(if (canPlay) "播放第${selectedIndex + 1}集" else "加载中…") {
                         val d = detail
@@ -311,6 +315,20 @@ private fun LandscapeHomeInfoPanel(
                             .padding(horizontal = 16.dp, vertical = 9.dp)
                     ) {
                         Text(if (fav) "已收藏" else "收藏", color = TextMain, fontSize = 13.sp)
+                    }
+                    Spacer(Modifier.weight(1f))
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(if (player.danmakuEnabled) Color(0xFF00AE83) else CardBg)
+                            .clickable { player.updateDanmakuEnabled(!player.danmakuEnabled) }
+                            .padding(horizontal = 16.dp, vertical = 9.dp)
+                    ) {
+                        Text(
+                            if (player.danmakuEnabled) "弹幕 开" else "弹幕 关",
+                            color = if (player.danmakuEnabled) Color.White else TextSub,
+                            fontSize = 13.sp
+                        )
                     }
                 }
             }
