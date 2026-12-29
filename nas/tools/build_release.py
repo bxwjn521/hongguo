@@ -220,7 +220,7 @@ def main():
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     print(f"构建红果短剧 NAS {version} -> {out}")
-    core_name = f"红果-NAS服务端-在线更新包-{version}.tar.gz"
+    core_name = f"Hongguo-NAS-Server-core-{version}.tar.gz"
     core_fp = out / core_name
     build_core_tar(ROOT, core_fp, version)
     published_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
@@ -246,7 +246,7 @@ def main():
             }
         },
     }
-    manifest_name = "红果-NAS服务端-更新清单.json"
+    manifest_name = "Hongguo-NAS-Server-update.json"
     manifest_path = out / manifest_name
     manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     sig_path = out / (manifest_name + ".sig")

@@ -257,7 +257,7 @@ async function resolveLatestNasReleaseTag(fetchImpl = fetch) {
   }
   return tag;
 }
-const NAS_MANIFEST_NAME = '红果-NAS服务端-更新清单.json';
+const NAS_MANIFEST_NAME = 'Hongguo-NAS-Server-update.json';
 const NAS_MANIFEST_SIG_NAME = `${NAS_MANIFEST_NAME}.sig`;
 function releaseAssetUrl(tag, name) {
   return `https://github.com/${REPO_SLUG}/releases/download/${encodeURIComponent(tag)}/${encodeURIComponent(name)}`;

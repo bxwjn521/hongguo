@@ -13,9 +13,9 @@ const RELEASE_PAGE_URL = `${REPO_URL}/releases`;
 const FETCH_TIMEOUT_MS = 10 * 1000;
 
 const PLATFORMS = [
-  { id: 'tv', label: 'TV端', manifestName: '红果-TV端-更新清单.json' },
-  { id: 'phone', label: '手机端', manifestName: '红果-手机端-更新清单.json' },
-  { id: 'tablet', label: '平板端', manifestName: '红果-平板端-更新清单.json' },
+  { id: 'tv', label: 'TV端', manifestName: 'Hongguo-TV-update.json' },
+  { id: 'phone', label: '手机端', manifestName: 'Hongguo-Phone-update.json' },
+  { id: 'tablet', label: '平板端', manifestName: 'Hongguo-Tablet-update.json' },
 ];
 
 function parseVersion(value) {

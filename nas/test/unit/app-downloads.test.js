@@ -12,7 +12,7 @@ const {
 } = require('../../src/server/native/app-downloads');
 
 test('parseVersion 解析合并 Release 中文资产名与旧版 tag 的版本号', () => {
-  assert.equal(parseVersion('红果-TV端-v0.3.5.apk').text, '0.3.5');
+  assert.equal(parseVersion('Hongguo-TV-v0.3.5.apk').text, '0.3.5');
   assert.equal(parseVersion('红果-手机端-v1.2.3.apk').text, '1.2.3');
   assert.equal(parseVersion('红果-平板端-v0.10.0.apk').text, '0.10.0');
   assert.equal(parseVersion('v0.3.4').text, '0.3.4');
@@ -20,13 +20,13 @@ test('parseVersion 解析合并 Release 中文资产名与旧版 tag 的版本�
 });
 
 test('assetMatchesPlatform 识别中文端名与旧版资产名', () => {
-  assert.equal(assetMatchesPlatform('红果-TV端-v0.3.5.apk', 'tv'), true);
+  assert.equal(assetMatchesPlatform('Hongguo-TV-v0.3.5.apk', 'tv'), true);
   assert.equal(assetMatchesPlatform('hongguo-tv-0.3.4.apk', 'tv'), true);
-  assert.equal(assetMatchesPlatform('红果-手机端-v0.1.0.apk', 'phone'), true);
+  assert.equal(assetMatchesPlatform('Hongguo-Phone-v0.1.0.apk', 'phone'), true);
   assert.equal(assetMatchesPlatform('hongguo-phone-0.1.2.apk', 'phone'), true);
-  assert.equal(assetMatchesPlatform('红果-平板端-v0.1.0.apk', 'tablet'), true);
+  assert.equal(assetMatchesPlatform('Hongguo-Tablet-v0.1.0.apk', 'tablet'), true);
   assert.equal(assetMatchesPlatform('红果-NAS服务端-v1.0.3.fpk', 'tablet'), false);
-  assert.equal(assetMatchesPlatform('红果-TV端-更新清单.json', 'tv'), true);
+  assert.equal(assetMatchesPlatform('Hongguo-TV-update.json', 'tv'), true);
 });
 
 test('fetchDownloadInfo 从合并 Release 的明确端名资产中取三端下载地址', async () => {
@@ -41,9 +41,9 @@ test('fetchDownloadInfo 从合并 Release 的明确端名资产中取三端下�
           html_url: 'https://github.com/bxwjn521/hongguo/releases/tag/tv-v0.3.5',
           published_at: '2026-12-30T08:00:00Z',
           assets: [
-            { name: '红果-TV端-v0.3.5.apk', browser_download_url: 'https://github.com/bxwjn521/hongguo/releases/download/tv-v0.3.5/%E7%BA%A2%E6%9E%9C-TV%E7%AB%AF-v0.3.5.apk' },
-            { name: '红果-手机端-v0.1.0.apk', browser_download_url: 'https://github.com/bxwjn521/hongguo/releases/download/tv-v0.3.5/a.apk' },
-            { name: '红果-平板端-v0.1.0.apk', browser_download_url: 'https://github.com/bxwjn521/hongguo/releases/download/tv-v0.3.5/b.apk' },
+            { name: 'Hongguo-TV-v0.3.5.apk', browser_download_url: 'https://github.com/bxwjn521/hongguo/releases/download/tv-v0.3.5/%E7%BA%A2%E6%9E%9C-TV%E7%AB%AF-v0.3.5.apk' },
+            { name: 'Hongguo-Phone-v0.1.0.apk', browser_download_url: 'https://github.com/bxwjn521/hongguo/releases/download/tv-v0.3.5/a.apk' },
+            { name: 'Hongguo-Tablet-v0.1.0.apk', browser_download_url: 'https://github.com/bxwjn521/hongguo/releases/download/tv-v0.3.5/b.apk' },
             { name: '红果-NAS服务端-v1.0.3.fpk', browser_download_url: 'https://github.com/bxwjn521/hongguo/releases/download/tv-v0.3.5/c.fpk' },
             { name: 'latest.json', browser_download_url: 'https://github.com/bxwjn521/hongguo/releases/download/tv-v0.3.5/latest.json' },
           ],
@@ -65,9 +65,9 @@ test('GitHub API 限流时从 Atom 回退并按端读取更新清单', async () 
     <entry><title>红果 TV v0.3.4</title><link rel="alternate" href="https://github.com/bxwjn521/hongguo/releases/tag/v0.3.4"/></entry>
   </feed>`;
   const manifests = {
-    '红果-TV端-更新清单.json': { version: '0.3.5', versionCode: 8, apkUrl: 'https://github.com/bxwjn521/hongguo/releases/download/tv-v0.3.5/tv.apk' },
-    '红果-手机端-更新清单.json': { version: '0.1.0', versionCode: 1, apkUrl: 'https://github.com/bxwjn521/hongguo/releases/download/tv-v0.3.5/phone.apk' },
-    '红果-平板端-更新清单.json': { version: '0.1.0', versionCode: 1, apkUrl: 'https://github.com/bxwjn521/hongguo/releases/download/tv-v0.3.5/tablet.apk' },
+    'Hongguo-TV-update.json': { version: '0.3.5', versionCode: 8, apkUrl: 'https://github.com/bxwjn521/hongguo/releases/download/tv-v0.3.5/tv.apk' },
+    'Hongguo-Phone-update.json': { version: '0.1.0', versionCode: 1, apkUrl: 'https://github.com/bxwjn521/hongguo/releases/download/tv-v0.3.5/phone.apk' },
+    'Hongguo-Tablet-update.json': { version: '0.1.0', versionCode: 1, apkUrl: 'https://github.com/bxwjn521/hongguo/releases/download/tv-v0.3.5/tablet.apk' },
   };
   const info = await fetchDownloadInfo(async (url) => {
     if (url === GITHUB_RELEASES_API) return { ok: false, status: 403 };
