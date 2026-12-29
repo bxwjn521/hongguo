@@ -705,17 +705,17 @@ fun FilterScreen(repository: ContentRepository, onOpenDetail: (Series, List<Seri
 }
 
 @Composable
-fun MineScreen(onOpenDetail: (Series, List<Series>) -> Unit, onOpenSearch: () -> Unit) {
+fun MineScreen(player: PhonePlayer, onOpenDetail: (Series, List<Series>) -> Unit, onOpenSearch: () -> Unit) {
     val scope = rememberCoroutineScope()
-    val pagerState = rememberPagerState(initialPage = 0) { 4 }
+    val pagerState = rememberPagerState(initialPage = 0) { 5 }
     var reserveTab by remember { mutableStateOf(0) }
     var reserveSelecting by remember { mutableStateOf(false) }
     var selectedReserve by remember { mutableStateOf(setOf<String>()) }
-    val labels = listOf("历史", "预约", "收藏")
+    val labels = listOf("历史", "预约", "收藏", "设置")
     fun isOnlineReservation(entry: SavedDrama): Boolean =
         !entry.series.id.startsWith("reservation:") && entry.series.badge != "待上线"
     val currentPage = pagerState.currentPage
-    val tab = when (currentPage) { 0 -> 0; 1, 2 -> 1; else -> 2 }
+    val tab = when (currentPage) { 0 -> 0; 1, 2 -> 1; 3 -> 2; else -> 3 }
     val activeReserve = if (currentPage == 2) 1 else if (currentPage == 1) 0 else reserveTab
     LaunchedEffect(currentPage) {
         if (currentPage == 1) reserveTab = 0 else if (currentPage == 2) reserveTab = 1
@@ -905,7 +905,8 @@ fun MineScreen(onOpenDetail: (Series, List<Series>) -> Unit, onOpenSearch: () ->
             val target = when (i) {
                 0 -> 0
                 1 -> if (reserveTab == 1) 2 else 1
-                else -> 3
+                2 -> 3
+                else -> 4
             }
             scope.launch { pagerState.animateScrollToPage(target) }
         }
@@ -951,7 +952,9 @@ fun MineScreen(onOpenDetail: (Series, List<Series>) -> Unit, onOpenSearch: () ->
                 2 -> LocalStore.reservations.filter { !isOnlineReservation(it) }
                 else -> LocalStore.favorites
             }
-            if (pageItems.isEmpty()) {
+            if (page == 4) {
+                MineSettingsPage(player)
+            } else if (pageItems.isEmpty()) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     val emptyText = when (page) {
                         0 -> "暂无历史记录"

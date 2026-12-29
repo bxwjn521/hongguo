@@ -1,6 +1,10 @@
 package com.xiaobu.hongguo.phone
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -73,6 +77,8 @@ object DownloadManager {
     private val claimedOrders = mutableSetOf<String>()
     // 全局并行下载最多 3 条分集同时下载（不管有多少任务，最多 3 条实际下载）
     private val downloadPermits = Semaphore(3)
+    private var connectivityManager: ConnectivityManager? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     var tasks by mutableStateOf<List<DownloadTask>>(emptyList())
         private set
@@ -84,10 +90,12 @@ object DownloadManager {
             if (initialized) return
             initialized = true
             appContext = context.applicationContext
+            AppSettings.init(appContext)
             downloadsDir = File(appContext.filesDir, "downloads").apply { mkdirs() }
             stateFile = File(downloadsDir, "download_state.json")
             loadLocked()
         }
+        registerNetworkCallback()
         publish()
         synchronized(lock) {
             // 进程重启后自动恢复未暂停任务
@@ -357,8 +365,72 @@ object DownloadManager {
         return file.takeIf { it.exists() }
     }
 
+    private fun registerNetworkCallback() {
+        val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        connectivityManager = cm
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) { onNetworkPolicyChanged() }
+            override fun onLost(network: Network) { onNetworkPolicyChanged() }
+            override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
+                onNetworkPolicyChanged()
+            }
+        }
+        runCatching { cm.registerNetworkCallback(NetworkRequest.Builder().build(), callback) }
+        networkCallback = callback
+    }
+
+    private fun canDownloadNow(): Boolean {
+        if (AppSettings.allowMobileDownload) return true
+        val cm = connectivityManager ?: return true
+        val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return false
+        return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+    }
+
+    /** 设置变化或网络切换时调用：不允许移动数据时挂起，连上 WiFi 后自动继续。 */
+    fun onNetworkPolicyChanged() {
+        if (canDownloadNow()) {
+            val ids = synchronized(lock) {
+                mutableTasks.filter { task ->
+                    !task.paused && task.episodes.any { it.state == DownloadEpisodeState.PENDING }
+                }.map { it.id }
+            }
+            if (ids.isNotEmpty()) {
+                synchronized(lock) { ids.forEach { scheduleTaskLocked(it) } }
+            }
+        } else {
+            val changed = synchronized(lock) {
+                var any = false
+                for (i in mutableTasks.indices) {
+                    val task = mutableTasks[i]
+                    if (task.paused) continue
+                    val hasWork = task.episodes.any {
+                        it.state == DownloadEpisodeState.PENDING || it.state == DownloadEpisodeState.DOWNLOADING
+                    }
+                    if (!hasWork) continue
+                    val hadJob = jobs.remove(task.id)?.also { it.cancel() } != null
+                    val reset = task.episodes.any { it.state == DownloadEpisodeState.DOWNLOADING }
+                    if (reset) {
+                        mutableTasks[i] = task.copy(episodes = task.episodes.map { ep ->
+                            if (ep.state == DownloadEpisodeState.DOWNLOADING) {
+                                ep.copy(state = DownloadEpisodeState.PENDING, progress = 0f, error = null, downloadedBytes = 0L)
+                            } else ep
+                        })
+                    }
+                    if (hadJob || reset) any = true
+                }
+                any
+            }
+            if (changed) {
+                publish()
+                saveAsync()
+            }
+        }
+    }
+
     private fun scheduleTaskLocked(taskId: String) {
         if (jobs[taskId]?.isActive == true) return
+        if (!canDownloadNow()) return
         val task = mutableTasks.firstOrNull { it.id == taskId } ?: return
         if (task.paused) return
         if (task.episodes.none { it.state == DownloadEpisodeState.PENDING }) return
@@ -387,6 +459,7 @@ object DownloadManager {
     }
 
     private fun claimNextPending(taskId: String): Int? {
+        if (!canDownloadNow()) return null
         return synchronized(lock) {
             val idx = mutableTasks.indexOfFirst { it.id == taskId }
             if (idx < 0) return null
