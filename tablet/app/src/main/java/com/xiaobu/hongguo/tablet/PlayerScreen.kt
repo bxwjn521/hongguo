@@ -791,13 +791,14 @@ fun PlayerScreen(
         }
 
         // 暂停时的播放按钮：横屏隐藏所有元素时作为唯一保留的元素
-        if (!dragging && (panel == PlayerPanel.NONE || landscapeMode) && !player.playing && !player.loading &&
+        if (!dragging && !player.playing && !player.loading &&
             player.error == null && ((!landscapeMode && !collapsed) || (landscapeMode && !locked))
         ) {
             // 播放按钮跟随画布变化：按当前画布（含侧边栏缩窄/旋转/上移）的位置和比例同步移动、缩放
             val btnDensity = LocalDensity.current
             val rw = if (rootWidth > 1) rootWidth.toFloat() else 1f
             val rh = if (rootHeight > 1) rootHeight.toFloat() else 1f
+            val commentBottomPadPx = with(btnDensity) { commentBottomPad.toPx() }
             val reserveWidthDp = landscapeSidebarWidth() + 10.dp
             val reserveLeftPx = if (landscapeMode && panel == PlayerPanel.RELATED) {
                 with(btnDensity) { reserveWidthDp.toPx() }
@@ -806,16 +807,20 @@ fun PlayerScreen(
                 with(btnDensity) { reserveWidthDp.toPx() }
             } else 0f
             val canvasW = (rw - reserveLeftPx - reserveRightPx).coerceAtLeast(1f)
-            val canvasH = rh.coerceAtLeast(1f)
+            val canvasH = (rh - commentBottomPadPx).coerceAtLeast(1f)
             val btnAspect = player.currentVideoRatio() ?: (9f / 16f)
             val containerAspect = canvasW / canvasH
             val dispW = if (btnAspect >= containerAspect) canvasW else canvasH * btnAspect
             val dispH = if (btnAspect >= containerAspect) canvasW / btnAspect else canvasH
-            val portraitCanvas = canvasW <= canvasH
+            val shiftFraction = when {
+                horizontalTopPanel -> -0.10f
+                landscapeMode -> 0f
+                else -> 0.12f
+            }
             val shiftY = when {
-                !portraitCanvas -> 0f
-                btnAspect > 1.05f -> -canvasH * 0.12f
-                else -> -8f
+                btnAspect > 1.05f -> -canvasH * shiftFraction
+                canvasW <= canvasH -> -8f
+                else -> 0f
             }
             val centerX = reserveLeftPx + canvasW / 2f
             val centerY = canvasH / 2f + shiftY
