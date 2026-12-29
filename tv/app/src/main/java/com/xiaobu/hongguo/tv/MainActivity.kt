@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,7 +23,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -32,6 +35,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
 
@@ -135,6 +139,16 @@ private fun AppRoot() {
         }
     }
     var screen by remember { mutableStateOf<AppScreen?>(null) }
+    var homeFirstVideoReady by remember { mutableStateOf(false) }
+    DisposableEffect(exoPlayer) {
+        val listener = object : Player.Listener {
+            override fun onRenderedFirstFrame() {
+                homeFirstVideoReady = true
+            }
+        }
+        exoPlayer.addListener(listener)
+        onDispose { exoPlayer.removeListener(listener) }
+    }
     var homeTab by remember { mutableStateOf(HomeTab.RECOMMEND) }
     var playerBackTarget by remember { mutableStateOf<AppScreen>(AppScreen.Home) }
     var pendingRestore by remember { mutableStateOf<PlaybackSnapshot?>(null) }
@@ -192,6 +206,8 @@ private fun AppRoot() {
         }
     }
 
+    val splashVisible = !homeFirstVideoReady && screen != AppScreen.Connect
+    Box(Modifier.fillMaxSize()) {
     when (val current = screen) {
         null -> StartupLoading(checking = checkingSaved)
         AppScreen.Connect -> ConnectionScreen(
@@ -282,6 +298,15 @@ private fun AppRoot() {
                 screen = playerBackTarget
             }
         )
+    }
+    if (splashVisible) {
+        Image(
+            painter = painterResource(R.drawable.splash_landscape),
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize()
+        )
+    }
     }
 }
 
