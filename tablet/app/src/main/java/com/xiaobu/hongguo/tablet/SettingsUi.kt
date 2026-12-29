@@ -18,10 +18,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -30,13 +35,16 @@ import java.util.Locale
 
 @Composable
 fun MineSettingsPage(player: PhonePlayer, modifier: Modifier = Modifier) {
+    var showUpdateDialog by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    val localVersion = remember { AppUpdateManager.localVersion(context).second.ifBlank { "0.1.0" } }
     Box(modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         Column(
             modifier = Modifier
                 .widthIn(max = 760.dp)
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 40.dp),
+                .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 120.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             SettingsSection("播放设置") {
@@ -120,7 +128,35 @@ fun MineSettingsPage(player: PhonePlayer, modifier: Modifier = Modifier) {
                     fontSize = 12.sp
                 )
             }
+
+            SettingsSection("关于") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "当前版本 v$localVersion",
+                        color = TextSub,
+                        fontSize = 13.sp,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        "检查更新",
+                        color = Color.White,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(Color(0xFF2A2E3A))
+                            .clickable { showUpdateDialog = true }
+                            .padding(horizontal = 14.dp, vertical = 7.dp)
+                    )
+                }
+            }
         }
+    }
+    if (showUpdateDialog) {
+        AppUpdateDialog(onDismiss = { showUpdateDialog = false })
     }
 }
 
