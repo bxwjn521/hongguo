@@ -164,13 +164,22 @@ object AppUpdateManager {
             if (release.optBoolean("draft", false)) continue
             val tag = release.optString("tag_name").trim()
             if (tag.isBlank() || release.optBoolean("prerelease", false)) continue
-            // 单仓库里 NAS 端使用 nas-vX.Y.Z；TV 端新版本统一使用 tv-vX.Y.Z。
+            // 单仓库里 TV 端新版本使用 tv-vX.Y.Z；合并 Release 也沿用该 tag。
             if (TV_TAG.containsMatchIn(tag)) return release
+            // 合并发布：资产名明确带 TV 端标记。
+            val assets = release.optJSONArray("assets")
+            if (assets != null) {
+                for (j in 0 until assets.length()) {
+                    val assetName = assets.optJSONObject(j)?.optString("name")?.trim().orEmpty()
+                    if (assetName.endsWith(".apk", ignoreCase = true) &&
+                        (assetName.contains("TV端", ignoreCase = true) || assetName.contains("tv", ignoreCase = true))
+                    ) return release
+                }
+            }
             // 兼容单仓库时期的历史 TV 发布（v0.x.y + hongguo-tv-*.apk）。
             if (!LEGACY_TAG.containsMatchIn(tag)) continue
             val name = release.optString("name").trim()
             var isTv = name.startsWith("红果 TV")
-            val assets = release.optJSONArray("assets")
             if (!isTv && assets != null) {
                 for (j in 0 until assets.length()) {
                     val assetName = assets.optJSONObject(j)?.optString("name").orEmpty()
@@ -188,9 +197,18 @@ object AppUpdateManager {
     private fun manifestUrl(release: JSONObject): String {
         val assets = release.optJSONArray("assets")
         if (assets != null) {
+            // 合并 Release 中优先使用旧版兼容的 latest.json（即 TV 端更新清单）。
             for (i in 0 until assets.length()) {
                 val asset = assets.optJSONObject(i) ?: continue
                 if (asset.optString("name").trim() == "latest.json") {
+                    val direct = asset.optString("browser_download_url").trim()
+                    if (direct.isNotBlank()) return direct
+                }
+            }
+            for (i in 0 until assets.length()) {
+                val asset = assets.optJSONObject(i) ?: continue
+                val name = asset.optString("name").trim()
+                if (name.endsWith(".json", ignoreCase = true) && name.contains("TV端", ignoreCase = true)) {
                     val direct = asset.optString("browser_download_url").trim()
                     if (direct.isNotBlank()) return direct
                 }
