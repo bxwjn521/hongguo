@@ -74,23 +74,23 @@ internal fun LandscapeHomeScreen(
     onTabChanged: (FeedTab) -> Unit,
     onOpenSearch: () -> Unit,
     onPlay: (Series, Detail, Int) -> Unit,
-    onCommentOpenChanged: (Boolean) -> Unit,
+    commentsFor: Series?,
+    onCommentsForChange: (Series?) -> Unit,
     onOpenPlayDrag: (Float) -> Unit = {},
     onOpenPlayDragEnd: (Float, Float) -> Unit = { _, _ -> },
     onOpenPlayDragCancel: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
-    var rightCommentsFor by remember { mutableStateOf<Series?>(null) }
-    BackHandler(enabled = rightCommentsFor != null) { rightCommentsFor = null }
-    LaunchedEffect(rightCommentsFor != null) {
-        player.loopCurrentEpisode = rightCommentsFor != null
+    BackHandler(enabled = commentsFor != null) { onCommentsForChange(null) }
+    LaunchedEffect(commentsFor != null) {
+        player.loopCurrentEpisode = commentsFor != null
     }
     // 评论面板打开时切换短剧，右侧评论跟随当前剧集刷新
-    LaunchedEffect(rightCommentsFor != null, player.currentSeries?.id) {
-        if (rightCommentsFor != null) {
+    LaunchedEffect(commentsFor != null, player.currentSeries?.id) {
+        if (commentsFor != null) {
             val current = player.currentSeries
-            if (current != null && current.id != rightCommentsFor?.id) {
-                rightCommentsFor = current
+            if (current != null && current.id != commentsFor?.id) {
+                onCommentsForChange(current)
             }
         }
     }
@@ -111,25 +111,28 @@ internal fun LandscapeHomeScreen(
                     onTabChanged = onTabChanged,
                     onOpenSearch = onOpenSearch,
                     onPlay = onPlay,
-                    onCommentOpenChanged = onCommentOpenChanged,
+                    onCommentOpenChanged = {},
                     // 横屏首页自动播放画布不提供左滑进入播放页
                     onOpenPlayDrag = {},
                     onOpenPlayDragEnd = { _, _ -> },
                     onOpenPlayDragCancel = {},
                     modifier = Modifier.fillMaxSize(),
                     landscapePane = true,
-                    onOpenSideComments = { rightCommentsFor = it }
+                    onOpenSideComments = { series ->
+                        // 再次点击评论按钮关闭评论；打开其他剧集则切换目标
+                        onCommentsForChange(if (commentsFor?.id == series.id) null else series)
+                    }
                 )
             }
             Box(Modifier.width(1.dp).fillMaxHeight().background(BorderColor))
             Box(Modifier.weight(1f).fillMaxHeight().background(AppBg)) {
-                val commentSeries = rightCommentsFor
+                val commentSeries = commentsFor
                 if (commentSeries != null) {
                     LandscapeHomeCommentsPanel(
                         homeState = homeState,
                         player = player,
                         series = commentSeries,
-                        onClose = { rightCommentsFor = null }
+                        onClose = { onCommentsForChange(null) }
                     )
                 } else {
                     LandscapeHomeInfoPanel(

@@ -303,8 +303,10 @@ fun HomeFeedScreen(
     modifier: Modifier = Modifier,
     landscapePane: Boolean = false,
     onOpenSideComments: ((Series) -> Unit)? = null,
+    initialCommentsFor: Series? = null,
+    onCommentsForChanged: ((Series?) -> Unit)? = null,
 ) {
-    var commentsFor by remember { mutableStateOf<Series?>(null) }
+    var commentsFor by remember { mutableStateOf<Series?>(initialCommentsFor) }
     var commentTotal by remember { mutableStateOf(0L) }
     var commentComposerActive by remember { mutableStateOf(false) }
     var commentCollapseTick by remember { mutableStateOf(0) }
@@ -315,19 +317,26 @@ fun HomeFeedScreen(
     val scope = rememberCoroutineScope()
     val st = homeState.state(tab)
     LaunchedEffect(tab) { homeState.ensureLoaded(tab) }
-    LaunchedEffect(commentsFor != null) {
-        val open = commentsFor != null
-        player.loopCurrentEpisode = open
-        onCommentOpenChanged(open)
+    LaunchedEffect(commentsFor != null, landscapePane) {
+        if (!landscapePane) {
+            val open = commentsFor != null
+            player.loopCurrentEpisode = open
+            onCommentOpenChanged(open)
+        }
+    }
+    LaunchedEffect(commentsFor) {
+        if (!landscapePane) onCommentsForChanged?.invoke(commentsFor)
     }
     androidx.compose.runtime.DisposableEffect(Unit) {
         onDispose {
-            player.loopCurrentEpisode = false
-            onCommentOpenChanged(false)
+            if (!landscapePane) {
+                player.loopCurrentEpisode = false
+                onCommentOpenChanged(false)
+            }
             player.onHomeRequestNextSeries = null
         }
     }
-    BackHandler(enabled = commentsFor != null) { commentsFor = null }
+    BackHandler(enabled = !landscapePane && commentsFor != null) { commentsFor = null }
     val commentsOpen = commentsFor != null
     val homeCfg = LocalConfiguration.current
     val homeDensity = LocalDensity.current

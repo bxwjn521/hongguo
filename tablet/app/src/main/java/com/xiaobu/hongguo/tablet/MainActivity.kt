@@ -167,7 +167,8 @@ private fun PhoneApp(debugScreen: String? = null) {
     var returnScreen by remember { mutableStateOf<PhoneScreen>(PhoneScreen.Home) }
     var homeTab by remember { mutableStateOf(FeedTab.RECOMMEND) }
     var showSearch by remember { mutableStateOf(false) }
-    var homeCommentsOpen by remember { mutableStateOf(false) }
+    var homeCommentsFor by remember { mutableStateOf<Series?>(null) }
+    val homeCommentsOpen = homeCommentsFor != null
     var returnToSearch by remember { mutableStateOf(false) }
     var openingPlayer by remember { mutableStateOf(false) }
     val landscapeLayout = isLandscapeWindow()
@@ -317,6 +318,7 @@ private fun PhoneApp(debugScreen: String? = null) {
     }
 
     fun openPlayerAnimated(series: Series, detail: Detail, index: Int) {
+        homeCommentsFor = null
         player.setPlayQueue({ homeState.state(homeTab).items.toList() }, series.id)
         val target = PhoneScreen.Player(series, detail, index)
         if (screen !is PhoneScreen.Home) {
@@ -370,6 +372,7 @@ private fun PhoneApp(debugScreen: String? = null) {
 
     fun openSeries(series: Series, queue: List<Series> = emptyList(), fromSearch: Boolean = false) {
         if (openingPlayer || screen is PhoneScreen.Player) return
+        homeCommentsFor = null
         openingPlayer = true
         val entry = screen
         if (fromSearch) showSearch = false
@@ -398,6 +401,7 @@ private fun PhoneApp(debugScreen: String? = null) {
 
     fun switchMain(target: PhoneScreen) {
         if (screen is PhoneScreen.Home && target !is PhoneScreen.Home) player.stop()
+        homeCommentsFor = null
         screen = target
     }
 
@@ -419,7 +423,7 @@ private fun PhoneApp(debugScreen: String? = null) {
                     onTabChanged = { homeTab = it },
                     onOpenSearch = { showSearch = true },
                     onPlay = { series, detail, index -> openPlayerAnimated(series, detail, index) },
-                    onCommentOpenChanged = { homeCommentsOpen = it },
+                    onCommentOpenChanged = {},
                     onOpenPlayDrag = { startHomeDrag(it) },
                     onOpenPlayDragEnd = { dx, v -> endHomeDrag(dx, v) },
                     onOpenPlayDragCancel = { cancelHomeDrag() },
@@ -472,9 +476,10 @@ private fun PhoneApp(debugScreen: String? = null) {
                     player = player,
                     tab = homeTab,
                     onTabChanged = { homeTab = it },
-                    onOpenSearch = { showSearch = true },
+                    onOpenSearch = { homeCommentsFor = null; showSearch = true },
                     onPlay = { series, detail, index -> openPlayerAnimated(series, detail, index) },
-                    onCommentOpenChanged = { homeCommentsOpen = it },
+                    commentsFor = homeCommentsFor,
+                    onCommentsForChange = { homeCommentsFor = it },
                     onOpenPlayDrag = { startHomeDrag(it) },
                     onOpenPlayDragEnd = { dx, v -> endHomeDrag(dx, v) },
                     onOpenPlayDragCancel = { cancelHomeDrag() },
@@ -488,7 +493,9 @@ private fun PhoneApp(debugScreen: String? = null) {
                     onTabChanged = { homeTab = it },
                     onOpenSearch = { showSearch = true },
                     onPlay = { series, detail, index -> openPlayerAnimated(series, detail, index) },
-                    onCommentOpenChanged = { homeCommentsOpen = it },
+                    onCommentOpenChanged = {},
+                    initialCommentsFor = homeCommentsFor,
+                    onCommentsForChanged = { homeCommentsFor = it },
                     onOpenPlayDrag = { startHomeDrag(it) },
                     onOpenPlayDragEnd = { dx, v -> endHomeDrag(dx, v) },
                     onOpenPlayDragCancel = { cancelHomeDrag() },
@@ -564,14 +571,13 @@ private fun PhoneApp(debugScreen: String? = null) {
 
         if (isMainScreen && !showSearch && !openingPlayer) {
             if (landscapeLayout) {
-                if (!homeCommentsOpen) {
-                    LandscapeNavRail(
-                        current = screen,
-                        onSelect = { switchMain(it) },
-                        onOpenSearch = { showSearch = true },
-                        modifier = Modifier.align(Alignment.CenterStart)
-                    )
-                }
+                LandscapeNavRail(
+                    current = screen,
+                    onSelect = { switchMain(it) },
+                    onOpenSearch = { homeCommentsFor = null; showSearch = true },
+                    onCloseComments = { homeCommentsFor = null },
+                    modifier = Modifier.align(Alignment.CenterStart)
+                )
             } else if (!homeCommentsOpen) {
                 BottomNav(
                     current = screen,
@@ -673,6 +679,7 @@ private fun LandscapeNavRail(
     current: PhoneScreen,
     onSelect: (PhoneScreen) -> Unit,
     onOpenSearch: () -> Unit,
+    onCloseComments: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val items = listOf(
@@ -687,6 +694,7 @@ private fun LandscapeNavRail(
             .width(96.dp)
             .fillMaxHeight()
             .background(AppBgSoft)
+            .clickable { onCloseComments() }
             .padding(top = 26.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
@@ -749,7 +757,7 @@ private fun LandscapeNavRail(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable { if (!selected) onSelect(target) }
+                    .clickable { onSelect(target) }
                     .padding(vertical = 12.dp)
             ) {
                 Box(
