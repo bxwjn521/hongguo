@@ -208,7 +208,9 @@ object AppUpdateManager {
             for (i in 0 until assets.length()) {
                 val asset = assets.optJSONObject(i) ?: continue
                 val name = asset.optString("name").trim()
-                if (name.endsWith(".json", ignoreCase = true) && name.contains("TV端", ignoreCase = true)) {
+                if (name.endsWith(".json", ignoreCase = true) &&
+                    (name.contains("TV端", ignoreCase = true) || name.equals("Hongguo-TV-update.json", ignoreCase = true))
+                ) {
                     val direct = asset.optString("browser_download_url").trim()
                     if (direct.isNotBlank()) return direct
                 }
