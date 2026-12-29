@@ -1223,13 +1223,12 @@ app.post('/api/account/history/sync-local', async (req, res) => {
     }
     const identity = requestIdentity(req);
     const isWebClient = String(req.headers['x-client-type'] || '').toLowerCase() === 'web';
-    // 旧共享本地历史与旧缓存网页匿名历史，归到网页端当前登录账号（保留原时间戳）
-    const legacyHistory = isWebClient ? storeService.getLegacyMigrationHistory() : [];
-    // 登录前同一设备串号下的本地历史也一并迁移到账号，避免登录后历史“消失”
+    // 与手机/平板端一致：登录后不再把未登录期间的无账号历史合并到账户历史，直接清除本机无账号历史
     const deviceId = accountService.normalizeDeviceId(req.headers['x-device-id']);
-    const deviceHistory = deviceId ? storeService.getHistory(`device:${deviceId}`) : [];
-    const combinedHistory = [...storeService.getHistory(identity), ...deviceHistory, ...legacyHistory];
-    const localItems = combinedHistory.map(item => ({
+    if (deviceId) await storeService.clearHistoryForIdentity(`device:${deviceId}`);
+    if (isWebClient && storeService.getLegacyMigrationHistory().length) await storeService.consumeLegacyHistory();
+    // 仅同步当前登录账号自己的本机历史到云端账号历史
+    const localItems = storeService.getHistory(identity).map(item => ({
       series_id: item.series_id,
       series_title: item.series_title,
       item_id: item.vid,
@@ -1246,17 +1245,9 @@ app.post('/api/account/history/sync-local', async (req, res) => {
     if (!localItems.length) {
       return res.json({ success: true, uploaded: 0, skipped: 0, failed: 0, unverified: 0, total: 0, migrated: 0 });
     }
-    const uploadOptions = legacyHistory.length
-      ? { maxItems: Infinity, preserveTimestamp: true, allowUnknownProgress: true, allowTruncatedHistory: true }
-      : {};
-    const result = await service.uploadLocalHistory(String(status.account.id), localItems, uploadOptions);
+    const result = await service.uploadLocalHistory(String(status.account.id), localItems);
     if (result?.success === false) {
       return res.status(400).json({ success: false, error: result.error || '同步本机历史到账号失败' });
-    }
-    let migrated = 0;
-    if (legacyHistory.length && result?.signedIn !== false && !(Number(result?.failed) > 0) && !(Number(result?.unverified) > 0)) {
-      migrated = await storeService.mergeHistoryForIdentity(identity, legacyHistory);
-      await storeService.consumeLegacyHistory();
     }
     res.json({
       success: true,
@@ -1265,7 +1256,7 @@ app.post('/api/account/history/sync-local', async (req, res) => {
       unverified: Number(result?.unverified) || 0,
       failed: Number(result?.failed) || 0,
       total: Number(result?.total) || 0,
-      migrated,
+      migrated: 0,
     });
   } catch (err) {
     sendAuthError(res, err);

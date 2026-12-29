@@ -425,6 +425,20 @@ class StoreService {
     });
   }
 
+  /** 仅清空指定身份桶的观看历史，保留收藏、搜索历史与偏好设置。 */
+  clearHistoryForIdentity(identity = '') {
+    this.reloadDiskStateIfNeeded();
+    const bucket = this.readBucket(this.state, identity);
+    if (!bucket || !Object.keys(bucket.history).length) return Promise.resolve({ success: true });
+    return this.mutate(state => {
+      const nextState = this.writeBucket(state, identity, current => ({
+        ...current,
+        history: Object.create(null)
+      }));
+      return { state: nextState, result: { success: true } };
+    });
+  }
+
   /**
    * 清空指定身份或默认本地的历史、收藏、搜索历史、偏好设置。
    */
