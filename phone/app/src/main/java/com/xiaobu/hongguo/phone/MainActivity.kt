@@ -164,6 +164,12 @@ private fun PhoneApp(debugScreen: String? = null) {
     var openingPlayer by remember { mutableStateOf(false) }
     // 启动开屏：保持覆盖，直到首页第一个视频开始播放
     var splashVisible by remember { mutableStateOf(debugScreen == null) }
+    // 每次启动后台静默检查更新：只有检查成功且发现新版本才提示，失败不打扰且不阻塞其他功能
+    var startupUpdate by remember { mutableStateOf<UpdateInfo?>(null) }
+    LaunchedEffect(Unit) {
+        val info = AppUpdateManager.checkForUpdate(context).getOrNull()
+        if (info != null) startupUpdate = info
+    }
     LaunchedEffect(player.playing, player.currentSeries?.id, screen, splashVisible) {
         if (splashVisible && screen is PhoneScreen.Home && player.playing &&
             player.playContext == PlayContext.HOME && player.currentSeries != null
@@ -572,6 +578,10 @@ private fun PhoneApp(debugScreen: String? = null) {
                     modifier = Modifier.fillMaxSize()
                 )
             }
+        }
+
+        startupUpdate?.let { info ->
+            AppUpdateDialog(initialUpdate = info, onDismiss = { startupUpdate = null })
         }
     }
 }
