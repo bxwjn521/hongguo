@@ -1208,14 +1208,14 @@ const app = createApp({
     let smsVerifyTimer = null;
     let qrPollFailures = 0;
 
-    function readStoredAccountToken() {
+    // 登录态由服务端写入 HttpOnly Cookie（按域名共享、不按端口隔离）。
+    // localStorage 仅用于兼容旧版本遗留的 token，迁移到 Cookie 后立即清除。
+    function readLegacyStoredAccountToken() {
       try { return typeof localStorage !== 'undefined' ? (localStorage.getItem(ACCOUNT_TOKEN_KEY) || '') : ''; } catch { return ''; }
     }
-    function writeStoredAccountToken(token) {
+    function clearLegacyStoredAccountToken() {
       try {
-        if (typeof localStorage === 'undefined') return;
-        if (token) localStorage.setItem(ACCOUNT_TOKEN_KEY, token);
-        else localStorage.removeItem(ACCOUNT_TOKEN_KEY);
+        if (typeof localStorage !== 'undefined') localStorage.removeItem(ACCOUNT_TOKEN_KEY);
       } catch {}
     }
     function deviceHeaders(extra = {}) {
@@ -1228,7 +1228,7 @@ const app = createApp({
       };
     }
     function accountAuthHeaders(extra = {}) {
-      const token = accountToken.value || readStoredAccountToken();
+      const token = accountToken.value;
       return { ...deviceHeaders(extra), ...(token ? { Authorization: `Bearer ${token}` } : {}) };
     }
 
@@ -1236,8 +1236,7 @@ const app = createApp({
     let accountFavoritesPrompt = null;
 
     function currentAccountFavoritesKey() {
-      const token = accountToken.value || readStoredAccountToken();
-      return account.value && token ? `${account.value.id || account.value.nickname || ''}:${token}` : '';
+      return account.value ? String(account.value.id || account.value.nickname || '') : '';
     }
 
     function invalidateAccountFavoritesCache() {
@@ -1413,8 +1412,6 @@ const app = createApp({
 
     function syncAccountProgress(payload, periodic = false) {
       if (!account.value) return;
-      const token = accountToken.value || readStoredAccountToken();
-      if (!token) return;
       if (!payload?.vid || !(Number(payload.position_sec) > 0) || !(Number(payload.duration_sec) > 0)) return;
       const now = Date.now();
       if (periodic && now - lastAccountProgressAt < 15000) return;
@@ -1490,9 +1487,9 @@ const app = createApp({
       resetLoginState();
     }
     function applySignedIn(data) {
-      if (!data || !data.token) return false;
-      accountToken.value = data.token;
-      writeStoredAccountToken(data.token);
+      if (!data || (!data.token && !data.account)) return false;
+      accountToken.value = data.token || '';
+      clearLegacyStoredAccountToken();
       account.value = data.account || { id: '', nickname: '红果用户' };
       invalidateAccountFavoritesCache();
       invalidateAccountHistoryCache();
@@ -1506,21 +1503,22 @@ const app = createApp({
       return true;
     }
     async function restoreAccount() {
-      const token = readStoredAccountToken();
-      if (!token) return;
-      accountToken.value = token;
+      const legacyToken = readLegacyStoredAccountToken();
+      const headers = { ...deviceHeaders() };
+      if (legacyToken) headers.Authorization = `Bearer ${legacyToken}`;
       try {
-        const res = await fetch('/api/auth/me', { headers: { ...deviceHeaders(), Authorization: `Bearer ${token}` } });
+        const res = await fetch('/api/auth/me', { headers, cache: 'no-store' });
         const data = await res.json().catch(() => ({}));
         if (res.ok && data?.signedIn && data.account) {
           account.value = data.account;
+          clearLegacyStoredAccountToken();
           invalidateAccountFavoritesCache();
           invalidateAccountHistoryCache();
           preloadAccountSyncData();
         } else {
           accountToken.value = '';
           account.value = null;
-          writeStoredAccountToken('');
+          clearLegacyStoredAccountToken();
           invalidateAccountFavoritesCache();
           invalidateAccountHistoryCache();
         }
@@ -1746,7 +1744,7 @@ const app = createApp({
         if (res.status === 401) {
           accountToken.value = '';
           account.value = null;
-          writeStoredAccountToken('');
+          clearLegacyStoredAccountToken();
           accountSessions.value = [];
           return;
         }
@@ -1930,12 +1928,14 @@ const app = createApp({
       } finally { accountBusy.value = false; }
     }
 
-    function clearLocalLoginInfo() {
+    async function clearLocalLoginInfo() {
+      try { await fetch('/api/auth/logout', { method: 'POST', headers: accountAuthHeaders() }); } catch {}
       accountToken.value = '';
       account.value = null;
       accountSessions.value = [];
-      writeStoredAccountToken('');
+      clearLegacyStoredAccountToken();
       invalidateAccountFavoritesCache();
+      invalidateAccountHistoryCache();
       showAccountModal.value = false;
       showDeviceModal.value = false;
       notify('已清空本机登录信息');
@@ -1963,14 +1963,13 @@ const app = createApp({
     async function logoutAccount() {
       if (accountBusy.value) return;
       accountBusy.value = true;
-      const token = accountToken.value || readStoredAccountToken();
       try {
         await fetch('/api/auth/logout', { method: 'POST', headers: accountAuthHeaders() });
       } catch {}
       accountToken.value = '';
       account.value = null;
       accountSessions.value = [];
-      writeStoredAccountToken('');
+      clearLegacyStoredAccountToken();
       invalidateAccountFavoritesCache();
       invalidateAccountHistoryCache();
       accountBusy.value = false;
@@ -6851,7 +6850,7 @@ const app = createApp({
       currentDeviceId,
       resetDevice,
       isResettingDevice,
-      account, accountToken, showAccountModal, accountTab, accountError, accountBusy,
+      account, accountToken, restoreAccount, showAccountModal, accountTab, accountError, accountBusy,
       qrLoading, qrImage, qrStatus, smsRegions, smsRegionCode, smsPhone, smsCode, smsLoginId,
       smsSending, smsLoggingIn, smsRetryAfter, smsVerification, smsVerifyStatus,
       openAccountModal, closeAccountModal, switchAccountTab, startQrLogin, sendSmsCode, loginWithSms,

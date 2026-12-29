@@ -523,10 +523,28 @@ function getAccountService(token) {
   return entry;
 }
 
+const ACCOUNT_COOKIE_NAME = 'hongguo_account_token';
+
+function cookieToken(req) {
+  const raw = String(req.headers?.cookie || '');
+  if (!raw) return '';
+  for (const part of raw.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    if (part.slice(0, idx).trim() !== ACCOUNT_COOKIE_NAME) continue;
+    let value = part.slice(idx + 1).trim();
+    try { value = decodeURIComponent(value); } catch {}
+    if (TOKEN_RE.test(value)) return value;
+  }
+  return '';
+}
+
 function extractToken(req) {
-  const header = String(req.headers.authorization || '');
+  // 安卓客户端使用 Authorization Bearer；网页端登录态优先从 HttpOnly Cookie 读取，
+  // Cookie 按域名共享、不按端口隔离，外网端口变化后仍能保持登录。
+  const header = String(req.headers?.authorization || '');
   const match = /^Bearer\s+([A-Za-z0-9_-]{32,128})$/i.exec(header);
-  return match ? match[1] : '';
+  return match ? match[1] : cookieToken(req);
 }
 
 function clearAllForTest() {
@@ -537,6 +555,8 @@ function clearAllForTest() {
 }
 
 module.exports = {
+  ACCOUNT_COOKIE_NAME,
+  SESSION_TTL_MS,
   normalizeDeviceId,
   describeClientDevice,
   listSessions,

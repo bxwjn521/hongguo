@@ -485,6 +485,35 @@ function accountToken(req) {
   return accountService.extractToken(req);
 }
 
+// 网页端登录态写入 HttpOnly Cookie：Cookie 只按域名隔离、不按端口隔离，
+// 外网访问端口变化时仍保持登录；安卓客户端继续使用响应里的 token + Bearer。
+function isHttpsRequest(req) {
+  const proto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+  return req.secure === true || proto === 'https';
+}
+function setAccountCookie(req, res, token) {
+  if (!token) return;
+  res.cookie(accountService.ACCOUNT_COOKIE_NAME, token, {
+    httpOnly: true,
+    sameSite: 'lax',
+    path: '/',
+    secure: isHttpsRequest(req),
+    maxAge: accountService.SESSION_TTL_MS,
+  });
+}
+function clearAccountCookie(req, res) {
+  res.clearCookie(accountService.ACCOUNT_COOKIE_NAME, {
+    httpOnly: true,
+    sameSite: 'lax',
+    path: '/',
+    secure: isHttpsRequest(req),
+  });
+}
+function sendAuthResponse(req, res, data) {
+  if (data && typeof data.token === 'string' && data.token) setAccountCookie(req, res, data.token);
+  res.json(data);
+}
+
 function requestDeviceMeta(req) {
   let deviceName = '';
   if (req.headers['x-device-name']) {
@@ -526,8 +555,11 @@ app.get('/api/auth/me', async (req, res) => {
     const token = accountToken(req);
     if (!token) return res.json({ success: true, signedIn: false, account: null });
     const meta = requestDeviceMeta(req);
+    const status = await accountService.getStatus(token, meta);
+    if (status?.signedIn) setAccountCookie(req, res, token);
+    else clearAccountCookie(req, res);
     res.json({
-      ...(await accountService.getStatus(token, meta)),
+      ...status,
       device_id: accountService.normalizeDeviceId(meta.deviceId),
     });
   } catch (err) {
@@ -559,7 +591,7 @@ app.post('/api/auth/qr/start', async (req, res) => {
 app.get('/api/auth/qr/poll', async (req, res) => {
   res.set('Cache-Control', 'no-store');
   try {
-    res.json(await accountService.pollQrLogin(String(req.query.loginId || '')));
+    sendAuthResponse(req, res, await accountService.pollQrLogin(String(req.query.loginId || '')));
   } catch (err) {
     sendAuthError(res, err);
   }
@@ -588,7 +620,7 @@ app.post('/api/auth/sms/login', async (req, res) => {
   res.set('Cache-Control', 'no-store');
   try {
     const { loginId, regionCode = '86', phone = '', code = '' } = req.body || {};
-    res.json(await accountService.loginWithSms({ loginId, regionCode, phone, code }));
+    sendAuthResponse(req, res, await accountService.loginWithSms({ loginId, regionCode, phone, code }));
   } catch (err) {
     sendAuthError(res, err);
   }
@@ -597,7 +629,7 @@ app.post('/api/auth/sms/login', async (req, res) => {
 app.post('/api/auth/sms/verify', async (req, res) => {
   res.set('Cache-Control', 'no-store');
   try {
-    res.json(await accountService.verifySmsMfa({ loginId: req.body?.loginId }));
+    sendAuthResponse(req, res, await accountService.verifySmsMfa({ loginId: req.body?.loginId }));
   } catch (err) {
     sendAuthError(res, err);
   }
@@ -610,7 +642,9 @@ app.post('/api/auth/cancel', (req, res) => {
 app.post('/api/auth/logout', async (req, res) => {
   res.set('Cache-Control', 'no-store');
   try {
-    res.json(await accountService.logout(accountToken(req)));
+    const result = await accountService.logout(accountToken(req));
+    clearAccountCookie(req, res);
+    res.json(result);
   } catch (err) {
     sendAuthError(res, err);
   }
@@ -651,6 +685,7 @@ app.delete('/api/auth/sessions', async (req, res) => {
     const identity = requestIdentity(req);
     const result = accountService.revokeAllSessions(token);
     await storeService.resetLocalData(identity);
+    clearAccountCookie(req, res);
     res.json({ ...result, localDataCleared: true });
   } catch (err) {
     sendAuthError(res, err);
@@ -694,6 +729,7 @@ app.delete('/api/auth/sessions/:id', async (req, res) => {
     let localDataCleared = false;
     if (result?.removedCurrent) {
       await storeService.resetLocalData(identity);
+      clearAccountCookie(req, res);
       localDataCleared = true;
     }
     res.json({ ...result, localDataCleared });
