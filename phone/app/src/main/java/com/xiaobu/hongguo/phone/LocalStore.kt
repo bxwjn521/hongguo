@@ -182,6 +182,12 @@ object LocalStore {
         save()
     }
 
+    fun clearHistory() {
+        if (history.isEmpty()) return
+        history.clear()
+        save()
+    }
+
     fun mergeCloud(favoritesIn: List<Series>, reservationsIn: List<Series>, historyIn: List<com.hongguotv.core.CloudProgress>) {
         val now = System.currentTimeMillis()
         for (s in favoritesIn.reversed()) {

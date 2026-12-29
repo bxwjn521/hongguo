@@ -7,6 +7,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -305,18 +306,17 @@ private fun CachedPosterCard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .height(198.dp)
             .clip(RoundedCornerShape(10.dp))
             .background(CardBg)
             .pointerInput(task.id, selecting, selected) {
                 detectTapGestures(onTap = { onClick() }, onLongPress = { onLongClick() })
             }
     ) {
-        Box(Modifier.fillMaxWidth().height(142.dp).background(Color(0xFF1F2230))) {
+        Box(Modifier.fillMaxWidth().aspectRatio(3f / 4f).background(Color(0xFF1F2230))) {
             AsyncImage(
                 model = series.cover,
                 contentDescription = series.title,
-                contentScale = ContentScale.Crop,
+                contentScale = ContentScale.Fit,
                 modifier = Modifier.fillMaxSize()
             )
             val badge = series.officialBadge.trim()

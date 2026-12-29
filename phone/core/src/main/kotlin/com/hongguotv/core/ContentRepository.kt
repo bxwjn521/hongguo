@@ -108,6 +108,7 @@ data class RankPersonItem(
     val intro: String = "",
     val subTitles: List<String> = emptyList(),
     val kind: String = "actor",
+    val userId: String = "",
 )
 
 data class RankingPage(
@@ -752,7 +753,8 @@ constructor(
                     val item = users.optJSONObject(j) ?: continue
                     val userInfo = item.optJSONObject("user_info")
                     val base = userInfo?.optJSONObject("base_info") ?: continue
-                    val id = base.str("actor_id_str").ifEmpty { base.str("character_id").ifEmpty { userInfo.str("user_id") } }
+                    val userId = userInfo.str("user_id").ifEmpty { base.str("user_id") }
+                    val id = base.str("actor_id_str").ifEmpty { base.str("character_id").ifEmpty { userId } }
                     val name = org.jsoup.Jsoup.parse(base.str("user_name")).text().trim()
                     if (id.isBlank() || name.isBlank()) continue
                     val subs = mutableListOf<String>()
@@ -771,6 +773,7 @@ constructor(
                         intro = org.jsoup.Jsoup.parse(item.str("intro")).text().trim(),
                         subTitles = subs,
                         kind = if (isCharacter) "character" else "actor",
+                        userId = userId,
                     ))
                 }
             }
@@ -967,6 +970,63 @@ constructor(
                 org.jsoup.Jsoup.parse(v.str("video_desc").ifEmpty { v.str("series_intro") }).text().trim(),
                 if (ep > 0) "全 $ep 集" else "",
                 subTitle,
+                OfficialBadge.extract(v),
+            ))
+        }
+        return out
+    }
+
+    /** 角色榜虚拟角色的参演短剧：读取角色主页“出演短剧”列表。 */
+    fun characterWorks(userId: String): List<Series> {
+        val cleanId = userId.trim()
+        if (!cleanId.matches(Regex("[0-9]{5,30}"))) return emptyList()
+        val values = VendorConstants.device.toMutableMap()
+        for (key in listOf("version_code", "manifest_version_code", "update_version_code", "pv_player"))
+            values[key] = "73532"
+        values["version_name"] = "7.3.5.32"
+        values.putAll(linkedMapOf(
+            "tab_type" to "0",
+            "sub_tab_type" to "0",
+            "profile_user_type" to "1",
+            "count" to "50",
+            "cursor" to "0",
+            "sort" to "0",
+            "is_video_tab_comment" to "1",
+        ))
+        val signed = signer.sign(
+            "https://api5-normal-lq.fqnovel.com/novel/commentapi/user/profile/$cleanId/v1/",
+            values,
+        )
+        val raw = runCatching { text(signed.url, signed) }.getOrNull() ?: return emptyList()
+        val root = runCatching { JSONObject(raw) }.getOrNull() ?: return emptyList()
+        if (root.optInt("code", 0) != 0) return emptyList()
+        val rows = root.optJSONObject("data")?.optJSONArray("data_list") ?: return emptyList()
+        val out = mutableListOf<Series>()
+        val seen = mutableSetOf<String>()
+        for (i in 0 until rows.length()) {
+            val item = rows.optJSONObject(i) ?: continue
+            val v = item.optJSONObject("video") ?: continue
+            val common = v.optJSONObject("common") ?: continue
+            val id = v.str("video_id").trim()
+            val title = org.jsoup.Jsoup.parse(common.str("title")).text().trim()
+            if (!id.matches(Regex("[0-9]{6,30}")) || title.isBlank() || !seen.add(id)) continue
+            val expand = v.optJSONObject("expand")
+            val tags = mutableListOf<String>()
+            expand?.optJSONArray("sub_title_list")?.let { arr ->
+                for (k in 0 until minOf(arr.length(), 4)) {
+                    val t = org.jsoup.Jsoup.parse(arr.optJSONObject(k)?.str("text").orEmpty()).text().trim()
+                    if (t.isNotBlank()) tags.add(t)
+                }
+            }
+            val ep = expand?.optInt("episode_cnt", 0)?.takeIf { it > 0 }
+                ?: tags.firstNotNullOfOrNull { Regex("(\\d+)\\s*集").find(it)?.groupValues?.getOrNull(1)?.toIntOrNull() }
+            out.add(Series(
+                id,
+                title,
+                cleanUrl(common.str("cover")),
+                org.jsoup.Jsoup.parse(common.str("intro")).text().trim(),
+                ep?.let { "全 $it 集" }.orEmpty(),
+                tags.filterNot { it.contains("集") }.joinToString(" · "),
                 OfficialBadge.extract(v),
             ))
         }

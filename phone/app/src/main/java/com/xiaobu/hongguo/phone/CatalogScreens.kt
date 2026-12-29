@@ -22,6 +22,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -66,6 +71,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -120,7 +126,6 @@ fun SeriesCoverCard(series: Series, modifier: Modifier = Modifier, cornerText: S
     val labelText = posterLabelText(series)
     Column(
         modifier = modifier
-            .height(198.dp)
             .clip(RoundedCornerShape(10.dp))
             .background(CardBg)
             .clickable(onClick = onClick)
@@ -128,13 +133,13 @@ fun SeriesCoverCard(series: Series, modifier: Modifier = Modifier, cornerText: S
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(142.dp)
+                .aspectRatio(3f / 4f)
                 .background(Color(0xFF1F2230))
         ) {
             AsyncImage(
                 model = series.cover,
                 contentDescription = series.title,
-                contentScale = ContentScale.Crop,
+                contentScale = ContentScale.Fit,
                 modifier = Modifier.fillMaxSize()
             )
             if (labelText.isNotBlank()) {
@@ -197,15 +202,18 @@ fun SeriesCoverCard(series: Series, modifier: Modifier = Modifier, cornerText: S
 }
 
 @Composable
-private fun ScreenHeader(title: String) {
-    Row(
-        modifier = Modifier
+private fun PageTopSpacer() {
+    Spacer(
+        Modifier
             .fillMaxWidth()
-            .padding(start = 16.dp, end = 12.dp, top = 34.dp, bottom = 8.dp),
-        verticalAlignment = Alignment.Top
-    ) {
-        Text(title, color = TextMain, fontSize = 22.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-    }
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))
+            .height(14.dp)
+    )
+}
+
+@Composable
+private fun ScreenHeader(title: String) {
+    PageTopSpacer()
 }
 
 @Composable
@@ -483,9 +491,18 @@ private fun ActorWorksDialog(
     val works = remember { mutableStateListOf<Series>() }
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(actor.actorId) {
+    LaunchedEffect(actor.actorId, actor.kind, actor.userId) {
         loading = true
-        val result = runCatching { withContext(Dispatchers.IO) { repository.actorWorks(actor.actorId) } }
+        works.clear()
+        val result = runCatching {
+            withContext(Dispatchers.IO) {
+                if (actor.kind == "character") {
+                    repository.characterWorks(actor.userId.ifBlank { actor.actorId })
+                } else {
+                    repository.actorWorks(actor.actorId)
+                }
+            }
+        }
         result.onSuccess { works.addAll(it) }.onFailure { error = friendlyError(it) }
         loading = false
     }
@@ -757,72 +774,93 @@ fun MineScreen(onOpenDetail: (Series, List<Series>) -> Unit, onOpenSearch: () ->
     }
     val nickname = if (AccountManager.signedIn) {
         AccountManager.profile?.nickname?.ifBlank { "红果账号" } ?: "红果账号"
-    } else "未登录"
+    } else ""
     val avatar = AccountManager.profile?.avatar.orEmpty()
     Column(Modifier.fillMaxSize().background(AppBg)) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 16.dp, end = 16.dp, top = 34.dp, bottom = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text("我的", color = TextMain, fontSize = 22.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-        }
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 4.dp)
-                .clickable { if (!AccountManager.signedIn) showLogin = true },
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Box(
+        PageTopSpacer()
+        if (!AccountManager.signedIn) {
+            Row(
                 modifier = Modifier
-                    .size(44.dp)
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(AppBgSoft),
-                contentAlignment = Alignment.Center
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                if (avatar.isNotBlank()) {
-                    AsyncImage(
-                        model = avatar,
-                        contentDescription = nickname,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                } else {
-                    Text(
-                        if (AccountManager.signedIn) nickname.take(1) else "果",
-                        color = TextSub,
-                        fontSize = 17.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-            }
-            Spacer(Modifier.width(10.dp))
-            Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    nickname,
-                    color = TextMain,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false)
+                Image(
+                    painter = painterResource(R.drawable.app_icon),
+                    contentDescription = "红果",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { showLogin = true }
                 )
-                Spacer(Modifier.width(8.dp))
+                Spacer(Modifier.width(12.dp))
                 Text(
-                    "扫码",
+                    "登录",
                     color = Color.White,
-                    fontSize = 12.sp,
+                    fontSize = 14.sp,
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier
                         .clip(RoundedCornerShape(999.dp))
                         .background(Accent)
-                        .clickable { startQrScan() }
-                        .padding(horizontal = 12.dp, vertical = 5.dp)
+                        .clickable { showLogin = true }
+                        .padding(horizontal = 18.dp, vertical = 8.dp)
                 )
             }
-            if (AccountManager.signedIn) {
+        } else {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(AppBgSoft),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (avatar.isNotBlank()) {
+                        AsyncImage(
+                            model = avatar,
+                            contentDescription = nickname,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        Text(
+                            nickname.take(1),
+                            color = TextSub,
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+                Spacer(Modifier.width(10.dp))
+                Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        nickname,
+                        color = TextMain,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        "扫码",
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(Accent)
+                            .clickable { startQrScan() }
+                            .padding(horizontal = 12.dp, vertical = 5.dp)
+                    )
+                }
                 Spacer(Modifier.width(8.dp))
                 Text(
                     "退出登录",
@@ -951,7 +989,6 @@ fun MineScreen(onOpenDetail: (Series, List<Series>) -> Unit, onOpenSearch: () ->
                         val selected = reservPage && entry.series.id in selectedReserve
                         val cardModifier = Modifier
                             .fillMaxWidth()
-                            .height(198.dp)
                             .clip(RoundedCornerShape(10.dp))
                             .background(CardBg)
                         val interactiveModifier = if (reservPage) {
@@ -975,11 +1012,11 @@ fun MineScreen(onOpenDetail: (Series, List<Series>) -> Unit, onOpenSearch: () ->
                             cardModifier.clickable { onOpenDetail(entry.series, pageItems.map { it.series }) }
                         }
                         Column(modifier = interactiveModifier) {
-                            Box(Modifier.fillMaxWidth().height(142.dp).background(Color(0xFF1F2230))) {
+                            Box(Modifier.fillMaxWidth().aspectRatio(3f / 4f).background(Color(0xFF1F2230))) {
                                 AsyncImage(
                                     model = entry.series.cover,
                                     contentDescription = entry.series.title,
-                                    contentScale = ContentScale.Crop,
+                                    contentScale = ContentScale.Fit,
                                     modifier = Modifier.fillMaxSize()
                                 )
                                 if (labelText.isNotBlank()) {

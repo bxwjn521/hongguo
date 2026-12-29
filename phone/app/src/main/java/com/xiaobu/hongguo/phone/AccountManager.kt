@@ -139,6 +139,8 @@ object AccountManager {
         signedIn = true
         profile = p
         statusMessage = ""
+        // 未登录期间积攒的本地历史在登录后直接删除，不与云端历史合并
+        Handler(Looper.getMainLooper()).post { LocalStore.clearHistory() }
         runCatching { syncCloudToLocal(creds) }
         currentLogin = null
         return p
