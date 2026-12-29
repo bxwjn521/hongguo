@@ -1,0 +1,8 @@
+node_modules
+fpk
+test
+.git
+data
+logs
+*.log
+dist-electron

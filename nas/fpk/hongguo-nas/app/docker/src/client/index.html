@@ -1,0 +1,1650 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="referrer" content="no-referrer">
+  <title>红果短剧</title>
+  <link rel="stylesheet" href="/css/app.css">
+  <link rel="icon" type="image/x-icon" href="/favicon.ico">
+  <link rel="icon" type="image/png" sizes="32x32" href="/assets/favicon-32.png">
+</head>
+<body class="dark-theme">
+  <div id="app">
+    <!-- 顶部导航栏 -->
+    <header class="app-header" :class="{ 'flow-overlay-header': flowImmersive || (isAutoFlowTab && viewMode === 'catalog'), 'flow-home-chrome-hidden': flowImmersive && !flowHomeChromeVisible, 'catalog-plain-header': viewMode === 'catalog' && !isAutoFlowTab, 'detail-corner-header': viewMode === 'theater' && !flowImmersive, 'detail-sidebar-closed': viewMode === 'theater' && !flowImmersive && !sidebarOpen }">
+      <!-- 左上角：红果账号登录入口（登录态保存在当前客户端本地缓存） -->
+      <div class="header-left">
+        <button v-if="showAccount" class="account-entry-btn" :class="{ 'signed-in': !!account }" @click="openAccountModal" :title="account ? ('红果账号：' + account.nickname) : '登录红果账号'">
+          <img v-if="account?.avatar" class="account-entry-avatar" :src="accountAvatarProxy(account.avatar)" alt="" @error="onAccountAvatarError">
+          <img v-else class="account-entry-icon-img" src="/assets/app-icon.png" alt="" width="22" height="22">
+          <span class="account-entry-name">{{ account ? account.nickname : '登录' }}</span>
+        </button>
+      </div>
+
+      <nav class="nav-tabs" aria-label="内容分类">
+        <button class="nav-item" :class="{ active: isMineTab }" @click="openMineTab">我的</button>
+        <button class="nav-item" :class="{ active: currentTab === 'rankings' }" @click="switchTab('rankings')">榜单</button>
+        <button class="nav-item" :class="{ active: currentTab === 'filters' }" @click="switchTab('filters')">筛选</button>
+        <button class="nav-item" :class="{ active: currentTab === 'real-drama' }" @click="switchTab('real-drama')">真人</button>
+        <button class="nav-item" :class="{ active: currentTab === 'ai-drama' }" @click="switchTab('ai-drama')">AI</button>
+        <button class="nav-item" :class="{ active: currentTab === 'recommend' }" @click="switchTab('recommend')">推荐</button>
+      </nav>
+
+      <div class="header-right">
+        <!-- 搜索按钮与搜索面板 -->
+        <div class="header-search-container">
+          <button class="header-icon-btn header-search-toggle" :class="{ active: showSearchInput }" @click.stop="toggleSearchInput" aria-label="搜索" :title="showSearchInput ? '关闭搜索' : '搜索'">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4.5 4.5"/></svg>
+          </button>
+          <div v-if="showSearchInput" class="header-search-panel" @click.stop>
+            <div class="search-box" :class="{ 'has-query': searchKeyword.trim() }" @focusout="onSearchFocusOut" @keydown.esc="closeSearchInput">
+              <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true" focusable="false"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4.5 4.5"/></svg>
+              <input 
+                type="text" 
+                v-model="searchKeyword" 
+                @focus="showSearchHistory = true"
+                @click="showSearchHistory = true"
+                @keydown.enter="!$event.isComposing && handleSearch()"
+                :aria-expanded="showSearchHistory && searchHistory.length > 0"
+                aria-controls="search-history"
+                placeholder="搜索短剧"
+                aria-label="搜索短剧名、主角或题材"
+              />
+              <button v-if="searchKeyword" class="clear-btn" @click="searchKeyword = ''">✕</button>
+              <button class="search-btn" @click="handleSearch">搜索</button>
+              <div v-if="showSearchHistory && searchHistory.length" id="search-history" class="search-history">
+                <div class="search-history-header"><span>最近搜索</span><button type="button" @click="updateSearchHistory('clear')">清空</button></div>
+                <div v-for="item in searchHistory" :key="item" class="search-history-row">
+                  <button type="button" class="search-history-keyword" @click="selectSearchHistory(item)">{{ item }}</button>
+                  <button type="button" class="search-history-remove" :aria-label="'删除搜索历史：' + item" @click="updateSearchHistory('remove', item)">×</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 设置入口 -->
+        <div class="header-menu-container">
+          <button 
+            class="header-menu-btn" 
+            :class="{ active: showAppMenu }" 
+            @click.stop="toggleAppMenu" 
+            :aria-label="updateState === 'available' ? '设置（发现新版本）' : '设置'" 
+            :title="updateState === 'available' ? '设置（发现新版本）' : '设置'"
+          >
+            <svg class="header-menu-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="3"></circle>
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.6 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.6a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9c.14.64.7 1.1 1.36 1.1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+            </svg>
+            <span v-if="updateState === 'available'" class="header-menu-update-dot" aria-hidden="true"></span>
+          </button>
+
+          <!-- 下拉菜单 -->
+          <div v-if="showAppMenu" class="header-dropdown-menu" @click.stop>
+            <button class="dropdown-item" @click="openDeviceModal">
+              <span class="dropdown-icon">📱</span>
+              <span class="dropdown-label">在线设备</span>
+            </button>
+            <div class="dropdown-divider"></div>
+            <div class="dropdown-display-section" @click.stop>
+              <div class="dropdown-display-title">显示设置</div>
+              <div class="dropdown-display-grid">
+                <button type="button" class="dropdown-toggle-btn" :class="{ active: showClock }" @click="toggleDisplaySetting('showClock')">时间</button>
+                <button type="button" class="dropdown-toggle-btn" :class="{ active: showNetSpeed }" @click="toggleDisplaySetting('showNetSpeed')">网速</button>
+                <button type="button" class="dropdown-toggle-btn" :class="{ active: showHomeEpisodeInfo }" @click="toggleDisplaySetting('showHomeEpisodeInfo')">剧名</button>
+                <button type="button" class="dropdown-toggle-btn" :class="{ active: showHomeIntro }" @click="toggleDisplaySetting('showHomeIntro')">简介</button>
+                <button type="button" class="dropdown-toggle-btn" :class="{ active: danmakuEnabled }" @click="toggleDanmaku()">弹幕</button>
+                <button type="button" class="dropdown-toggle-btn" :class="{ active: showAccount }" @click="toggleDisplaySetting('showAccount')">账户</button>
+              </div>
+            </div>
+            <div class="dropdown-divider"></div>
+            <button class="dropdown-item" @click="openGithubRepo">
+              <span class="dropdown-icon">🌐</span>
+              <span class="dropdown-label">GitHub 项目主页</span>
+            </button>
+            <div class="dropdown-divider"></div>
+            <button class="dropdown-item" @click="openSoftwareUpdateModal">
+              <span class="dropdown-icon">📦</span>
+              <span class="dropdown-label">软件更新</span>
+            </button>
+            <button class="dropdown-item" @click="checkSourcePackUpdate" :disabled="sourcePackUpdateState === 'checking'">
+              <span class="dropdown-icon">🔄</span>
+              <span class="dropdown-label">{{ sourcePackUpdateState === 'checking' ? '正在更新接口...' : '手动更新接口' }}</span>
+            </button>
+            <div v-if="sourcePackUpdateState !== 'idle'" class="dropdown-update-result">
+              <template v-if="sourcePackUpdateState === 'checking'">
+                <div class="dropdown-update-line">正在检查取源策略更新...</div>
+              </template>
+              <template v-else-if="sourcePackUpdateState === 'error'">
+                <div class="dropdown-update-line error">{{ sourcePackUpdateError }}</div>
+              </template>
+              <template v-else>
+                <div class="dropdown-update-line ok">{{ sourcePackUpdateMessage }}</div>
+                <div class="dropdown-update-line">当前接口版本：第 {{ sourcePackUpdateInfo?.revision || 0 }} 版</div>
+                <div v-if="sourcePackUpdateInfo?.issuedAt" class="dropdown-update-line">发布时间：{{ sourcePackUpdateInfo.issuedAt }}</div>
+              </template>
+            </div>
+            <div class="dropdown-divider"></div>
+            <button class="dropdown-item" @click="openDisclaimerModal">
+              <span class="dropdown-icon">📜</span>
+              <span class="dropdown-label">免责声明</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <!-- 主体内容区域 -->
+    <main class="app-main" :inert="activeActor ? true : undefined" :aria-hidden="activeActor ? 'true' : undefined">
+      <!-- 剧星榜（演员排行榜）视图 -->
+      <div v-if="viewMode === 'catalog' && currentTab === 'actors'" class="actor-ranking-container">
+        <!-- 榜单横幅介绍 -->
+        <div class="actor-banner">
+          <div class="actor-banner-content">
+            <div class="actor-banner-title-row">
+              <span class="actor-banner-icon">🌟</span>
+              <h2 class="actor-banner-title">红果短剧 · 剧星榜</h2>
+              <span v-if="actorRankDate" class="actor-rank-date-badge">统计截至 {{ actorRankDate }}</span>
+            </div>
+            <p class="actor-banner-desc">按演员参演剧播放量、粉丝关注及全网讨论热度综合排序 · 点击演员卡片查看详细主页与全部参演短剧</p>
+          </div>
+        </div>
+
+        <!-- 演员性别分类筛选条 -->
+        <div class="actor-filter-bar">
+          <span class="actor-filter-label">演员筛选：</span>
+          <div class="actor-filter-chips">
+            <button
+              class="actor-filter-chip"
+              :class="{ active: actorGender === 'all' }"
+              @click="switchActorGender('all')"
+            >
+              🌟 全部
+            </button>
+            <button
+              class="actor-filter-chip"
+              :class="{ active: actorGender === 'male' }"
+              @click="switchActorGender('male')"
+            >
+              👨 男演员
+            </button>
+            <button
+              class="actor-filter-chip"
+              :class="{ active: actorGender === 'female' }"
+              @click="switchActorGender('female')"
+            >
+              👩 女演员
+            </button>
+          </div>
+        </div>
+
+        <!-- 演员骨架屏加载 -->
+        <div v-if="loadingActors" class="actor-grid" aria-label="正在加载剧星榜" aria-busy="true">
+          <div v-for="n in 8" :key="n" class="skeleton-actor-card" aria-hidden="true">
+            <div class="skeleton-avatar"></div>
+            <div class="skeleton-line" style="width: 60%; margin: 12px auto 6px;"></div>
+            <div class="skeleton-line short" style="width: 40%; margin: 0 auto;"></div>
+          </div>
+        </div>
+
+        <!-- 演员为空状态 -->
+        <div v-else-if="actors.length === 0" class="empty-state">
+          <span class="empty-icon">🎭</span>
+          <h3>暂无剧星榜数据</h3>
+          <p>请稍后刷新重试</p>
+        </div>
+
+        <!-- 演员卡片网格 -->
+        <div v-else class="actor-grid">
+          <div
+            v-for="actor in actors"
+            :key="actor.actor_id"
+            class="actor-card"
+            :class="'rank-top-' + actor.rank"
+            @click="openActorDetail(actor)"
+          >
+            <!-- 排名与名次变化标识 -->
+            <div class="actor-card-header">
+              <div class="actor-rank-badge" :class="'top-' + actor.rank">
+                <span v-if="actor.rank === 1" class="rank-medal">🥇</span>
+                <span v-else-if="actor.rank === 2" class="rank-medal">🥈</span>
+                <span v-else-if="actor.rank === 3" class="rank-medal">🥉</span>
+                <span class="rank-num">TOP {{ actor.rank }}</span>
+              </div>
+              <div class="actor-rank-change" :class="getRankChangeClass(actor.rank_change)">
+                <span v-if="actor.rank_change?.type === 1">▲ {{ actor.rank_change.num || 1 }}</span>
+                <span v-else-if="actor.rank_change?.type === 2">▼ {{ actor.rank_change.num || 1 }}</span>
+                <span v-else>—</span>
+              </div>
+            </div>
+
+            <!-- 头像与人气 -->
+            <div class="actor-avatar-wrapper">
+              <img :src="actor.avatar" :alt="actor.name" class="actor-avatar" loading="lazy" referrerpolicy="no-referrer" @error="onAvatarError" />
+            </div>
+
+            <div class="actor-content">
+              <h3 class="actor-name" :title="actor.name">{{ actor.name }}</h3>
+              <div class="actor-score-tag">
+                <span class="fire-icon">🔥</span> {{ actor.score || '人气热推' }}
+              </div>
+              <div v-if="actor.sub_titles?.length" class="actor-tags">
+                <span v-for="(tag, i) in actor.sub_titles" :key="i" class="actor-tag">{{ tag }}</span>
+              </div>
+              <p v-if="actor.intro" class="actor-intro" :title="actor.intro">{{ actor.intro }}</p>
+            </div>
+
+            <div class="actor-card-footer">
+              <span class="view-works-btn">主页与作品 ❯</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- 演员榜分页器 -->
+        <div v-if="actors.length > 0" class="pagination-bar">
+          <button :disabled="actorPage <= 1 || loadingActors" class="page-btn" @click="changeActorPage(-1)">上一页</button>
+          <span class="page-indicator">第 {{ actorPage }} 页</span>
+          <button :disabled="loadingActors || !actorHasMore" class="page-btn" @click="changeActorPage(1)">下一页</button>
+        </div>
+      </div>
+
+      <!-- AI / 真人自动播放流：不展示海报墙，加载完成后直接进入播放 -->
+      <div v-if="viewMode === 'catalog' && currentTab !== 'actors' && isAutoFlowTab" class="auto-flow-panel">
+        <div v-if="flowBootLoading" class="auto-flow-state">
+          <span class="spinner"></span>
+          <h3>正在加载视频...</h3>
+        </div>
+        <div v-else-if="flowBootError" class="auto-flow-state error-state">
+          <span class="empty-icon">⚠️</span>
+          <h3>自动播放加载失败</h3>
+          <p>{{ flowBootError }}</p>
+          <button type="button" class="retry-btn" @click="retryAutoFlow">重试加载</button>
+        </div>
+        <div v-else-if="flowExhausted" class="auto-flow-state">
+          <span class="empty-icon">📺</span>
+          <h3>当前列表已全部刷完</h3>
+          <p>最近 3 天内划过的短剧已被跳过；3 天后这些记录自动失效，会重新恢复播放。</p>
+          <button type="button" class="retry-btn" @click="retryAutoFlow">重新检查</button>
+        </div>
+      </div>
+
+      <!-- 剧集卡片网格列表 -->
+      <div v-else-if="viewMode === 'catalog' && currentTab !== 'actors'" class="catalog-container">
+        <!-- 历史 / 预约 / 收藏：右上角刷新按钮 -->
+        <button
+          v-if="isMineTab"
+          type="button"
+          class="mine-refresh-btn"
+          :class="{ spinning: mineRefreshing }"
+          :disabled="mineRefreshing || loadingCatalog"
+          @click="refreshMineList"
+          title="刷新列表"
+          aria-label="刷新列表"
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+          <span>{{ mineRefreshing ? '刷新中...' : '刷新' }}</span>
+        </button>
+
+        <!-- 我的页：历史 / 预约 / 收藏 -->
+        <div v-if="isMineTab" class="discover-panel mine-panel">
+          <div class="discover-chips mine-panel-chips">
+            <button type="button" class="discover-chip" :class="{ active: currentTab === 'history' }" @click="switchMineTab('history')">历史</button>
+            <button type="button" class="discover-chip" :class="{ active: currentTab === 'reservations' }" @click="switchMineTab('reservations')">预约</button>
+            <button type="button" class="discover-chip" :class="{ active: currentTab === 'favorites' }" @click="switchMineTab('favorites')">收藏</button>
+          </div>
+        </div>
+
+        <!-- 榜单页：官方分类 / 榜单类型 / 频道 -->
+        <div v-if="currentTab === 'rankings'" class="discover-panel">
+          <div v-if="rankingMetaLoading && !rankingGroups.length" class="discover-loading">正在加载榜单...</div>
+          <div v-else-if="rankingMetaError" class="discover-error">
+            <span>{{ rankingMetaError }}</span>
+            <button type="button" class="retry-btn" @click="retryRankingMeta">重试</button>
+          </div>
+          <template v-else>
+            <div class="discover-row">
+              <span class="discover-label">分类</span>
+              <div class="discover-chips">
+                <button v-for="group in rankingGroups" :key="group.id" type="button" class="discover-chip" :class="{ active: rankingGroup === group.id }" @click="selectRankingGroup(group.id)">{{ group.label }}</button>
+              </div>
+            </div>
+            <div class="discover-row">
+              <span class="discover-label">榜单</span>
+              <div class="discover-chips">
+                <button v-for="board in currentRankingBoards" :key="board.id" type="button" class="discover-chip" :class="{ active: rankingBoard === board.id }" @click="selectRankingBoard(board.id)">{{ board.label }}</button>
+              </div>
+            </div>
+            <div v-if="rankingGenderOptions.length" class="discover-row">
+              <span class="discover-label">频道</span>
+              <div class="discover-chips">
+                <button v-for="option in rankingGenderOptions" :key="option.id || 'all'" type="button" class="discover-chip" :class="{ active: rankingGender === option.id }" @click="selectRankingGender(option.id)">{{ option.label }}</button>
+              </div>
+            </div>
+          </template>
+        </div>
+
+        <!-- 筛选页：官方筛选条件，选择后自动刷新下方海报 -->
+        <div v-if="currentTab === 'filters'" class="discover-panel filter-panel">
+          <div v-if="!filterRows.length && loadingCatalog" class="discover-loading">正在加载筛选条件...</div>
+          <div v-else-if="!filterRows.length && catalogError" class="discover-error"><span>{{ catalogError }}</span></div>
+          <template v-else>
+            <div v-for="row in filterRows" :key="row.type" class="discover-row">
+              <span class="discover-label">{{ row.label }}</span>
+              <div class="discover-chips">
+                <button v-if="row.type !== 'sort' && row.label !== '推荐'" type="button" class="discover-chip" :class="{ active: isFilterSelected(row.type, '') }" @click="selectFilterOption(row.type, '')">全部</button>
+                <button v-for="item in row.items" :key="item.id" type="button" class="discover-chip" :class="{ active: isFilterSelected(row.type, item.id) }" @click="selectFilterOption(row.type, item.id)">{{ item.label }}</button>
+              </div>
+            </div>
+          </template>
+        </div>
+
+        <!-- 预约子标签：已上线 / 未上线 -->
+        <div v-if="currentTab === 'reservations' && account" class="reservation-subtabs">
+          <div class="reservation-subtabs-inner" role="tablist" aria-label="预约状态">
+            <button
+              type="button"
+              role="tab"
+              class="reservation-subtab"
+              :class="{ active: reservationOnline }"
+              :aria-selected="reservationOnline ? 'true' : 'false'"
+              @click="switchReservationOnline(true)"
+            >已上线</button>
+            <button
+              type="button"
+              role="tab"
+              class="reservation-subtab"
+              :class="{ active: !reservationOnline }"
+              :aria-selected="!reservationOnline ? 'true' : 'false'"
+              @click="switchReservationOnline(false)"
+            >未上线</button>
+          </div>
+        </div>
+
+        <!-- 加载中指示器 -->
+        <div v-if="loadingCatalog" :class="isActorRanking ? 'actor-grid' : 'drama-grid'" :aria-label="isActorRanking ? '正在加载演员榜单' : '正在加载短剧'" aria-busy="true">
+          <template v-if="isActorRanking">
+            <div v-for="n in 8" :key="n" class="skeleton-actor-card" aria-hidden="true">
+              <div class="skeleton-avatar"></div>
+              <div class="skeleton-line" style="width: 60%; margin: 12px auto 6px;"></div>
+              <div class="skeleton-line short" style="width: 40%; margin: 0 auto;"></div>
+            </div>
+          </template>
+          <template v-else>
+            <div v-for="n in 8" :key="n" class="skeleton-card" aria-hidden="true">
+              <div class="skeleton-cover"></div><div class="skeleton-line"></div><div class="skeleton-line short"></div>
+            </div>
+          </template>
+        </div>
+
+        <!-- 加载错误状态与重试 -->
+        <div v-else-if="catalogError" class="empty-state error-state">
+          <span class="empty-icon">⚠️</span>
+          <h3>短剧加载失败</h3>
+          <p>{{ catalogError }}</p>
+          <button class="retry-btn" @click="loadCatalog" style="margin-top: 14px; padding: 8px 20px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.2); background: rgba(255,255,255,0.08); color: #fff; cursor: pointer;">重试加载</button>
+        </div>
+
+        <!-- 列表空状态 -->
+        <div v-else-if="currentDramas.length === 0" class="empty-state">
+          <span class="empty-icon">📺</span>
+          <h3>{{ currentTab === 'history' ? (account ? '暂无同步的观看历史' : '暂无观看历史') : currentTab === 'favorites' ? (account ? '暂无收藏短剧' : '请先登录') : currentTab === 'reservations' ? (account ? (reservationOnline ? '暂无已上线预约短剧' : '暂无未上线预约短剧') : '请先登录') : currentTab === 'rankings' ? (isCharacterRanking ? '该榜单暂无角色' : isActorRanking ? '该榜单暂无演员' : '该榜单暂无短剧') : currentTab === 'filters' ? '当前筛选条件下暂无短剧' : '暂无相关短剧内容' }}</h3>
+          <p>{{ currentTab === 'history' ? (account ? '手机端与网页端的观看记录会同步显示在这里' : '播放过的短剧会显示在这里') : currentTab === 'favorites' ? (account ? '在播放页点击心形收藏后，会同步显示在这里' : '登录红果账号后可查看收藏短剧') : currentTab === 'reservations' ? (account ? (reservationOnline ? '已上线的预约短剧会显示在这里' : '预约的待上线新剧会显示在这里') : '登录红果账号后可查看预约短剧') : currentTab === 'rankings' ? (isActorRanking ? '换个榜单试试吧' : '换个榜单或频道试试吧') : currentTab === 'filters' ? '换个筛选条件试试吧' : currentTab === 'search' ? '未找到相关短剧，换个搜索关键词试试吧' : '换个搜索关键词，或者切换分类标签试试吧' }}</p>
+          <button
+            v-if="!account && (currentTab === 'favorites' || currentTab === 'reservations')"
+            class="retry-btn"
+            style="margin-top: 14px; padding: 8px 20px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.2); background: rgba(255,255,255,0.08); color: #fff; cursor: pointer;"
+            @click="openAccountModal"
+          >登录红果账号</button>
+        </div>
+
+        <!-- 演员 / 角色榜单卡片网格（剧星榜 / 演员星光榜 / 角色榜） -->
+        <div v-else-if="isActorRanking" class="actor-grid">
+          <div
+            v-for="actor in currentDramas"
+            :key="actor.actor_id"
+            class="actor-card"
+            :class="'rank-top-' + actor.rank"
+            @click="handleRankingPersonClick(actor)"
+          >
+            <div class="actor-card-header">
+              <div class="actor-rank-badge" :class="'top-' + actor.rank">
+                <span v-if="actor.rank === 1" class="rank-medal">🥇</span>
+                <span v-else-if="actor.rank === 2" class="rank-medal">🥈</span>
+                <span v-else-if="actor.rank === 3" class="rank-medal">🥉</span>
+                <span class="rank-num">TOP {{ actor.rank }}</span>
+              </div>
+              <div class="actor-rank-change" :class="getRankChangeClass(actor.rank_change)">
+                <span v-if="actor.rank_change?.type === 1">▲ {{ actor.rank_change.num || 1 }}</span>
+                <span v-else-if="actor.rank_change?.type === 2">▼ {{ actor.rank_change.num || 1 }}</span>
+                <span v-else>—</span>
+              </div>
+            </div>
+            <div class="actor-avatar-wrapper">
+              <img :src="actor.avatar" :alt="actor.name" class="actor-avatar" loading="lazy" referrerpolicy="no-referrer" @error="onAvatarError" />
+            </div>
+            <div class="actor-content">
+              <h3 class="actor-name" :title="actor.name">{{ actor.name }}</h3>
+              <div class="actor-score-tag">
+                <span class="fire-icon">🔥</span> {{ actor.score || '人气热推' }}
+              </div>
+              <div v-if="actor.sub_titles?.length" class="actor-tags">
+                <span v-for="(tag, i) in actor.sub_titles" :key="i" class="actor-tag">{{ tag }}</span>
+              </div>
+              <p v-if="actor.intro" class="actor-intro" :title="actor.intro">{{ actor.intro }}</p>
+            </div>
+            <div class="actor-card-footer">
+              <span class="view-works-btn">{{ isCharacterRanking ? '搜索角色 ❯' : '主页与作品 ❯' }}</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- 卡片网格 -->
+        <div v-else class="drama-grid">
+          <div 
+            v-for="drama in currentDramas" 
+            :key="drama.series_id" 
+            class="drama-card"
+            @click="handlePosterCardClick(drama)"
+          >
+            <div class="card-cover-wrapper">
+              <img :src="drama.cover" :alt="drama.series_title" loading="lazy" class="card-cover" @error="onImageError"/>
+              <span v-if="drama.official_badge" class="official-badge" :style="drama.official_badge_color ? { background: drama.official_badge_color } : null">{{ drama.official_badge }}</span>
+              <div v-if="drama.source === 'reservation'" class="cover-overlay reservation-cover-overlay">
+                <button
+                  v-if="drama.online"
+                  type="button"
+                  class="reservation-action-btn primary"
+                  @click.stop="openTheater(drama)"
+                >立即播放</button>
+                <button
+                  type="button"
+                  class="reservation-action-btn"
+                  :disabled="reservationBusyId === String(drama.series_id)"
+                  @click.stop="cancelReservationItem(drama)"
+                >{{ reservationBusyId === String(drama.series_id) ? '处理中...' : '取消预约' }}</button>
+              </div>
+              <div v-else-if="currentTab === 'favorites'" class="cover-overlay reservation-cover-overlay favorite-cover-overlay">
+                <button
+                  type="button"
+                  class="reservation-action-btn primary"
+                  @click.stop="openTheater(drama)"
+                >立即播放</button>
+                <button
+                  type="button"
+                  class="reservation-action-btn"
+                  :disabled="favoriteBusyId === String(drama.series_id)"
+                  @click.stop="cancelFavoriteItem(drama)"
+                >{{ favoriteBusyId === String(drama.series_id) ? '处理中...' : '取消收藏' }}</button>
+              </div>
+              <div v-else class="cover-overlay">
+                <span class="play-badge">▶ 立即播放</span>
+              </div>
+              <span class="episode-badge">{{ drama.episode_count ? `全 ${drama.episode_count} 集` : '短剧' }}</span>
+              <span v-if="drama.watched_index" class="progress-badge">已看至第 {{ drama.watched_index }} 集</span>
+            </div>
+            <div class="card-info">
+              <h4 class="drama-title" :title="drama.series_title">{{ drama.series_title }}</h4>
+              <p
+                v-if="drama.source === 'reservation' && !drama.online"
+                class="reservation-publish-time"
+                :title="reservationPublishTitle(drama)"
+              >{{ reservationPublishLabel(drama) }}</p>
+              <div class="card-tags">
+                <span v-for="(t, i) in (drama.tags || []).slice(0, 3)" :key="i" class="card-tag">{{ t }}</span>
+              </div>
+              <p v-if="drama.description" class="drama-desc">{{ drama.description }}</p>
+            </div>
+          </div>
+        </div>
+
+        <!-- 下滑自动加载提示 / 触底检测点 -->
+        <div v-if="currentDramas.length > 0" ref="catalogSentinel" class="catalog-load-more" aria-live="polite">
+          <span v-if="loadingMoreCatalog" class="catalog-load-more-status"><span class="spinner-small"></span> 正在加载...</span>
+          <span v-else-if="hasMore" class="catalog-load-more-status">下滑加载更多</span>
+          <span v-else class="catalog-load-more-status is-end">已经到底了</span>
+        </div>
+      </div>
+
+      <!-- 沉浸式剧场/播放器视图 -->
+      <div v-if="viewMode === 'theater'" class="theater-view" :class="{ 'flow-immersive': flowImmersive, 'theater-detail': !flowImmersive }">
+        <!-- 播放器主体 (竖屏 9:16) -->
+        <div class="player-container" :class="{ 'is-fullscreen': isFullscreen, 'controls-hidden': isControlsHidden }" tabindex="-1" @pointermove="resetControlsTimer" @mousemove="resetControlsTimer" @click="resetControlsTimer" @contextmenu="handlePlayerContextMenu">
+          <div v-if="isFullscreen && toastText" class="app-toast" role="status">{{ toastText }}</div>
+
+          <!-- 视频播放核心区 -->
+          <div class="video-stage" @pointerenter="handleStagePointerEnter" @pointermove="handleStagePointerMove" @pointerleave="handleStagePointerLeave" @pointerdown="handleStagePointerDown">
+            <div v-if="episodeOsd" class="episode-osd" role="status" aria-live="polite">第 {{ episodeOsd }} 集</div>
+            <div v-if="osdMessage" class="player-osd" role="status">{{ osdMessage }}</div>
+            <video 
+              :key="currentStreamUrl"
+              ref="videoEl"
+              class="video-element"
+              :class="{ 'fit-cover': fitMode === 'cover' }"
+              :src="currentStreamUrl || undefined"
+              :poster="activeSeries?.cover || undefined"
+              playsinline
+              preload="auto"
+              @play="onPlay"
+              @pause="onPause"
+              @canplay="onCanPlay"
+              @loadeddata="onCanPlay"
+              @timeupdate="onTimeUpdate"
+              @ended="onEnded"
+              @loadedmetadata="onLoadedMetadata"
+              @waiting="isBuffering = true"
+              @playing="isBuffering = false"
+              @error="onVideoError"
+              @click="handleVideoClick"
+            ></video>
+
+            <div v-if="danmakuEnabled" ref="danmakuLayer" class="danmaku-layer" :style="{ opacity: danmakuOpacity, height: danmakuLayerHeight + 'px', '--danmaku-font-size': danmakuFontSize + 'px', '--danmaku-line-height': danmakuLineHeight + 'px' }" aria-hidden="true" @pointerover="handleDanmakuHoverStart" @pointerout="handleDanmakuHoverEnd"></div>
+            <!-- 居中缓冲加载环 -->
+            <div v-if="isBuffering && !flowSwitching" class="player-buffering">
+              <div class="spinner"></div>
+              <span>{{ loadingSeries ? '正在加载剧集信息...' : '正在加载视频...' }}</span>
+            </div>
+
+            <!-- 播放/暂停中心大图标反馈 -->
+            <div v-if="!isPlaying && !isBuffering && !videoErrorMessage && !loadingSeries" class="play-overlay-btn" @click="togglePlay">
+              <span class="play-icon">▶</span>
+            </div>
+
+            <!-- 错误提示遮罩 -->
+            <div v-if="videoErrorMessage" class="video-error-overlay">
+              <span class="error-icon">⚠️</span>
+              <h4>{{ videoErrorMessage }}</h4>
+              <button class="retry-btn" @click="retryCurrentEpisode">{{ activeEpisodes.length ? '重试本集' : '重试加载' }}</button>
+            </div>
+
+            <!-- 自动播放首页：右下角乳白色圆角剧集简介，完整显示、每行最多 15 字 -->
+            <div v-if="flowImmersive && showHomeIntro && (activeSeries?.intro || activeSeries?.description)" class="flow-intro-bar" :class="{ 'flow-home-chrome-hidden': !flowHomeChromeVisible }" @click.stop="handleVideoClick" @contextmenu.stop.prevent="handlePlayerContextMenu">
+              <span class="flow-intro-text">{{ formatFlowIntro(activeSeries?.intro || activeSeries?.description) }}</span>
+            </div>
+
+            <!-- 自动播放首页：左上角乳白色半透明剧名与集数胶囊，点击进入完整播放页 -->
+            <div v-if="flowImmersive && showHomeEpisodeInfo" class="flow-title-stack">
+              <button type="button" class="flow-title-bar" @click.stop="enterFlowDetail" title="点击进入播放页">
+                <span class="flow-title-name">{{ activeSeries?.series_title || '加载中...' }}</span>
+                <span class="flow-title-ep">{{ activeEpisodes.length ? `第 ${activeEpisodeIndex} 集 / 共 ${activeEpisodes.length} 集` : (activeSeries?.total ? `第 ${activeEpisodeIndex} 集 / 共 ${activeSeries.total} 集` : '正在加载...') }}</span>
+              </button>
+              <span v-if="activeSeries?.official_badge" class="flow-title-badge" :style="activeSeries.official_badge_color ? { background: activeSeries.official_badge_color } : null">{{ activeSeries.official_badge }}</span>
+            </div>
+
+            <!-- 自动播放首页：右上角时间 / 左下角网速 -->
+            <div v-if="flowImmersive && showClock" class="flow-clock">{{ clockText }}</div>
+            <div v-if="flowImmersive && showNetSpeed" class="flow-net-speed">{{ formatTrafficSpeed(netSpeedBps) }}</div>
+
+            <!-- 详情页画布悬浮控件：左上返回 + 剧名集数胶囊，右上隐藏侧边栏，右下收藏心形 -->
+            <template v-if="!flowImmersive">
+              <div class="detail-top-left" :class="{ 'detail-chrome-hidden': !detailChromeVisible }">
+                <button v-if="!isFullscreen" type="button" class="detail-back-btn" @click="closeTheater" title="返回" aria-label="返回">
+                  <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12.5 4.5 7 10l5.5 5.5"/><path d="M7.5 10H17"/></svg>
+                </button>
+                <div class="detail-title-pill">
+                  <span class="detail-title-name">{{ activeSeries?.series_title || '加载中...' }}</span>
+                  <span class="detail-title-ep">{{ activeEpisodes.length ? `第 ${activeEpisodeIndex} 集 / 共 ${activeEpisodes.length} 集` : (loadingSeries ? '正在加载分集...' : (activeSeries?.total ? `第 ${activeEpisodeIndex} 集 / 共 ${activeSeries.total} 集` : '加载失败')) }}</span>
+                </div>
+              </div>
+
+              <button
+                v-if="!isFullscreen"
+                class="sidebar-toggle-btn detail-sidebar-toggle"
+                :class="{ active: sidebarOpen, 'detail-chrome-hidden': !detailChromeVisible }"
+                @click="sidebarOpen = !sidebarOpen"
+                :aria-expanded="sidebarOpen"
+                aria-controls="episode-sidebar"
+                :title="(sidebarOpen ? '隐藏侧边栏' : '显示侧边栏') + ' (J)'"
+              >
+                <svg v-if="sidebarOpen" class="sidebar-toggle-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+                  <rect x="2" y="3" width="16" height="14" rx="2"/><path d="M13 3v14"/><path d="M5 10h5M8 7.5 10.5 10 8 12.5"/>
+                </svg>
+                <svg v-else class="sidebar-toggle-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+                  <rect x="2" y="3" width="16" height="14" rx="2"/><path d="M13 3v14" stroke-dasharray="2 2"/><path d="M10.5 10h-5M8 7.5 5.5 10 8 12.5"/>
+                </svg>
+                <span class="sidebar-toggle-label">{{ sidebarOpen ? '隐藏侧边栏' : '显示侧边栏' }}</span>
+              </button>
+
+              <button
+                v-if="!isFullscreen && account"
+                type="button"
+                class="detail-fav-circle-btn"
+                :class="{ favorited: isFavorited, 'detail-chrome-hidden': !detailChromeVisible }"
+                @click="toggleFavCurrent"
+                :title="isFavorited ? '取消收藏' : '收藏此剧'"
+                :aria-label="isFavorited ? '取消收藏' : '收藏此剧'"
+                :aria-pressed="isFavorited"
+              >
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+                  <path :fill="isFavorited ? 'currentColor' : 'none'" d="M12 21s-7.5-4.6-9.6-9.1C.7 8.1 2.9 4.5 6.5 4.5c2 0 3.6 1 4.5 2.4.9-1.4 2.5-2.4 4.5-2.4 3.6 0 5.8 3.6 4.1 7.4C19.5 16.4 12 21 12 21z"/>
+                </svg>
+              </button>
+            </template>
+          </div>
+
+          <!-- 播放器控制条 -->
+          <div v-if="!flowImmersive" class="player-controls" @pointerenter="clearControlsTimer" @pointerleave="resetControlsTimer">
+            <!-- 进度条 -->
+            <div class="progress-bar-container" :class="{ 'is-scrubbing': isScrubbing }" @pointermove="previewSeek" @pointerleave="showPreview = false">
+              <span v-if="showPreview || isScrubbing" class="progress-time-tooltip" :style="{ left: previewPercent + '%' }">{{ formatTime(isScrubbing ? currentTime : previewTime) }}</span>
+              <input class="seek-input" type="range" min="0" :max="duration || 0" step="0.1" :value="currentTime"
+                :disabled="!duration" aria-label="播放进度" :aria-valuetext="formatTime(currentTime)"
+                @input="seekFromSlider" @pointerdown="startScrubbing" @pointerup="finishScrubbing" @pointercancel="finishScrubbing" @lostpointercapture="finishScrubbing" />
+              <div class="progress-bar-buffered" :style="{ width: bufferedPercent + '%' }"></div>
+              <div class="progress-bar-played" :style="{ width: playedPercent + '%' }"></div>
+              <div class="progress-bar-thumb" :style="{ left: playedPercent + '%' }"></div>
+            </div>
+
+            <div class="controls-toolbar">
+              <div class="controls-left">
+                <button class="ctrl-btn" @click="togglePlay" :title="isPlaying ? '暂停 (Space)' : '播放 (Space)'">
+                  {{ isPlaying ? '⏸' : '▶' }}
+                </button>
+                <span class="time-display">{{ formatTime(currentTime) }} / {{ formatTime(duration) }}</span>
+              </div>
+
+              <div class="controls-center">
+                <button class="episode-nav-btn" @click="playPrevDetailEpisode" :title="autoFlowActive ? '上一集' : '上一集 (↑)'">上一集</button>
+                <button class="episode-nav-btn" @click="playNextDetailEpisode" :title="autoFlowActive ? '下一集' : '下一集 (↓)'">下一集</button>
+              </div>
+
+              <div class="controls-right">
+                <div class="danmaku-control">
+                  <button class="danmaku-button" :class="{ active: danmakuEnabled }" @click="showDanmakuSettings = !showDanmakuSettings" :aria-expanded="showDanmakuSettings" title="弹幕设置">弹幕</button>
+                  <div v-if="showDanmakuSettings" class="danmaku-panel" @pointerenter="clearControlsTimer" @pointerleave="resetControlsTimer">
+                    <div class="danmaku-panel-header"><strong>弹幕设置</strong><button class="danmaku-switch" :class="{ active: danmakuEnabled }" @click="toggleDanmaku" :aria-pressed="danmakuEnabled">{{ danmakuEnabled ? '已开启' : '已关闭' }}</button></div>
+                    <div class="danmaku-panel-row"><span>显示行数</span><div class="danmaku-row-options"><button type="button" @click="updateDanmakuRows(danmakuRows - 1)">少</button><span class="danmaku-value-label">{{ danmakuRows }}行</span><button type="button" @click="updateDanmakuRows(danmakuRows + 1)">多</button></div></div>
+                    <div class="danmaku-panel-row"><span>字号</span><div class="danmaku-row-options"><button type="button" @click="updateDanmakuFontSize(danmakuFontSize - 1)">小</button><span class="danmaku-value-label">{{ danmakuFontSize }}号</span><button type="button" @click="updateDanmakuFontSize(danmakuFontSize + 1)">大</button></div></div>
+                    <div class="danmaku-panel-row"><span>滚动速度</span><div class="danmaku-row-options"><button type="button" @click="updateDanmakuScrollSeconds(danmakuScrollSeconds + 1)">慢</button><span class="danmaku-value-label">{{ danmakuScrollSeconds }}秒</span><button type="button" @click="updateDanmakuScrollSeconds(danmakuScrollSeconds - 1)">快</button></div></div>
+                    <div class="danmaku-panel-row"><span>不透明度</span><div class="danmaku-row-options"><button type="button" @click="updateDanmakuOpacityPercent(danmakuOpacityPercent - 1)">低</button><span class="danmaku-value-label">{{ danmakuOpacityPercent }}%</span><button type="button" @click="updateDanmakuOpacityPercent(danmakuOpacityPercent + 1)">高</button></div></div>
+                    <div v-if="danmakuEnabled && danmakuStatus" class="danmaku-status">{{ danmakuStatus }} <button v-if="danmakuStatus.includes('失败')" @click="loadDanmaku(true)">重试</button></div>
+                    <div class="danmaku-send-row">
+                      <input class="danmaku-send-input" v-model="danmakuInput" maxlength="50" placeholder="发一条弹幕（需登录）" aria-label="发送弹幕内容" @keydown.enter.prevent="sendDanmaku">
+                      <button class="danmaku-send-btn" @click="sendDanmaku" :disabled="danmakuSending || !danmakuInput.trim()">{{ danmakuSending ? '发送中...' : '发送' }}</button>
+                    </div>
+                  </div>
+                </div>
+                <!-- 倍速选择 -->
+                <div class="speed-selector" @pointerenter="clearControlsTimer" @pointerleave="resetControlsTimer">
+                  <button class="speed-button" @click="showSpeedMenu = !showSpeedMenu" :aria-expanded="showSpeedMenu" :aria-label="isFastForwardHold ? '右键长按 ' + holdRate + 'x 加速中，松开恢复' : '播放倍速'" :title="isFastForwardHold ? '右键长按 ' + holdRate + 'x 加速中，松开恢复' : '播放倍速'">{{ isFastForwardHold ? holdRate.toFixed(1) : playbackRate }}X</button>
+                  <div v-if="showSpeedMenu" class="speed-menu" aria-label="选择播放倍速">
+                    <button v-for="rate in ['0.75', '1.0', '1.25', '1.5', '2.0', '3.0']" :key="rate" :class="{ active: playbackRate === rate }" :aria-pressed="playbackRate === rate" @click="selectSpeed(rate)">{{ rate }}X</button>
+                  </div>
+                </div>
+                <!-- 视频清晰度选择：显示实际分辨率，点击切换清晰度 -->
+                <div class="quality-selector" @pointerenter="clearControlsTimer" @pointerleave="resetControlsTimer">
+                  <button
+                    type="button"
+                    class="resolution-badge"
+                    :class="{ active: showQualityMenu }"
+                    @click.stop="showQualityMenu = !showQualityMenu"
+                    :aria-expanded="showQualityMenu"
+                    :title="resolutionTitle"
+                    aria-label="清晰度"
+                  >{{ qualityButtonText }}</button>
+                  <div v-if="showQualityMenu" class="quality-menu" role="menu" aria-label="选择清晰度">
+                    <button
+                      v-for="q in qualityOptions"
+                      :key="q.value"
+                      type="button"
+                      :class="{ active: videoQuality === q.value }"
+                      :aria-pressed="videoQuality === q.value"
+                      @click.stop="selectQuality(q.value)"
+                    >{{ q.label }}</button>
+                  </div>
+                </div>
+                <!-- 音量：默认只显示喇叭按钮，点击后在按钮上方展开竖向音量条 -->
+                <div class="volume-box">
+                  <div v-if="showVolumeSlider" class="volume-popup" @pointerenter="handleVolumePopupEnter" @pointerleave="handleVolumePopupLeave">
+                    <span class="volume-value">{{ Math.round(Number(volume) * 100) }}</span>
+                    <div class="volume-slider-wrap">
+                      <input type="range" min="0" max="1" step="0.01" v-model="volume" @input="changeVolume" @change="savePreferences({ volume: Number(volume), isMuted })" class="volume-slider" :style="{ '--volume-percent': Math.round(Number(volume) * 100) + '%' }" aria-label="音量"/>
+                    </div>
+                    <button type="button" class="volume-popup-mute-btn" @click.stop="toggleMute" :title="isMuted ? '恢复声音' : '静音'" :aria-label="isMuted ? '恢复声音' : '静音'">
+                      <svg class="volume-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+                        <path d="M4 9.5v5h3.2l4.3 3.5V6L7.2 9.5H4z"/>
+                        <path v-if="!isMuted" d="M14.8 9.2a4 4 0 0 1 0 5.6"/>
+                        <path v-if="!isMuted" d="M17.4 6.8a7.4 7.4 0 0 1 0 10.4"/>
+                        <path v-if="isMuted" d="M15 9.5l5 5"/>
+                        <path v-if="isMuted" d="M20 9.5l-5 5"/>
+                      </svg>
+                    </button>
+                  </div>
+                  <button class="ctrl-btn volume-btn" @click="toggleVolumeSlider" title="音量" :aria-label="isMuted ? '已静音' : '音量'">
+                    <svg class="volume-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+                      <path d="M4 9.5v5h3.2l4.3 3.5V6L7.2 9.5H4z"/>
+                      <path v-if="!isMuted" d="M14.8 9.2a4 4 0 0 1 0 5.6"/>
+                      <path v-if="!isMuted" d="M17.4 6.8a7.4 7.4 0 0 1 0 10.4"/>
+                      <path v-if="isMuted" d="M15 9.5l5 5"/>
+                      <path v-if="isMuted" d="M20 9.5l-5 5"/>
+                    </svg>
+                  </button>
+                </div>
+                <!-- 全屏 -->
+                <button class="ctrl-btn" @click="toggleFullscreen" title="全屏 (F)">⛶</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 右侧选集与短剧详情侧栏 -->
+        <aside v-show="sidebarOpen && !flowImmersive" id="episode-sidebar" class="theater-sidebar">
+          <!-- 短剧信息头部卡片 (点击弹出剧情详细信息) -->
+          <div class="sidebar-drama-header" :class="{ 'intro-expanded': sidebarIntroExpanded }" @click="toggleSidebarIntro" :title="sidebarIntroExpanded ? '点击收起简介' : '点击展开完整简介'" role="button" tabindex="0" @keydown.enter.prevent="toggleSidebarIntro">
+            <!-- 右上角收藏小红心按钮 (未点亮🤍 / 点亮❤️) -->
+            <button 
+              class="sidebar-fav-icon-btn" 
+              :class="{ favorited: isFavorited }" 
+              @click.stop="toggleFavCurrent" 
+              :title="isFavorited ? '已收藏此剧 (点击取消)' : '收藏此剧 (点击加入收藏)'"
+              :aria-label="isFavorited ? '已收藏此剧' : '收藏此剧'"
+            >
+              <span class="fav-heart-icon">{{ isFavorited ? '❤️' : '🤍' }}</span>
+            </button>
+
+            <div class="sidebar-drama-top">
+              <img :src="activeSeries?.cover" class="sidebar-cover" @error="onImageError"/>
+              <div class="sidebar-meta">
+                <h3 class="sidebar-title" :title="activeSeries?.series_title">{{ activeSeries?.series_title }}</h3>
+                <div class="sidebar-stats-row">
+                  <span class="sidebar-count">{{ activeEpisodes.length || activeSeries?.total ? `共 ${activeEpisodes.length || activeSeries?.total} 集全` : (loadingSeries ? '正在加载分集...' : '暂无分集') }}</span>
+                  <span v-if="activeSeries?.social_info?.hot_text" class="sidebar-hot-badge" title="全网热度">
+                    🔥 {{ activeSeries.social_info.hot_text }}
+                  </span>
+                  <span v-if="activeSeries?.social_info?.rating" class="sidebar-rating-badge" title="观众评分">
+                    ⭐ {{ activeSeries.social_info.rating }}分
+                  </span>
+                </div>
+                <div v-if="activeSeries?.tags && activeSeries.tags.length" class="sidebar-tags-row">
+                  <span v-for="tag in activeSeries.tags.slice(0, 3)" :key="tag" class="sidebar-tag-pill">{{ tag }}</span>
+                </div>
+              </div>
+            </div>
+
+            <!-- 剧情简介预览：点击头部卡片原地展开/收起完整简介，不弹窗 -->
+            <div v-if="activeSeries?.intro" class="sidebar-intro-preview">
+              <p class="sidebar-intro-text">
+                {{ activeSeries.intro }}
+                <span class="sidebar-intro-more">{{ sidebarIntroExpanded ? '收起' : '展开' }}</span>
+              </p>
+            </div>
+          </div>
+
+          <!-- 侧边栏视图切换 Tab: [选集] / [评论] / [📚 系列全季] -->
+          <div class="sidebar-view-tabs">
+            <button 
+              type="button"
+              class="sidebar-view-tab" 
+              :class="{ active: sidebarTab === 'episodes' }"
+              @click="openSidebarTab('episodes')"
+            >
+              <span>选集 ({{ activeEpisodes.length || activeSeries?.total || 0 }})</span>
+            </button>
+            <button 
+              type="button"
+              class="sidebar-view-tab" 
+              :class="{ active: sidebarTab === 'comments' }"
+              @click="openSidebarTab('comments')"
+            >
+              <span>评论{{ commentsTotal ? ` (${commentsTotal})` : '' }}</span>
+            </button>
+            <button 
+              v-if="relatedSeasons.length > 1"
+              type="button"
+              class="sidebar-view-tab" 
+              :class="{ active: sidebarTab === 'seasons' }"
+              @click="openSidebarTab('seasons')"
+            >
+              <span>相关剧集 ({{ relatedSeasons.length }})</span>
+            </button>
+          </div>
+
+          <!-- 模式一: 分集列表 -->
+          <div v-show="sidebarTab === 'episodes'" class="sidebar-episodes-panel">
+            <div v-if="loadingSeries && activeEpisodes.length === 0" class="sidebar-episodes-loading">
+              <span class="spinner-small"></span>
+              <span>正在加载选集列表...</span>
+            </div>
+            <template v-else>
+              <!-- 分集按钮方块网格（不显示集数分组，直接全部展示） -->
+              <div class="episode-grid">
+                <button 
+                  v-for="ep in activeEpisodes" 
+                  :key="ep.vid"
+                  class="episode-btn"
+                  :class="{ 
+                    active: ep.vid_index === activeEpisodeIndex,
+                    watched: isEpisodeWatched(ep.vid_index)
+                  }"
+                  @click="switchEpisode(ep)"
+                >
+                  <span class="ep-num">{{ ep.vid_index }}</span>
+                </button>
+              </div>
+            </template>
+          </div>
+
+          <!-- 模式二: 侧栏系列全季面板 (按季排好序) -->
+          <div v-show="sidebarTab === 'seasons'" class="sidebar-seasons-panel">
+            <div class="sidebar-seasons-panel-header">
+              <span class="panel-header-title">已按剧集顺序排好序</span>
+              <button type="button" class="panel-expand-btn" @click="openSeasonsModal" title="弹窗大图浏览">⛶ 弹窗大图</button>
+            </div>
+            <div class="sidebar-seasons-list">
+              <div 
+                v-for="season in relatedSeasons" 
+                :key="season.series_id"
+                class="sidebar-season-item"
+                :class="{ active: season.series_id === activeSeries?.series_id }"
+                @click="selectSeason(season)"
+                :title="'切换播放: ' + season.series_title"
+              >
+                <div class="season-item-cover-wrap">
+                  <img :src="season.cover" class="season-item-cover" @error="onImageError" :alt="season.series_title" />
+                  <span class="season-item-num-tag">{{ season.seasonLabel }}</span>
+                </div>
+                <div class="season-item-info">
+                  <div class="season-item-title-row">
+                    <span class="season-item-title" :title="season.series_title">{{ season.series_title }}</span>
+                    <span v-if="season.series_id === activeSeries?.series_id" class="season-item-active-badge">播放中</span>
+                  </div>
+                  <div class="season-item-meta">
+                    <span v-if="season.total" class="season-item-total">共 {{ season.total }} 集</span>
+                    <span v-if="season.social_info?.hot_text" class="season-item-hot">🔥 {{ season.social_info.hot_text }}</span>
+                    <span v-if="season.social_info?.rating" class="season-item-rating">⭐ {{ season.social_info.rating }}</span>
+                    <button
+                      v-if="season.upcoming"
+                      type="button"
+                      class="season-reserve-btn"
+                      :class="{ reserved: reservedSeriesIds.has(String(season.series_id)) }"
+                      :disabled="reservationBusyId === String(season.series_id)"
+                      @click.stop="toggleReservation(season)"
+                    >{{ reservationBusyId === String(season.series_id) ? '处理中...' : (reservedSeriesIds.has(String(season.series_id)) ? '已预约' : '预约') }}</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 模式三: 本集评论面板 -->
+          <div v-show="sidebarTab === 'comments'" class="sidebar-comments-panel">
+            <div class="comments-panel-header">
+              <span class="panel-header-title">本集评论{{ commentsTotal ? ` (${commentsTotal})` : '' }}</span>
+              <button type="button" class="panel-expand-btn" @click="loadComments(true)" :disabled="commentsLoading">{{ commentsLoading ? '加载中...' : '刷新' }}</button>
+            </div>
+            <div v-if="commentsError" class="comments-error">{{ commentsError }} <button type="button" @click="loadComments(true)">重试</button></div>
+            <div v-if="!account" class="comments-login-tip">
+              登录红果账号后可发表评论、回复和点赞。
+              <button type="button" class="comments-login-btn" @click="openAccountModal">去登录</button>
+            </div>
+            <div v-if="commentsLoading && comments.length === 0" class="comments-loading"><span class="spinner-small"></span><span>正在加载评论...</span></div>
+            <div v-else-if="comments.length === 0 && !commentsError" class="comments-empty">本集暂无评论</div>
+            <div v-else class="comments-list">
+              <div v-for="c in comments" :key="c.comment_id || (c.user_id + c.created_at + c.content)" class="comment-item">
+                <div class="comment-main">
+                  <img v-if="c.avatar" class="comment-avatar" :src="c.avatar" alt="" @error="onImageError">
+                  <div v-else class="comment-avatar comment-avatar-fallback">👤</div>
+                  <div class="comment-body">
+                    <div class="comment-meta"><span class="comment-author">{{ c.author || '红果用户' }}</span><span v-if="c.is_ai_bot" class="comment-ai-badge">AI</span><span class="comment-time">{{ formatCommentTime(c.created_at) }}</span></div>
+                    <div class="comment-content">
+                      <template v-for="(seg, si) in parseCommentRichText(c.content)" :key="si"><img v-if="seg.type === 'emoji' && seg.src" class="comment-emoji-img" :src="seg.src" :alt="seg.text" loading="lazy" referrerpolicy="no-referrer" @error="onCommentEmojiError($event, seg.text)" /><span v-else-if="seg.type === 'emoji'" class="comment-emoji">{{ seg.text }}</span><template v-else>{{ seg.text }}</template></template>
+                      <div v-if="c.images && c.images.length" class="comment-images">
+                        <img
+                          v-for="(img, ii) in c.images"
+                          :key="ii"
+                          class="comment-image"
+                          :src="img.url"
+                          alt="评论图片"
+                          loading="lazy"
+                          referrerpolicy="no-referrer"
+                          @click.stop="openCommentImage(img.url)"
+                          @error="onCommentImageError"
+                        />
+                      </div>
+                    </div>
+                    <div class="comment-actions">
+                      <button type="button" class="comment-action-btn" :class="{ liked: c.liked }" @click="likeComment(c)">👍 {{ c.likes || 0 }}</button>
+                      <button type="button" class="comment-action-btn" @click="startReply(c)">回复{{ c.reply_count ? ` (${c.reply_count})` : '' }}</button>
+                      <button v-if="c.reply_count > 0" type="button" class="comment-action-btn" @click="toggleReplies(c)">{{ commentReplyState(c).open ? '收起回复' : '查看回复' }}</button>
+                      <button v-if="account && c.user_id && String(c.user_id) === String(account.id)" type="button" class="comment-action-btn danger" @click="deleteComment(c)">删除</button>
+                    </div>
+                    <div v-if="!commentReplyState(c).open && commentPreviewReplies(c).length" class="comment-ai-preview">
+                      <div v-for="(r, pi) in commentPreviewReplies(c)" :key="'preview-' + (r.reply_id || r.comment_id || pi)" class="comment-ai-preview-item">
+                        <img v-if="r.avatar" class="comment-reply-avatar" :src="r.avatar" alt="" referrerpolicy="no-referrer" @error="onImageError" />
+                        <div v-else class="comment-reply-avatar comment-avatar-fallback">{{ (r.author || '红').slice(0, 1) }}</div>
+                        <div class="comment-reply-body">
+                          <div class="comment-meta">
+                            <span class="comment-author">{{ r.author || '红果用户' }}</span>
+                            <span v-if="r.is_ai_bot" class="comment-ai-badge">AI</span>
+                            <span class="comment-time">{{ formatCommentTime(r.created_at) }}</span>
+                          </div>
+                          <div class="comment-content">
+                            <template v-for="(seg, si) in parseCommentRichText(replyCommentText(r))" :key="si"><img v-if="seg.type === 'emoji' && seg.src" class="comment-emoji-img" :src="seg.src" :alt="seg.text" loading="lazy" referrerpolicy="no-referrer" @error="onCommentEmojiError($event, seg.text)" /><span v-else-if="seg.type === 'emoji'" class="comment-emoji">{{ seg.text }}</span><template v-else>{{ seg.text }}</template></template>
+                            <div v-if="r.images && r.images.length" class="comment-images">
+                              <img
+                                v-for="(img, ii) in r.images"
+                                :key="ii"
+                                class="comment-image"
+                                :src="img.url"
+                                alt="回复图片"
+                                loading="lazy"
+                                referrerpolicy="no-referrer"
+                                @click.stop="openCommentImage(img.url)"
+                                @error="onCommentImageError"
+                              />
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                    <div v-if="replyTarget && replyTarget.commentId === c.comment_id" class="comment-reply-box">
+                      <input class="comment-input" v-model="commentText" maxlength="500" :placeholder="'回复 ' + (c.author || '红果用户') + '：'" @keydown.enter.prevent="submitComment">
+                      <button type="button" class="comment-submit-btn" :disabled="commentSending || !commentText.trim()" @click="submitComment">{{ commentSending ? '发送中...' : '发送' }}</button>
+                      <button type="button" class="comment-cancel-btn" @click="cancelReply">取消</button>
+                    </div>
+                    <div v-if="commentReplyState(c).open" class="comment-replies">
+                      <div v-if="commentReplyState(c).loading" class="comment-replies-loading">正在加载回复...</div>
+                      <div v-for="r in commentReplyState(c).items" :key="r.reply_id || r.comment_id" class="comment-reply-item">
+                        <img v-if="r.avatar" class="comment-reply-avatar" :src="r.avatar" alt="" referrerpolicy="no-referrer" @error="onImageError" />
+                        <div v-else class="comment-reply-avatar comment-avatar-fallback">{{ (r.author || '红').slice(0, 1) }}</div>
+                        <div class="comment-reply-body">
+                          <div class="comment-meta"><span class="comment-author">{{ r.author || '红果用户' }}</span><span v-if="r.is_ai_bot" class="comment-ai-badge">AI</span><span class="comment-time">{{ formatCommentTime(r.created_at) }}</span></div>
+                          <div class="comment-content">
+                            <template v-for="(seg, si) in parseCommentRichText(replyCommentText(r))" :key="si"><img v-if="seg.type === 'emoji' && seg.src" class="comment-emoji-img" :src="seg.src" :alt="seg.text" loading="lazy" referrerpolicy="no-referrer" @error="onCommentEmojiError($event, seg.text)" /><span v-else-if="seg.type === 'emoji'" class="comment-emoji">{{ seg.text }}</span><template v-else>{{ seg.text }}</template></template>
+                            <div v-if="r.images && r.images.length" class="comment-images">
+                              <img
+                                v-for="(img, ii) in r.images"
+                                :key="ii"
+                                class="comment-image"
+                                :src="img.url"
+                                alt="回复图片"
+                                loading="lazy"
+                                referrerpolicy="no-referrer"
+                                @click.stop="openCommentImage(img.url)"
+                                @error="onCommentImageError"
+                              />
+                            </div>
+                          </div>
+                          <div class="comment-actions">
+                            <button type="button" class="comment-action-btn" @click="likeReply(r, c)">👍 {{ r.likes || 0 }}</button>
+                            <button v-if="account && r.user_id && String(r.user_id) === String(account.id)" type="button" class="comment-action-btn danger" @click="deleteReply(r, c)">删除</button>
+                          </div>
+                        </div>
+                      </div>
+                      <button v-if="commentReplyState(c).hasMore" type="button" class="comment-more-btn" @click="loadReplies(c, true)">加载更多回复</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+              <button v-if="commentsHasMore" type="button" class="comment-more-btn" @click="loadMoreComments" :disabled="commentsLoading">加载更多评论</button>
+            </div>
+            <div v-if="comments.length > 0" class="comment-composer">
+              <input class="comment-input" v-model="commentText" maxlength="500" :placeholder="replyTarget ? ('回复 ' + replyTarget.author + '...') : '说点什么...'" @keydown.enter.prevent="submitComment">
+              <button type="button" class="comment-submit-btn" :disabled="commentSending || !commentText.trim()" @click="submitComment">{{ commentSending ? '发送中...' : '发送' }}</button>
+            </div>
+          </div>
+        </aside>
+      </div>
+    </main>
+
+    <!-- 海报类列表/榜单：下滑超过 20 条后显示回到顶部 -->
+    <button
+      v-if="showBackToTop"
+      type="button"
+      class="back-to-top-btn"
+      @click="scrollToCatalogTop"
+      title="回到顶部"
+      aria-label="回到顶部"
+    >
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg>
+      <span>回到顶部</span>
+    </button>
+
+    <!-- 演员个人主页与参演短剧弹窗 -->
+    <div v-if="activeActor" class="actor-modal-overlay" @click.self="closeActorDetail" @keydown="onActorModalKeydown">
+      <div class="actor-modal" role="dialog" aria-modal="true" tabindex="-1" :aria-label="(activeActor.name || '演员') + '的主页与作品'">
+        <div class="actor-modal-header">
+          <div class="actor-profile-main">
+            <img :src="activeActorDetail?.avatar || activeActor.avatar" :alt="activeActor.name" class="actor-profile-avatar" referrerpolicy="no-referrer" @error="onAvatarError" />
+            <div class="actor-profile-meta">
+              <div class="actor-profile-title-row">
+                <h2 class="actor-profile-name">{{ activeActor.name }}</h2>
+                <span v-if="activeActor.score" class="actor-score-tag"><span class="fire-icon">🔥</span> {{ activeActor.score }}</span>
+                <span v-if="activeActor.rank" class="actor-rank-pill">剧星榜 TOP {{ activeActor.rank }}</span>
+              </div>
+              <p v-if="activeActorDetail?.intro || activeActor.intro" class="actor-profile-intro">
+                {{ activeActorDetail?.intro || activeActor.intro }}
+              </p>
+              <!-- 合作演员推荐 -->
+              <div v-if="activeActorDetail?.related_celebrities?.length" class="related-celebrities-row">
+                <span class="related-label">合作演员：</span>
+                <div class="related-list">
+                  <button
+                    v-for="rel in activeActorDetail.related_celebrities"
+                    :key="rel.actor_id"
+                    class="related-actor-chip"
+                    @click="switchToRelatedActor(rel)"
+                    :title="rel.intro || rel.name"
+                  >
+                    <img :src="rel.avatar" :alt="rel.name" class="related-avatar" referrerpolicy="no-referrer" @error="onAvatarError" />
+                    <span>{{ rel.name }}</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+          <button class="modal-close-btn" @click="closeActorDetail" title="关闭 (Esc)">✕</button>
+        </div>
+
+        <div class="actor-modal-body" @scroll="handleActorWorksScroll">
+          <div class="works-section-header">
+            <h3 class="works-title">🎬 参演短剧作品 ({{ actorWorksTotal || actorWorks.length }})</h3>
+            <span class="works-hint">点击任意短剧立即开播</span>
+          </div>
+
+          <!-- 1. 作品加载骨架屏 -->
+          <div v-if="loadingActorWorks" class="drama-grid" aria-label="正在加载作品列表" aria-busy="true">
+            <div v-for="n in 4" :key="n" class="skeleton-card" aria-hidden="true">
+              <div class="skeleton-cover"></div><div class="skeleton-line"></div>
+            </div>
+          </div>
+
+          <!-- 2. 作品加载失败状态 -->
+          <div v-else-if="actorWorksError" class="actor-works-error-box" role="alert">
+            <div class="error-icon">⚠️</div>
+            <p class="error-msg">{{ actorWorksError }}</p>
+            <button class="retry-btn" @click="retryLoadActorWorks">重试加载作品</button>
+          </div>
+
+          <!-- 3. 作品为空状态 -->
+          <div v-else-if="actorWorks.length === 0" class="empty-works">
+            <p>暂未查询到该演员的独立短剧作品，换位演员看看吧</p>
+          </div>
+
+          <!-- 4. 作品卡片网格与分页 -->
+          <div v-else class="actor-works-content">
+            <div class="drama-grid actor-works-grid">
+              <div
+                v-for="work in actorWorks"
+                :key="work.series_id"
+                class="drama-card"
+                @click="playActorWork(work)"
+              >
+                <div class="card-cover-wrapper">
+                  <img :src="work.cover" :alt="work.series_title" loading="lazy" class="card-cover" @error="onImageError"/>
+                  <div class="cover-overlay">
+                    <span class="play-badge">▶ 立即播放</span>
+                  </div>
+                  <span v-if="work.episode_count" class="episode-badge">全 {{ work.episode_count }} 集</span>
+                  <span v-if="work.rec_text" class="rec-badge">{{ work.rec_text }}</span>
+                </div>
+                <div class="card-info">
+                  <h4 class="drama-title" :title="work.series_title">{{ work.series_title }}</h4>
+                  <div v-if="work.sub_title" class="card-tags">
+                    <span class="card-tag">{{ work.sub_title }}</span>
+                  </div>
+                  <p v-if="work.description" class="drama-desc">{{ work.description }}</p>
+                </div>
+              </div>
+            </div>
+
+            <!-- 滚动到底部自动加载更多作品 -->
+            <div v-if="actorWorksHasMore" class="actor-works-load-more">
+              <span v-if="loadingMoreWorks" class="actor-works-auto-status">
+                <span class="spinner-small"></span>
+                <span>正在加载更多作品...</span>
+              </span>
+              <span v-else class="actor-works-auto-status">继续下滑自动加载更多（{{ actorWorks.length }}/{{ actorWorksTotal }}）</span>
+            </div>
+            <div v-else-if="actorWorks.length > 0 && actorWorksTotal > 0" class="actor-works-all-loaded">
+              <span>已加载全部 {{ actorWorks.length }} 部短剧作品</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 短剧详细介绍模态框 -->
+    <div v-if="showDramaDetailModal && activeSeries" class="drama-modal-overlay" @click.self="closeDramaDetail" @keydown="onDramaModalKeydown">
+      <div class="drama-modal" role="dialog" aria-modal="true" tabindex="-1" :aria-label="(activeSeries.series_title || '短剧') + '的详细信息'">
+        <div class="drama-modal-header">
+          <div class="drama-detail-main">
+            <img :src="activeSeries.cover" :alt="activeSeries.series_title" class="drama-detail-cover" referrerpolicy="no-referrer" @error="onImageError" />
+            <div class="drama-detail-meta">
+              <div class="drama-detail-title-row">
+                <div class="drama-detail-title-group">
+                  <h2 class="drama-detail-title">{{ activeSeries.series_title }}</h2>
+                  <button 
+                    type="button" 
+                    class="modal-copy-btn" 
+                    @click="copyDramaTitle" 
+                    :title="'复制剧名: ' + activeSeries.series_title"
+                    aria-label="复制剧名"
+                  >
+                    <span class="copy-btn-icon">{{ titleCopied ? '✓' : '📋' }}</span>
+                    <span class="copy-btn-text">{{ titleCopied ? '已复制' : '复制剧名' }}</span>
+                  </button>
+                </div>
+                <button class="drama-detail-fav-btn" :class="{ favorited: isFavorited }" @click="toggleFavCurrent">
+                  {{ isFavorited ? '❤️ 已在收藏夹' : '🤍 加入收藏' }}
+                </button>
+              </div>
+              <div class="drama-detail-stats">
+                <span class="detail-count-badge">共 {{ activeEpisodes.length || activeSeries.total }} 集全</span>
+                <span v-if="activeSeries.social_info?.hot_text" class="detail-hot-tag">
+                  <span class="fire-icon">🔥</span> {{ activeSeries.social_info.hot_text }}
+                </span>
+                <span v-if="activeSeries.social_info?.rating" class="detail-rating-tag">
+                  ⭐ {{ activeSeries.social_info.rating }} 分
+                </span>
+                <span v-if="activeSeries.social_info?.like_count" class="detail-stat-dim">
+                  👍 {{ activeSeries.social_info.like_count }} 点赞
+                </span>
+              </div>
+              <div v-if="activeSeries.tags && activeSeries.tags.length" class="drama-detail-tags">
+                <span v-for="tag in activeSeries.tags" :key="tag" class="drama-tag-pill">{{ tag }}</span>
+              </div>
+            </div>
+          </div>
+          <button class="modal-close-btn" @click="closeDramaDetail" title="关闭 (Esc)">✕</button>
+        </div>
+        <div class="drama-modal-body">
+          <!-- 系列全季快速切换 (已排好序) -->
+          <div v-if="relatedSeasons.length > 1" class="drama-seasons-section">
+            <div class="drama-seasons-head">
+              <h4 class="intro-heading">📚 系列全季 ({{ relatedSeasons.length }})</h4>
+              <button type="button" class="seasons-expand-link" @click="openSeasonsModalFromDetail">查看全季卡片 ↗</button>
+            </div>
+            <div class="drama-seasons-chips">
+              <button 
+                v-for="s in relatedSeasons" 
+                :key="s.series_id"
+                type="button"
+                class="drama-season-chip"
+                :class="{ active: s.series_id === activeSeries?.series_id }"
+                @click="selectSeason(s)"
+                :title="s.series_title"
+              >
+                <span class="chip-season-label">{{ s.seasonLabel }}</span>
+                <span v-if="s.series_id === activeSeries?.series_id" class="chip-playing-dot">●</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="drama-intro-section">
+            <h4 class="intro-heading">📖 剧情简介</h4>
+            <div class="drama-intro-content">
+              <p v-if="activeSeries.intro">{{ activeSeries.intro }}</p>
+              <p v-else class="intro-empty">暂无该剧剧情简介</p>
+            </div>
+          </div>
+
+          <!-- 演职员表 (有演员信息时展示，可点击查看演员主页) -->
+          <div v-if="activeSeries.celebrities && activeSeries.celebrities.length" class="drama-cast-section">
+            <h4 class="intro-heading">🎬 演职员表 ({{ activeSeries.celebrities.length }})</h4>
+            <div class="drama-cast-list">
+              <div 
+                v-for="actor in activeSeries.celebrities" 
+                :key="actor.actor_id || actor.name"
+                class="drama-cast-card"
+                :class="{ clickable: !!actor.actor_id }"
+                @click="actor.actor_id && openActorFromDrama(actor)"
+                :title="actor.actor_id ? '点击查看演员主页及作品' : actor.name"
+              >
+                <img v-if="actor.avatar" :src="actor.avatar" :alt="actor.name" class="cast-avatar" referrerpolicy="no-referrer" @error="onAvatarError" />
+                <div v-else class="cast-avatar-fallback">👤</div>
+                <div class="cast-info">
+                  <span class="cast-name">{{ actor.name }}</span>
+                  <span v-if="actor.role" class="cast-role">{{ actor.role }}</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="drama-modal-footer">
+          <button class="drama-continue-btn" @click="closeDramaDetail">继续播放</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 系列全季对话框 (支持按季排序选看、切换播放与全网搜索) -->
+    <div v-if="showSeasonsModal" class="seasons-modal-overlay" @click.self="closeSeasonsModal" @keydown="onSeasonsModalKeydown">
+      <div class="seasons-modal" role="dialog" aria-modal="true" tabindex="-1" :aria-label="'《' + seriesBaseTitle + '》系列全季'">
+        <div class="seasons-modal-header">
+          <div class="seasons-header-main">
+            <div class="seasons-header-title-row">
+              <span class="seasons-header-icon">📚</span>
+              <h3 class="seasons-header-title">《{{ seriesBaseTitle }}》系列全季</h3>
+              <span v-if="relatedSeasons.length" class="seasons-count-tag">共 {{ relatedSeasons.length }} 季 · 已排好序</span>
+            </div>
+            <p class="seasons-header-subtitle">支持按季直接选看，点击任意一季即刻无缝换季播放</p>
+          </div>
+          <button class="modal-close-btn" @click="closeSeasonsModal" title="关闭 (Esc)">✕</button>
+        </div>
+
+        <div class="seasons-modal-body">
+          <div v-if="isCheckingSeasons && relatedSeasons.length === 0" class="seasons-loading">
+            <div class="spinner"></div>
+            <span>正在检索系列全部季目...</span>
+          </div>
+
+          <div v-else-if="relatedSeasons.length === 0" class="seasons-empty">
+            <p>未找到其他季短剧</p>
+            <button type="button" class="seasons-search-action-btn" @click="searchSeriesGlobally(seriesBaseTitle)">
+              🔍 在全站搜索“{{ seriesBaseTitle }}”
+            </button>
+          </div>
+
+          <div v-else class="seasons-grid">
+            <div 
+              v-for="season in relatedSeasons" 
+              :key="season.series_id"
+              class="season-card"
+              :class="{ 'current-playing': season.series_id === activeSeries?.series_id }"
+              @click="selectSeason(season)"
+              :title="'点击播放: ' + season.series_title"
+              role="button"
+              tabindex="0"
+              @keydown.enter="selectSeason(season)"
+            >
+              <div class="season-card-poster">
+                <img :src="season.cover" class="season-poster-img" @error="onImageError" :alt="season.series_title" />
+                <span class="season-badge-pill">{{ season.seasonLabel }}</span>
+                <!-- 优雅精致的右上角播放状态胶囊 + 动感音浪条，绝不遮挡封面海报 -->
+                <div v-if="season.series_id === activeSeries?.series_id" class="season-playing-tag">
+                  <span class="playing-bars">
+                    <span></span><span></span><span></span>
+                  </span>
+                  <span>正在播放</span>
+                </div>
+                <div v-else class="season-play-hover-hint">
+                  <span class="play-icon">▶</span>
+                  <span class="play-text">播放此季</span>
+                </div>
+              </div>
+              <div class="season-card-meta">
+                <div class="season-card-title-row">
+                  <h4 class="season-card-title" :title="season.series_title">{{ season.series_title }}</h4>
+                  <span v-if="season.series_id === activeSeries?.series_id" class="season-current-tag">当前</span>
+                </div>
+                <div class="season-card-tags">
+                  <span v-if="season.total" class="season-card-episodes">共 {{ season.total }} 集</span>
+                  <span v-if="season.social_info?.hot_text" class="season-card-hot">🔥 {{ season.social_info.hot_text }}</span>
+                  <span v-if="season.social_info?.rating" class="season-card-rating">⭐ {{ season.social_info.rating }}</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="seasons-modal-footer">
+          <button type="button" class="seasons-search-fallback-btn" @click="searchSeriesGlobally(seriesBaseTitle)">
+            🔍 在全站搜索“{{ seriesBaseTitle }}”全部短剧
+          </button>
+          <button type="button" class="seasons-close-footer-btn" @click="closeSeasonsModal">关闭</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 快捷键指南弹窗 -->
+    <div v-if="showShortcutsModal" class="shortcuts-modal-overlay" @click.self="closeShortcutsModal">
+      <div class="shortcuts-modal" role="dialog" aria-modal="true" tabindex="-1" aria-label="快捷键指南">
+        <div class="shortcuts-modal-header">
+          <div class="shortcuts-header-title">
+            <span class="shortcuts-header-icon">⌨️</span>
+            <h3>快捷键操作指南</h3>
+          </div>
+          <button class="modal-close-btn" @click="closeShortcutsModal" title="关闭 (Esc)">✕</button>
+        </div>
+        <div class="shortcuts-modal-body">
+          <div class="shortcut-list">
+            <div class="shortcut-item">
+              <div class="keys"><kbd>空格</kbd> <span class="key-or">/</span> <kbd>K</kbd> <span class="key-or">/</span> <kbd>Enter</kbd></div>
+              <div class="desc">播放 / 暂停视频（详情页回车也可暂停/继续）</div>
+            </div>
+            <div v-if="canSaveFrames" class="shortcut-item">
+              <div class="keys"><kbd>P</kbd></div>
+              <div class="desc">连拍当前帧和前后各 5 帧，保存到「图片/hongguo」</div>
+            </div>
+            <div class="shortcut-item">
+              <div class="keys"><kbd>↑</kbd> <span class="key-or">/</span> <kbd>PageUp</kbd></div>
+              <div class="desc">切换至上一集</div>
+            </div>
+            <div class="shortcut-item">
+              <div class="keys"><kbd>↓</kbd> <span class="key-or">/</span> <kbd>PageDown</kbd></div>
+              <div class="desc">切换至下一集</div>
+            </div>
+            <div class="shortcut-item">
+              <div class="keys"><kbd>←</kbd></div>
+              <div class="desc">点按快退 10 秒；长按约 0.3 秒进入 3 倍速快退，松开后恢复</div>
+            </div>
+            <div class="shortcut-item">
+              <div class="keys"><kbd>→</kbd></div>
+              <div class="desc">点按快进 10 秒；长按约 0.3 秒进入 3 倍速播放，松开后自动恢复原倍速</div>
+            </div>
+            <div class="shortcut-item">
+              <div class="keys"><kbd>F</kbd> <span class="key-or">/</span> <span class="mouse-action">双击画面</span></div>
+              <div class="desc">进入 / 退出全屏模式</div>
+            </div>
+            <div class="shortcut-item">
+              <div class="keys"><kbd>M</kbd></div>
+              <div class="desc">静音 / 恢复声音</div>
+            </div>
+            <div class="shortcut-item">
+              <div class="keys"><kbd>J</kbd></div>
+              <div class="desc">显示 / 隐藏选集侧边栏</div>
+            </div>
+            <div class="shortcut-item">
+              <div class="keys"><kbd>Esc</kbd></div>
+              <div class="desc">退出全屏 / 关闭当前弹窗</div>
+            </div>
+            <div class="shortcut-item">
+              <div class="keys"><kbd>Alt</kbd></div>
+              <div class="desc">Windows 原生传统菜单栏唤出 / 隐藏</div>
+            </div>
+          </div>
+        </div>
+        <div class="shortcuts-modal-footer">
+          <button class="shortcuts-confirm-btn" @click="closeShortcutsModal">我知道了</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 软件更新弹窗（免安装在线更新应用代码） -->
+    <div v-if="showSoftwareUpdateModal" class="about-modal-overlay" @click.self="closeSoftwareUpdateModal">
+      <div class="about-modal software-update-modal" role="dialog" aria-modal="true" tabindex="-1" aria-label="软件更新">
+        <div class="about-modal-header">
+          <div class="about-modal-title">
+            <h3>软件更新</h3>
+          </div>
+          <button class="modal-close-btn" @click="closeSoftwareUpdateModal" title="关闭 (Esc)">✕</button>
+        </div>
+        <div class="about-modal-body update-modal-body">
+          <div v-if="softwareUpdateLoading" class="upd-loading">
+            <span class="spinner-small"></span>
+            <span>正在检查更新...</span>
+          </div>
+          <template v-else>
+            <div class="upd-row">
+              <span class="upd-label">当前版本</span>
+              <span class="upd-val">{{ softwareUpdateStatus?.current_version || softwareUpdateCheck?.current_version || '-' }}</span>
+            </div>
+            <div v-if="softwareUpdateCheck?.latest_version || softwareUpdateStatus?.to_version" class="upd-row">
+              <span class="upd-label">最新版本</span>
+              <span class="upd-val">{{ softwareUpdateCheck?.latest_version || softwareUpdateStatus?.to_version }}</span>
+            </div>
+
+            <template v-if="softwareUpdateActive">
+              <div class="upd-status">{{ formatUpdateState(softwareUpdateStatus?.state) }}</div>
+              <div v-if="softwareUpdateStatus?.message" class="upd-status">{{ softwareUpdateStatus.message }}</div>
+              <div class="upd-progress"><i :style="{ width: Math.max(0, Math.min(100, Number(softwareUpdateStatus?.progress || 0))) + '%' }"></i></div>
+              <div class="upd-progress-text">{{ Math.max(0, Math.min(100, Number(softwareUpdateStatus?.progress || 0))) }}%</div>
+              <div v-if="softwareUpdateStatus?.from_version || softwareUpdateStatus?.to_version" class="upd-row">
+                <span class="upd-label">升级版本</span>
+                <span class="upd-val">{{ softwareUpdateStatus?.from_version || '-' }} → {{ softwareUpdateStatus?.to_version || '-' }}</span>
+              </div>
+              <div class="upd-tip">升级过程中请勿关闭 NAS 电源，服务重启期间页面会短暂断开。</div>
+            </template>
+
+            <template v-else-if="softwareUpdateCheck">
+              <div v-if="softwareUpdateStatus && (softwareUpdateStatus.state === 'success' || softwareUpdateStatus.state === 'failed')" class="upd-row">
+                <span class="upd-label">上次更新</span>
+                <span class="upd-val" :style="{ color: softwareUpdateStatus.state === 'success' ? '#9fe0a8' : '#ff98a9' }">
+                  <template v-if="softwareUpdateStatus.state === 'success'">成功 {{ softwareUpdateStatus.from_version || '-' }} → {{ softwareUpdateStatus.to_version || '-' }}</template>
+                  <template v-else>失败：{{ softwareUpdateStatus.error || softwareUpdateStatus.message || '未知错误' }}</template>
+                  <template v-if="softwareUpdateStatus.finished_at">（{{ formatUpdateTime(softwareUpdateStatus.finished_at) }}）</template>
+                </span>
+              </div>
+              <template v-if="softwareUpdateCheck.success && softwareUpdateCheck.has_update">
+                <div v-if="softwareUpdateCheck.size" class="upd-row">
+                  <span class="upd-label">更新包大小</span>
+                  <span class="upd-val">{{ formatUpdateSize(softwareUpdateCheck.size) }}</span>
+                </div>
+                <div v-if="softwareUpdateCheck.published_at" class="upd-row">
+                  <span class="upd-label">发布时间</span>
+                  <span class="upd-val">{{ formatUpdateTime(softwareUpdateCheck.published_at) }}</span>
+                </div>
+                <div v-if="softwareUpdateCheck.changelog" class="upd-notes">{{ softwareUpdateCheck.changelog }}</div>
+                <div class="upd-result ok">发现新版本，可点击「立即更新」进行免安装更新</div>
+              </template>
+              <template v-else-if="softwareUpdateCheck.success">
+                <div v-if="softwareUpdateCheck.changelog" class="upd-notes">{{ softwareUpdateCheck.changelog }}</div>
+                <div class="upd-result ok">✅ 当前已是最新版本</div>
+              </template>
+              <template v-else>
+                <div class="upd-result err">❌ {{ softwareUpdateCheck.message || '检查更新失败' }}</div>
+              </template>
+            </template>
+          </template>
+        </div>
+        <div class="about-modal-footer">
+          <button class="about-btn" type="button" @click="refreshSoftwareUpdate" :disabled="softwareUpdateBusy || softwareUpdateActive">检查更新</button>
+          <button v-if="softwareUpdateCheck?.has_update && !softwareUpdateCheck?.blocked && !softwareUpdateActive" class="about-btn confirm-btn" type="button" @click="startSoftwareUpdate" :disabled="softwareUpdateBusy">立即更新</button>
+          <button class="about-btn" type="button" @click="closeSoftwareUpdateModal">关闭</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 免责声明弹窗 -->
+    <div v-if="showDisclaimerModal" class="about-modal-overlay" @click.self="closeDisclaimerModal">
+      <div class="about-modal disclaimer-modal" role="dialog" aria-modal="true" tabindex="-1" aria-label="免责声明">
+        <div class="about-modal-header">
+          <div class="about-modal-title">
+            <h3>免责声明</h3>
+          </div>
+          <button class="modal-close-btn" @click="closeDisclaimerModal" title="关闭 (Esc)">✕</button>
+        </div>
+        <div class="about-modal-body disclaimer-body">
+          <p>本应用为第三方开源播放器，仅用于个人学习、技术研究与交流，与红果短剧官方及其关联公司没有任何关联、合作或授权关系。</p>
+          <p>应用内展示的剧集、弹幕、评论等内容及相关接口均来自公开网络或第三方接口，版权归原权利方所有；本应用不制作、不存储、不传播任何音视频资源文件。</p>
+          <p>请勿将本应用用于任何商业用途或违法违规用途。因使用本应用产生的账号、数据、版权及其他风险由使用者自行承担。</p>
+          <p>如相关权利人认为内容侵犯了合法权益，请通过 GitHub 项目主页联系我们，我们会及时处理。</p>
+          <p>继续使用本应用即表示你已阅读并同意本免责声明。</p>
+        </div>
+        <div class="about-modal-footer">
+          <button class="shortcuts-confirm-btn" @click="closeDisclaimerModal">我知道了</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 关于 红果开源播放器 弹窗 -->
+    <div v-if="showAboutModal" class="about-modal-overlay" @click.self="closeAboutModal">
+      <div class="about-modal" role="dialog" aria-modal="true" tabindex="-1" aria-label="关于 红果开源播放器">
+        <div class="about-modal-header">
+          <div class="about-brand-row">
+            <img class="about-brand-icon" src="/assets/app-icon.png" alt="" width="44" height="44" />
+            <div class="about-brand-titles">
+              <h3 class="about-title">红果开源播放器</h3>
+              <span class="about-version">{{ appVersion ? 'v' + appVersion + ' · ' : '' }}原生桌面客户端</span>
+            </div>
+          </div>
+          <button class="modal-close-btn" @click="closeAboutModal" title="关闭 (Esc)">✕</button>
+        </div>
+        <div class="about-modal-body">
+          <p class="about-desc">
+            一款基于 Electron、Node.js 与 Vue 打造的开源跨平台红果短剧原生桌面播放客户端。
+            无需安装安卓模拟器，内置流媒体解密与本地代理，提供剧目检索、演员榜单、沉浸式影院观影与本地进度记忆。
+          </p>
+          <div class="about-feature-tags">
+            <span class="about-tag">🎬 实时流式解密</span>
+            <span class="about-tag">🚀 免安卓模拟器</span>
+            <span class="about-tag">📱 沉浸式自适应画幅</span>
+            <span class="about-tag">🌟 剧星榜与演员主页</span>
+            <span class="about-tag">⚡ 智能节点加速</span>
+          </div>
+          <div class="about-meta-list">
+            <div class="about-meta-item">
+              <span class="meta-label">设备标识：</span>
+              <span class="meta-value" style="font-family: monospace; font-size: 12px; user-select: text;">{{ currentDeviceId || '获取中...' }}</span>
+            </div>
+            <div class="about-meta-item">
+              <span class="meta-label">开源许可：</span>
+              <span class="meta-value">GPL-3.0 License</span>
+            </div>
+            <div class="about-meta-item">
+              <span class="meta-label">项目主页：</span>
+              <a class="meta-link" href="https://github.com/bxwjn521/hongguo" target="_blank" rel="noopener">github.com/bxwjn521/hongguo</a>
+            </div>
+          </div>
+          <div class="about-disclaimer">
+            <strong>免责声明：</strong>
+            本项目仅供个人学习、多媒体流处理与跨平台桌面应用开发技术交流研究。所有音视频数据均实时请求自公开网络服务，本项目不提供、不存储亦不分发任何音视频资源文件。
+          </div>
+        </div>
+        <div class="about-modal-footer">
+          <button class="about-btn github-btn" @click="openGithubRepo">访问 GitHub 主页</button>
+          <button class="about-btn confirm-btn" @click="closeAboutModal">确定</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 设置 -> 在线设备：显示服务端近期上报的客户端设备与观看内容 -->
+    <div v-if="showDeviceModal" class="account-modal-overlay">
+      <div class="account-modal device-modal" role="dialog" aria-modal="true" tabindex="-1" aria-label="在线设备">
+        <div class="account-modal-header">
+          <div class="account-modal-title">
+            <h3>在线设备</h3>
+          </div>
+          <button class="modal-close-btn" @click="closeDeviceModal" title="关闭">✕</button>
+        </div>
+        <div class="account-modal-body">
+          <div class="account-sessions-section">
+            <div class="account-sessions-header">
+              <span>在线设备 ({{ sortedViewers.length }})</span>
+              <div class="account-sessions-header-actions">
+                <button type="button" @click="loadViewers()" :disabled="viewersLoading">{{ viewersLoading ? '刷新中...' : '刷新' }}</button>
+              </div>
+            </div>
+            <div v-if="viewersLoading && viewers.length === 0" class="account-sessions-empty">正在读取设备列表...</div>
+            <div v-else-if="viewers.length === 0" class="account-sessions-empty">暂无设备上报</div>
+            <div v-for="v in sortedViewers" :key="v.device_id" class="account-session-row">
+              <div class="account-session-body">
+                <div class="account-session-top">
+                  <div class="account-session-main">
+                    <div class="account-session-title">
+                      <template v-if="editingSessionId === String(v.device_id)">
+                        <input
+                          class="account-session-name-input"
+                          v-model="editingSessionName"
+                          maxlength="40"
+                          placeholder="输入设备名称"
+                          @keydown.enter.prevent="saveViewerName(v)"
+                          @keydown.esc.prevent="cancelEditViewerName"
+                        />
+                        <button type="button" class="account-session-edit-btn" @click="saveViewerName(v)">保存</button>
+                        <button type="button" class="account-session-edit-btn cancel" @click="cancelEditViewerName">取消</button>
+                      </template>
+                      <template v-else>
+                        <span class="account-session-name">{{ viewerDisplayName(v) }}</span>
+                        <button type="button" class="account-session-rename-btn" @click="startEditViewerName(v)" title="自定义设备名称">编辑</button>
+                        <span v-if="v.current" class="account-session-current">当前设备</span>
+                      </template>
+                    </div>
+                    <div class="account-session-meta">{{ v.platform || '未知端' }} · 最近上报 {{ formatCommentTime(v.updated_at) }}</div>
+                    <div class="account-session-meta">
+                      {{ v.series_title ? ((v.playing ? '正在观看' : '已暂停') + '《' + v.series_title + '》' + (v.episode_index ? ' 第 ' + v.episode_index + ' 集' : '')) : (v.playing ? '正在观看' : '在线，未播放') }}
+                    </div>
+                  </div>
+                </div>
+                <div class="account-session-traffic">
+                  <span>总流量 {{ formatTrafficVolume(v.total_bytes) }}</span>
+                  <span class="traffic-sep">·</span>
+                  <span>上行 {{ formatTrafficSpeed(v.upload_bps) }}</span>
+                  <span class="traffic-sep">·</span>
+                  <span>下行 {{ formatTrafficSpeed(v.download_bps) }}</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 红果账号弹窗：每个客户端独立登录，令牌仅保存在本机浏览器/APP 本地缓存 -->
+    <div v-if="showAccountModal" class="account-modal-overlay" @click.self="closeAccountModal">
+      <div class="account-modal" role="dialog" aria-modal="true" tabindex="-1" aria-label="红果账号">
+        <div class="account-modal-header">
+          <div class="account-modal-title">
+            <img class="account-modal-icon-img" src="/assets/app-icon.png" alt="" width="28" height="28">
+            <h3>红果账号</h3>
+          </div>
+          <button class="modal-close-btn" @click="closeAccountModal" title="关闭 (Esc)">✕</button>
+        </div>
+
+        <div v-if="account" class="account-modal-body account-profile-panel">
+          <div class="account-profile-card">
+            <img v-if="account.avatar" class="account-profile-avatar" :src="account.avatar" alt="" @error="onAccountAvatarError">
+            <div v-else class="account-profile-avatar account-profile-avatar-fallback">👤</div>
+            <div class="account-profile-meta">
+              <div class="account-profile-name">{{ account.nickname }}</div>
+              <div class="account-profile-id">账号 ID：{{ account.id }}</div>
+              <div class="account-profile-hint">当前登录态仅保存在本客户端，不会共享给其他设备。</div>
+            </div>
+          </div>
+
+          <div class="account-profile-actions">
+            <button class="account-btn secondary" @click="closeAccountModal">关闭</button>
+            <button class="account-btn danger" @click="logoutAccount" :disabled="accountBusy">{{ accountBusy ? '退出中...' : '退出登录' }}</button>
+          </div>
+        </div>
+
+        <div v-else class="account-modal-body">
+          <div class="account-tabs" role="tablist">
+            <button class="account-tab" :class="{ active: accountTab === 'qr' }" role="tab" :aria-selected="accountTab === 'qr'" @click="switchAccountTab('qr')">扫码登录</button>
+            <button class="account-tab" :class="{ active: accountTab === 'sms' }" role="tab" :aria-selected="accountTab === 'sms'" @click="switchAccountTab('sms')">手机号登录</button>
+          </div>
+
+          <div v-if="accountError" class="account-error" role="alert">{{ accountError }}</div>
+
+          <div v-if="accountTab === 'qr'" class="account-panel-qr">
+            <div class="account-qr-box">
+              <img v-if="qrImage" class="account-qr-image" :src="qrImage" alt="红果登录二维码">
+              <div v-else class="account-qr-placeholder">{{ qrLoading ? '正在获取二维码...' : '暂无二维码' }}</div>
+            </div>
+            <p class="account-qr-tip">{{ qrStatus === 'expired' ? '二维码已过期，请点击刷新' : '请使用红果 App 扫码并在手机上确认登录' }}</p>
+            <button class="account-btn primary" @click="startQrLogin" :disabled="qrLoading">{{ qrLoading ? '获取中...' : (qrStatus === 'expired' ? '刷新二维码' : '重新获取二维码') }}</button>
+          </div>
+
+          <div v-else class="account-panel-sms">
+            <label class="account-field">
+              <span>区号</span>
+              <select v-model="smsRegionCode" class="account-select" :disabled="!!smsLoginId || smsRetryAfter > 0">
+                <option v-for="r in smsRegions" :key="r.code" :value="r.code">+{{ r.code }} {{ r.name }}</option>
+              </select>
+            </label>
+            <label class="account-field">
+              <span>手机号</span>
+              <input v-model.trim="smsPhone" type="tel" inputmode="numeric" autocomplete="tel" class="account-input" placeholder="请输入手机号" :disabled="!!smsLoginId" @keydown.enter="sendSmsCode">
+            </label>
+            <button class="account-btn secondary" @click="sendSmsCode" :disabled="smsSending || smsRetryAfter > 0">{{ smsSending ? '发送中...' : (smsRetryAfter > 0 ? `重新获取 (${smsRetryAfter}s)` : '获取验证码') }}</button>
+            <label class="account-field">
+              <span>验证码</span>
+              <input v-model.trim="smsCode" type="text" inputmode="numeric" autocomplete="one-time-code" class="account-input" placeholder="请输入短信验证码" @keydown.enter="loginWithSms">
+            </label>
+            <button class="account-btn primary" @click="loginWithSms" :disabled="smsLoggingIn || !smsLoginId">{{ smsLoggingIn ? '登录中...' : '登录' }}</button>
+            <div v-if="smsVerification" class="account-mfa-box">
+              <p>需要完成短信上行验证：请用手机向 <strong>{{ smsVerification.destination }}</strong> 发送：</p>
+              <code>{{ smsVerification.content }}</code>
+              <p class="account-mfa-status">{{ smsVerifyStatus || '发送后自动检测结果...' }}</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div v-if="commentImagePreview" class="comment-image-preview-overlay" @click.self="commentImagePreview = ''">
+      <img :src="commentImagePreview" alt="评论图片预览" class="comment-image-preview-img" referrerpolicy="no-referrer" />
+      <button type="button" class="modal-close-btn comment-image-preview-close" @click="commentImagePreview = ''" title="关闭">✕</button>
+    </div>
+
+    <div v-if="!isFullscreen && toastText" class="app-toast" role="status" aria-live="polite">{{ toastText }}</div>
+  </div>
+
+  <!-- 引入本地 Vue 3 -->
+  <script src="/js/vue.global.prod.js"></script>
+  <script src="/js/danmaku.dom.js"></script>
+  <script src="/js/bytevc2-stream.js"></script>
+  <script src="/js/frame-burst.js"></script>
+  <script src="/js/app.js"></script>
+</body>
+</html>

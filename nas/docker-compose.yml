@@ -1,0 +1,24 @@
+services:
+  hongguo-nas:
+    build: .
+    image: hongguo-nas:latest
+    container_name: hongguo-nas
+    restart: unless-stopped
+    ports:
+      - "${HOST_PORT:-8898}:8899"
+    environment:
+      PORT: "8899"
+      HOST: "0.0.0.0"
+      HONGGUO_PUBLIC_ACCESS: "1"
+      HONGGUO_DATA_DIR: "/data"
+      HONGGUO_LOG_DIR: "/data/logs"
+      HONGGUO_BVC2_FFMPEG: "/usr/bin/ffmpeg"
+      CACHE_TTL_MINUTES: "${CACHE_TTL_MINUTES:-30}"
+      PREFETCH_NEXT: "${PREFETCH_NEXT:-2}"
+      CACHE_MAX_GB: "${CACHE_MAX_GB:-20}"
+      HONGGUO_ACCOUNT_SESSION_TTL_DAYS: "${HONGGUO_ACCOUNT_SESSION_TTL_DAYS:-30}"
+      PUBLIC_BASE_URL: "${PUBLIC_BASE_URL:-}"
+      ANDROID_APP_URL: "${ANDROID_APP_URL:-}"
+      TZ: "${TZ:-Asia/Shanghai}"
+    volumes:
+      - "${DATA_DIR:-./data}:/data"

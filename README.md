@@ -1,44 +1,71 @@
-# 小布短剧 TV（Android 原生 Kotlin 原型）
+# 红果（hongguo）
 
-原生 Android TV 客户端第一版，连接 NAS 上的 `hongguo-nas` 服务，不使用 WebView。
+红果多端单仓库，集中存放 NAS 端、TV 端、手机端，并为后续平板端预留目录。
 
-## 当前已实现
+## 目录结构
 
-- 启动先连接 NAS：地址 + 端口输入弹窗，各带清空按钮，自动拼接 `http://地址:端口`
-- 连接测试：`GET /api/system/version`，成功保存并进入首页，失败留在弹窗提示
-- 下次启动自动使用已保存地址连接，失败回到弹窗修改
-- 顶栏：登录入口 / 我的-榜单-筛选-真人-AI-推荐 / 搜索 / 设置（参考网页端）
-- 推荐、真人、AI：`/api/catalog` 海报墙，支持官方角标、集数、续播角标和分页加载
-- 我的：历史 / 预约 / 收藏子标签（历史、收藏本地未登录数据；预约后续接入账号）
-- 榜单：官方分类、榜单、频道切换 + 海报墙
-- 筛选：体裁切换 + 筛选结果海报墙
-- 搜索：关键词搜索页
-- 详情页：封面、简介、标签、选集、立即播放
-- 播放页：Media3 ExoPlayer 通过 NAS `/api/stream/:vid` 播放
-- 遥控器焦点：方向键移动、焦点框高亮、确认键进入、返回键返回
-
-## 未完成 / 后续迭代
-
-- 红果账号登录、预约列表、云端收藏/历史同步
-- 完整筛选条件（所有筛选维度）
-- 演员榜/角色榜/演员弹窗
-- 剧集自动播放流（真人/AI/推荐全屏自动播放）
-- 弹幕与评论
-- 设置页完整功能（解码方式、清晰度、版本更新）
-- TV Leanback banner / 发布签名与正式包
-
-## 构建
-
-```bash
-cd /vol1/1000/Docker/opencode/disk/红果/hongguo-tv
-export ANDROID_HOME=/opt/android-sdk ANDROID_SDK_ROOT=/opt/android-sdk
-GRADLE=$(find /root/.gradle/wrapper/dists/gradle-9.3.1-bin -type f -path '*/bin/gradle' | head -1)
-"$GRADLE" :app:assembleDebug
+```text
+hongguo/
+├── nas/      # NAS 端：Node.js 服务 + 网页端（GPL-3.0）
+├── tv/       # TV 端：Android TV 原生客户端
+├── phone/    # 手机端：Android 原生客户端
+└── tablet/   # 平板端：规划中，暂未实现
 ```
 
-APK 输出：`app/build/outputs/apk/debug/app-debug.apk`
+## 各端说明
 
-## 调试设备
+### NAS 端 `nas/`
 
-- ADB：`192.168.1.230:5555`（MuMu 安卓模拟器，Android 12，x86_64，1920×1080 横屏）
-- NAS 服务：`http://192.168.1.2:8898`
+- 基于 GPL-3.0 协议，许可证见 [`nas/LICENSE`](nas/LICENSE)。
+- 提供红果接口代理、网页播放器、账号同步与免安装在线更新。
+- 启动与 Docker 部署说明见 [`nas/README.md`](nas/README.md)。
+
+```bash
+cd nas
+npm install
+npm start
+```
+
+或使用 Docker：
+
+```bash
+cd nas
+docker compose up -d --build
+```
+
+### TV 端 `tv/`
+
+- 原生 Android TV 客户端，连接 NAS 服务使用。
+- 构建说明见 [`tv/README.md`](tv/README.md)。
+
+```bash
+cd tv
+export ANDROID_HOME=/opt/android-sdk ANDROID_SDK_ROOT=/opt/android-sdk
+gradle :app:assembleDebug
+```
+
+### 手机端 `phone/`
+
+- 原生 Android 手机客户端，直连红果接口，支持离线下载、本地播放、横竖屏播放页等。
+- 桌面快捷方式名称：`红果`。
+
+```bash
+cd phone
+export ANDROID_HOME=/opt/android-sdk ANDROID_SDK_ROOT=/opt/android-sdk
+gradle :app:assembleDebug
+```
+
+### 平板端 `tablet/`
+
+预留目录，后续平板端代码放在此处。
+
+## Release 约定
+
+同一个仓库按端区分发布 tag，避免自动更新互相串用：
+
+- TV 端：`tv-vX.Y.Z`（如 `tv-v0.3.5`）；历史 `vX.Y.Z` TV 发布仍保持兼容。
+- NAS 端：`nas-vX.Y.Z`（如 `nas-v1.0.2`）。
+- 手机端：后续使用 `phone-vX.Y.Z`。
+- 平板端：后续使用 `tablet-vX.Y.Z`。
+
+NAS 更新清单 `latest.json` 与 `latest.json.sig` 作为对应 `nas-vX.Y.Z` Release 的资产上传；TV 更新清单 `latest.json` 作为对应 `tv-vX.Y.Z` Release 的资产上传。
