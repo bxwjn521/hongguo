@@ -27,6 +27,7 @@ import androidx.activity.compose.setContent
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -63,6 +64,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.zIndex
+import androidx.core.view.WindowCompat
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -185,6 +189,22 @@ private fun PhoneApp(debugScreen: String? = null) {
     }
     val windowConfig = LocalConfiguration.current
     val windowLandscape = windowConfig.screenWidthDp > windowConfig.screenHeightDp
+    // 平板开屏按打开软件时的系统横竖屏状态固定选图
+    val splashLandscape = remember { windowConfig.screenWidthDp > windowConfig.screenHeightDp }
+    var splashVisible by remember { mutableStateOf(debugScreen == null) }
+    LaunchedEffect(player.playing, player.currentSeries?.id, screen, splashVisible) {
+        if (splashVisible && screen is PhoneScreen.Home && player.playing &&
+            player.playContext == PlayContext.HOME && player.currentSeries != null
+        ) {
+            splashVisible = false
+        }
+    }
+    LaunchedEffect(splashVisible) {
+        val window = activity?.window ?: return@LaunchedEffect
+        val controller = WindowCompat.getInsetsController(window, window.decorView)
+        controller.isAppearanceLightStatusBars = splashVisible
+        controller.isAppearanceLightNavigationBars = splashVisible
+    }
     // 播放页四个方向按钮切换后锁定目标方向，不跟随系统方向变化，退出播放页后恢复
     var manualOrientation by remember { mutableStateOf<Int?>(null) }
     var manualBaseRotation by remember { mutableStateOf(0) }
@@ -642,6 +662,28 @@ private fun PhoneApp(debugScreen: String? = null) {
                         .graphicsLayer {
                             translationX = if (screen is PhoneScreen.Home) homeDragX else 0f
                         }
+                )
+            }
+        }
+
+        if (splashVisible) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .zIndex(100f)
+                    .background(Color(0xFFF7F5F2))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) {}
+            ) {
+                Image(
+                    painter = painterResource(
+                        if (splashLandscape) R.drawable.splash_landscape else R.drawable.splash_portrait
+                    ),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
                 )
             }
         }
