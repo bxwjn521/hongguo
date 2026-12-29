@@ -90,7 +90,9 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.upstream.BandwidthMeter
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 enum class HomeTab(val label: String) {
     MINE("我的"),
@@ -174,6 +176,12 @@ fun HomeScreen(
     val rankFocusController = remember { FocusRestoreController() }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    LaunchedEffect(signedInAccount?.id) {
+        // 与手机/平板端一致：登录成功后不合并未登录历史；仅同步当前账号自己的本机历史并清理无账号本地历史
+        if (signedInAccount != null) {
+            withContext(Dispatchers.IO) { runCatching { ApiClient.syncLocalHistoryToAccount() } }
+        }
+    }
     var exitHintVisible by remember { mutableStateOf(false) }
     var lastRootBackAt by remember { mutableStateOf(0L) }
     var directPlayLoading by remember { mutableStateOf(false) }
