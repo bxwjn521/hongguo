@@ -2901,9 +2901,62 @@ private fun LandscapeEpisodesSidebar(
 ) {
     val detail = player.currentDetail
     val series = player.currentSeries
+    var descExpanded by remember(series?.id) { mutableStateOf(false) }
     Column(modifier = modifier.landscapeSidebar(end = true)) {
         LandscapeSidebarHeader("选集 (${detail?.episodes?.size ?: 0})")
         if (detail != null && series != null) {
+            // 顶部剧集信息：海报、标题、集数状态与简介，和竖屏播放页选集面板保持一致
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.Top
+            ) {
+                AsyncImage(
+                    model = series.cover,
+                    contentDescription = series.title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .width(76.dp)
+                        .height(102.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(CardBg)
+                )
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        series.title,
+                        color = Color.White,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    val badge = series.badge.trim()
+                    val statusText = when {
+                        badge.contains("完结") || series.tags.contains("完结") -> "已完结"
+                        badge.isNotBlank() && !badge.contains("全") -> badge
+                        else -> "已完结"
+                    }
+                    Text(
+                        "全${detail.episodes.size}集 · $statusText",
+                        color = TextSub,
+                        fontSize = 12.sp
+                    )
+                    if (series.description.isNotBlank()) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            series.description,
+                            color = TextSub,
+                            fontSize = 12.sp,
+                            lineHeight = 17.sp,
+                            maxLines = if (descExpanded) 8 else 3,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.clickable { descExpanded = !descExpanded }
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(10.dp))
             LazyVerticalGrid(
                 columns = GridCells.Fixed(5),
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 12.dp, end = 12.dp, bottom = 12.dp),
