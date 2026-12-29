@@ -108,6 +108,10 @@
               <span class="dropdown-icon">📦</span>
               <span class="dropdown-label">软件更新</span>
             </button>
+            <button class="dropdown-item" @click="openDownloadModal">
+              <span class="dropdown-icon">⬇️</span>
+              <span class="dropdown-label">软件下载</span>
+            </button>
             <button class="dropdown-item" @click="checkSourcePackUpdate" :disabled="sourcePackUpdateState === 'checking'">
               <span class="dropdown-icon">🔄</span>
               <span class="dropdown-label">{{ sourcePackUpdateState === 'checking' ? '正在更新接口...' : '手动更新接口' }}</span>
@@ -1421,6 +1425,64 @@
           <button class="about-btn" type="button" @click="refreshSoftwareUpdate" :disabled="softwareUpdateBusy || softwareUpdateActive">检查更新</button>
           <button v-if="softwareUpdateCheck?.has_update && !softwareUpdateCheck?.blocked && !softwareUpdateActive" class="about-btn confirm-btn" type="button" @click="startSoftwareUpdate" :disabled="softwareUpdateBusy">立即更新</button>
           <button class="about-btn" type="button" @click="closeSoftwareUpdateModal">关闭</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 软件下载弹窗 -->
+    <div v-if="showDownloadModal" class="about-modal-overlay" @click.self="closeDownloadModal">
+      <div class="about-modal download-modal" role="dialog" aria-modal="true" tabindex="-1" aria-label="软件下载">
+        <div class="about-modal-header">
+          <div class="about-modal-title">
+            <h3>软件下载</h3>
+          </div>
+          <button class="modal-close-btn" @click="closeDownloadModal" title="关闭 (Esc)">✕</button>
+        </div>
+        <div class="about-modal-body download-modal-body">
+          <div class="download-tabs" role="tablist">
+            <button
+              v-for="tab in downloadTabs"
+              :key="tab.id"
+              class="download-tab"
+              :class="{ active: downloadPlatform === tab.id }"
+              type="button"
+              role="tab"
+              :aria-selected="downloadPlatform === tab.id"
+              @click="downloadPlatform = tab.id"
+            >{{ tab.label }}</button>
+          </div>
+          <div v-if="downloadLoading" class="upd-loading">
+            <span class="spinner-small"></span>
+            <span>正在获取最新版本...</span>
+          </div>
+          <div v-else-if="downloadError" class="upd-result err">❌ {{ downloadError }}</div>
+          <div v-else-if="activeDownload" class="download-panel">
+            <div class="upd-row">
+              <span class="upd-label">最新版本</span>
+              <span class="upd-val">{{ activeDownload.available ? 'v' + activeDownload.version : '暂未发布' }}</span>
+            </div>
+            <div v-if="activeDownload.available && activeDownload.publishedAt" class="upd-row">
+              <span class="upd-label">发布时间</span>
+              <span class="upd-val">{{ formatUpdateTime(activeDownload.publishedAt) }}</span>
+            </div>
+            <div class="download-qr-box">
+              <div v-if="activeDownload.qrSvg" class="download-qr-svg" v-html="activeDownload.qrSvg"></div>
+              <div v-else class="account-qr-placeholder">暂无二维码</div>
+            </div>
+            <div class="download-link-row">
+              <a class="download-link" :href="activeDownload.downloadUrl" target="_blank" rel="noopener noreferrer">{{ activeDownload.downloadUrl }}</a>
+            </div>
+            <p class="download-tip">
+              {{ activeDownload.available
+                ? '扫码或打开链接下载' + activeDownload.label + '最新版'
+                : activeDownload.label + '暂未发布安装包，扫码或打开链接前往 GitHub Releases 查看最新发布' }}
+            </p>
+          </div>
+        </div>
+        <div class="about-modal-footer">
+          <button v-if="activeDownload?.downloadUrl" class="about-btn confirm-btn" type="button" @click="openDownloadLink(activeDownload.downloadUrl)">打开下载链接</button>
+          <button class="about-btn" type="button" @click="refreshDownloadInfo" :disabled="downloadLoading">刷新</button>
+          <button class="about-btn" type="button" @click="closeDownloadModal">关闭</button>
         </div>
       </div>
     </div>

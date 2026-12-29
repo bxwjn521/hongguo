@@ -232,6 +232,31 @@ app.get('/api/system/update-check', async (_req, res) => {
   }
 });
 
+// 软件下载：返回 TV / 手机 / 平板三端最新版 Release 的下载地址与二维码。
+// 成功结果短缓存 5 分钟，避免频繁点击耗尽 GitHub 匿名 API 限额。
+const DOWNLOAD_INFO_CACHE_MS = 5 * 60 * 1000;
+let downloadInfoCache = { at: 0, data: null };
+app.get('/api/system/downloads', async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  try {
+    const force = req.query.refresh === '1' || req.query.refresh === 'true';
+    if (!force && downloadInfoCache.data && Date.now() - downloadInfoCache.at < DOWNLOAD_INFO_CACHE_MS) {
+      return res.json(downloadInfoCache.data);
+    }
+    const appDownloads = require('./native/app-downloads');
+    const data = await appDownloads.fetchDownloadInfo(fetch);
+    data.platforms = data.platforms.map(item => ({
+      ...item,
+      qrSvg: appDownloads.renderQrSvg(item.downloadUrl),
+    }));
+    downloadInfoCache = { at: Date.now(), data };
+    res.json(data);
+  } catch (err) {
+    logger.warn('API', `获取软件下载链接失败: ${err.message}`);
+    res.status(502).json({ error: '获取下载链接失败，请确认本机可访问 GitHub 后重试' });
+  }
+});
+
 // 免安装在线更新：检查 / 状态 / 开始更新
 app.get('/api/update/status', (_req, res) => {
   res.set('Cache-Control', 'no-store');

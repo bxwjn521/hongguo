@@ -1030,6 +1030,59 @@ const app = createApp({
       tick();
     }
 
+    const showDownloadModal = ref(false);
+    const downloadPlatform = ref('tv');
+    const downloadTabs = [
+      { id: 'tv', label: 'TV端' },
+      { id: 'phone', label: '手机端' },
+      { id: 'tablet', label: '平板端' },
+    ];
+    const downloadInfo = ref(null);
+    const downloadLoading = ref(false);
+    const downloadError = ref('');
+    const activeDownload = computed(() => {
+      const list = downloadInfo.value?.platforms;
+      if (!Array.isArray(list) || !list.length) return null;
+      return list.find(item => item.id === downloadPlatform.value) || list[0];
+    });
+    async function fetchDownloadInfo(force = false) {
+      if (downloadLoading.value) return;
+      downloadLoading.value = true;
+      downloadError.value = '';
+      try {
+        const res = await fetch(`/api/system/downloads${force ? '?refresh=1' : ''}`, { cache: 'no-store' });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || data?.success === false) throw new Error(typeof data?.error === 'string' ? data.error : '获取下载链接失败');
+        downloadInfo.value = data;
+        if (!Array.isArray(data.platforms) || !data.platforms.some(item => item.id === downloadPlatform.value)) {
+          downloadPlatform.value = data.platforms?.[0]?.id || 'tv';
+        }
+      } catch (error) {
+        downloadError.value = error.message || '获取下载链接失败，请稍后重试';
+      } finally {
+        downloadLoading.value = false;
+      }
+    }
+    async function openDownloadModal() {
+      pausePlaybackForSettingsPopup();
+      showAppMenu.value = false;
+      showDownloadModal.value = true;
+      downloadError.value = '';
+      await fetchDownloadInfo(false);
+    }
+    function refreshDownloadInfo() {
+      fetchDownloadInfo(true);
+    }
+    function openDownloadLink(url) {
+      const target = String(url || '').trim();
+      if (!target) return;
+      window.open(target, '_blank');
+    }
+    function closeDownloadModal() {
+      showDownloadModal.value = false;
+      resumePlaybackAfterSettingsPopup();
+    }
+
     const sourcePackUpdateState = ref('idle');
     const sourcePackUpdateInfo = ref(null);
     const sourcePackUpdateError = ref('');
@@ -6380,6 +6433,11 @@ const app = createApp({
           closeSoftwareUpdateModal();
           return;
         }
+        if (showDownloadModal.value) {
+          e.preventDefault();
+          closeDownloadModal();
+          return;
+        }
         if (showDisclaimerModal.value) {
           e.preventDefault();
           closeDisclaimerModal();
@@ -6779,6 +6837,7 @@ const app = createApp({
       updateState, updateInfo, updateError, checkForUpdate,
       sourcePackUpdateState, sourcePackUpdateInfo, sourcePackUpdateError, sourcePackUpdateMessage, checkSourcePackUpdate,
       showSoftwareUpdateModal, softwareUpdateCheck, softwareUpdateStatus, softwareUpdateLoading, softwareUpdateBusy, softwareUpdateActive, openSoftwareUpdateModal, closeSoftwareUpdateModal, refreshSoftwareUpdate, startSoftwareUpdate, formatUpdateState, formatUpdateSize, formatUpdateTime,
+      showDownloadModal, downloadPlatform, downloadTabs, downloadInfo, downloadLoading, downloadError, activeDownload, openDownloadModal, closeDownloadModal, refreshDownloadInfo, openDownloadLink,
       showShortcutsModal,
       toggleAppMenu,
       closeAppMenu,
