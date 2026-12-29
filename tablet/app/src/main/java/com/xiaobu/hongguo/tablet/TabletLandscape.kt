@@ -1,6 +1,7 @@
 package com.xiaobu.hongguo.tablet
 
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -25,8 +26,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -76,6 +79,14 @@ internal fun LandscapeHomeScreen(
     onOpenPlayDragCancel: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
+    var rightCommentsFor by remember { mutableStateOf<Series?>(null) }
+    BackHandler(enabled = rightCommentsFor != null) { rightCommentsFor = null }
+    LaunchedEffect(rightCommentsFor != null) {
+        player.loopCurrentEpisode = rightCommentsFor != null
+    }
+    DisposableEffect(Unit) {
+        onDispose { player.loopCurrentEpisode = false }
+    }
     BoxWithConstraints(modifier.fillMaxSize().background(AppBg)) {
         val feedWidth = minOf(
             (maxHeight * 0.72f).coerceIn(420.dp, 560.dp),
@@ -96,18 +107,82 @@ internal fun LandscapeHomeScreen(
                     onOpenPlayDragEnd = { _, _ -> },
                     onOpenPlayDragCancel = {},
                     modifier = Modifier.fillMaxSize(),
-                    landscapePane = true
+                    landscapePane = true,
+                    onOpenSideComments = { rightCommentsFor = it }
                 )
             }
             Box(Modifier.width(1.dp).fillMaxHeight().background(BorderColor))
             Box(Modifier.weight(1f).fillMaxHeight().background(AppBg)) {
-                LandscapeHomeInfoPanel(
-                    homeState = homeState,
-                    player = player,
-                    onPlay = onPlay
-                )
+                val commentSeries = rightCommentsFor
+                if (commentSeries != null) {
+                    LandscapeHomeCommentsPanel(
+                        homeState = homeState,
+                        player = player,
+                        series = commentSeries,
+                        onClose = { rightCommentsFor = null }
+                    )
+                } else {
+                    LandscapeHomeInfoPanel(
+                        homeState = homeState,
+                        player = player,
+                        onPlay = onPlay
+                    )
+                }
             }
         }
+    }
+}
+
+@Composable
+private fun LandscapeHomeCommentsPanel(
+    homeState: HomeFeedState,
+    player: PhonePlayer,
+    series: Series,
+    onClose: () -> Unit,
+) {
+    var total by remember(series.id) { mutableStateOf(0L) }
+    var composerActive by remember(series.id) { mutableStateOf(false) }
+    var emojiOpen by remember(series.id) { mutableStateOf(false) }
+    val collapseTick by remember(series.id) { mutableIntStateOf(0) }
+    val vid = homeState.hintFor(series.id)?.episodeId
+        ?: if (player.currentSeries?.id == series.id) player.currentVid else ""
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(AppBg)
+            .padding(horizontal = 20.dp, vertical = 20.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+            Text(
+                if (total > 0) "${total}条评论" else "评论",
+                color = TextMain,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.weight(1f)
+            )
+            Text(
+                "关闭",
+                color = TextSub,
+                fontSize = 13.sp,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(CardBg)
+                    .clickable(onClick = onClose)
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
+            )
+        }
+        Spacer(Modifier.height(10.dp))
+        CommentPanel(
+            player = player,
+            modifier = Modifier.fillMaxWidth().weight(1f),
+            seriesIdOverride = series.id,
+            vidOverride = vid,
+            seriesLevel = true,
+            onTotalChanged = { total = it },
+            onComposerActiveChanged = { composerActive = it },
+            onEmojiOpenChanged = { emojiOpen = it },
+            collapseTick = collapseTick,
+        )
     }
 }
 

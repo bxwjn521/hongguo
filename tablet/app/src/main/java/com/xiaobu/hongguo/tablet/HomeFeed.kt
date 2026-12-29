@@ -302,6 +302,7 @@ fun HomeFeedScreen(
     onOpenPlayDragCancel: () -> Unit = {},
     modifier: Modifier = Modifier,
     landscapePane: Boolean = false,
+    onOpenSideComments: ((Series) -> Unit)? = null,
 ) {
     var commentsFor by remember { mutableStateOf<Series?>(null) }
     var commentTotal by remember { mutableStateOf(0L) }
@@ -555,9 +556,14 @@ fun HomeFeedScreen(
                         },
                         commentCount = commentCounts[series.id] ?: 0L,
                         onOpenComments = {
-                            commentTotal = commentCounts[series.id] ?: 0L
-                            commentComposerActive = false
-                            commentsFor = series
+                            val side = onOpenSideComments
+                            if (landscapePane && side != null) {
+                                side(series)
+                            } else {
+                                commentTotal = commentCounts[series.id] ?: 0L
+                                commentComposerActive = false
+                                commentsFor = series
+                            }
                         },
                         onOpenPlayDrag = onOpenPlayDrag,
                         onOpenPlayDragEnd = onOpenPlayDragEnd,
