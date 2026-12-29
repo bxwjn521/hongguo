@@ -657,6 +657,31 @@ fun PlayerScreen(
                 (if (activePanelHeightPx > 0) activePanelHeightPx.toFloat() else fallbackPx).toDp()
             }
         } else 0.dp
+        // 当前视频画布矩形：翻页容器只覆盖这块画布，切集时新画面从画布底边进入而不是屏幕底部
+        val rectDensity = LocalDensity.current
+        val reserveLeftPx = if (reserveLeft) with(rectDensity) { sidebarReserveNow.toPx() } else 0f
+        val reserveRightPx = if (reserveRight) with(rectDensity) { sidebarReserveNow.toPx() } else 0f
+        val commentBottomPadPx = with(rectDensity) { commentBottomPad.toPx() }
+        val canvasWpx = (rootWidth.toFloat() - reserveLeftPx - reserveRightPx).coerceAtLeast(1f)
+        val canvasHpx = (rootHeight.toFloat() - commentBottomPadPx).coerceAtLeast(1f)
+        val videoAspect = player.currentVideoRatio() ?: (9f / 16f)
+        val rectContainerAspect = canvasWpx / canvasHpx
+        val videoDispW = if (videoAspect >= rectContainerAspect) canvasWpx else canvasHpx * videoAspect
+        val videoDispH = if (videoAspect >= rectContainerAspect) canvasWpx / videoAspect else canvasHpx
+        val videoShiftFraction = when {
+            horizontalTopPanel -> -0.10f
+            landscapeMode -> 0f
+            else -> 0.12f
+        }
+        val videoShiftY = when {
+            videoAspect > 1.05f -> -canvasHpx * videoShiftFraction
+            canvasWpx <= canvasHpx -> -8f
+            else -> 0f
+        }
+        val videoOffsetX = with(rectDensity) { ((canvasWpx - videoDispW) / 2f).toDp() }
+        val videoOffsetY = with(rectDensity) { ((canvasHpx - videoDispH) / 2f + videoShiftY).toDp() }
+        val videoRectW = with(rectDensity) { videoDispW.toDp() }
+        val videoRectH = with(rectDensity) { videoDispH.toDp() }
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -689,19 +714,22 @@ fun PlayerScreen(
             }
             VerticalPager(
                 state = pagerState,
-                modifier = Modifier.fillMaxSize().clipToBounds(),
+                modifier = Modifier
+                    .offset(x = videoOffsetX, y = videoOffsetY)
+                    .size(width = videoRectW, height = videoRectH)
+                    .clipToBounds(),
                 userScrollEnabled = panel == PlayerPanel.NONE,
                 beyondViewportPageCount = if (!landscapeMode) 1 else 0
             ) { page ->
                 Box(Modifier.fillMaxSize().background(Color.Black)) {
                     if (page == player.currentEpisodeIndex) {
-                        VideoSurface(player.exo, Modifier.fillMaxSize(), fitContain = true, portraitShiftFraction = when { horizontalTopPanel -> -0.10f; landscapeMode -> 0f; else -> 0.12f })
+                        VideoSurface(player.exo, Modifier.fillMaxSize(), fitContain = true, portraitShiftFraction = 0f, containShift = false)
                     } else if (
                         page == player.currentEpisodeIndex + 1 &&
                         player.standbyExo != null &&
                         player.standbySeriesIdState == player.currentSeries?.id
                     ) {
-                        player.standbyExo?.let { VideoSurface(it, Modifier.fillMaxSize(), live = true, fitContain = true, portraitShiftFraction = when { horizontalTopPanel -> -0.10f; landscapeMode -> 0f; else -> 0.12f }) }
+                        player.standbyExo?.let { VideoSurface(it, Modifier.fillMaxSize(), live = true, fitContain = true, portraitShiftFraction = 0f, containShift = false) }
                     }
                 }
             }

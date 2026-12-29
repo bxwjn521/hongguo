@@ -947,6 +947,7 @@ fun VideoSurface(
     live: Boolean = true,
     fitContain: Boolean = false,
     portraitShiftFraction: Float = 0.12f,
+    containShift: Boolean = true,
 ) {
     // 按播放器实例记住画面尺寸：来回滑动换绑到另一个播放器时不会沿用上一部的比例导致画布高度跳一下
     var videoSize by remember(exo) { mutableStateOf(exo.videoSize) }
@@ -955,6 +956,8 @@ fun VideoSurface(
     // 用可变引用保存最新偏移参数，避免布局监听回调捕获旧参数导致打开弹窗后仍按旧方向上移
     val shiftRef = remember(exo) { floatArrayOf(portraitShiftFraction) }
     shiftRef[0] = portraitShiftFraction
+    val containShiftRef = remember(exo) { booleanArrayOf(containShift) }
+    containShiftRef[0] = containShift
     DisposableEffect(exo, live) {
         if (!live) return@DisposableEffect onDispose {}
         videoSize = exo.videoSize
@@ -970,7 +973,7 @@ fun VideoSurface(
         val vw = size.width * size.pixelWidthHeightRatio
         val vh = size.height.toFloat()
         if (vw > 0f && vh > 0f) LastVideoAspect.put(exo, vw, vh)
-        if (fitContain) applyContainTransform(view, size, LastVideoAspect.get(exo), shiftRef[0])
+        if (fitContain) applyContainTransform(view, size, LastVideoAspect.get(exo), shiftRef[0], containShiftRef[0])
         else applyFitTransform(view, size, LastVideoAspect.get(exo), shiftRef[0])
     }
     AndroidView(
@@ -1018,6 +1021,7 @@ private fun applyContainTransform(
     size: androidx.media3.common.VideoSize,
     fallback: Pair<Float, Float>? = null,
     portraitShiftFraction: Float = 0.12f,
+    containShift: Boolean = true,
 ) {
     val viewWidth = view.width.toFloat()
     val viewHeight = view.height.toFloat()
@@ -1041,7 +1045,9 @@ private fun applyContainTransform(
     val matrix = android.graphics.Matrix()
     matrix.setScale(scaleX, scaleY, viewWidth / 2f, viewHeight / 2f)
     val portraitLayout = viewWidth <= viewHeight
-    if (videoWidth > videoHeight) {
+    if (!containShift) {
+        // 调用方已把视图定位到最终画布矩形时不再叠加内部偏移
+    } else if (videoWidth > videoHeight) {
         // 由调用方决定横屏视频的垂直偏移：正值上移（普通竖屏 12%），负值下移（顶部画布往弹窗方向挪）
         if (portraitShiftFraction != 0f) matrix.postTranslate(0f, -viewHeight * portraitShiftFraction)
     } else if (portraitLayout) {
