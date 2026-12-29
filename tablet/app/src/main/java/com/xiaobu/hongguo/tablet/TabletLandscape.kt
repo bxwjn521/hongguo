@@ -46,8 +46,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import com.hongguotv.core.AppCommentPages
 import com.hongguotv.core.Detail
 import com.hongguotv.core.Series
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 @Composable
 internal fun isLandscapeWindow(): Boolean {
@@ -138,7 +141,8 @@ internal fun LandscapeHomeScreen(
                     LandscapeHomeInfoPanel(
                         homeState = homeState,
                         player = player,
-                        onPlay = onPlay
+                        onPlay = onPlay,
+                        onOpenComments = { onCommentsForChange(it) }
                     )
                 }
             }
@@ -207,6 +211,7 @@ private fun LandscapeHomeInfoPanel(
     homeState: HomeFeedState,
     player: PhonePlayer,
     onPlay: (Series, Detail, Int) -> Unit,
+    onOpenComments: (Series) -> Unit,
 ) {
     val context = LocalContext.current
     val series = player.currentSeries
@@ -229,6 +234,20 @@ private fun LandscapeHomeInfoPanel(
         if (fetched != null && fetched.episodes.isNotEmpty()) loadedDetail = fetched
     }
     val detail = loadedDetail?.takeIf { it.series.id == series?.id } ?: currentDetail
+    var commentTotal by remember(series?.id) { mutableStateOf(0L) }
+    LaunchedEffect(series?.id, detail?.episodes?.firstOrNull()) {
+        val target = series ?: return@LaunchedEffect
+        val firstVid = homeState.hintFor(target.id)?.episodeId
+            ?.takeIf { it.matches(Regex("[0-9]{1,30}")) }
+            ?: detail?.episodes?.firstOrNull()
+            ?: runCatching { homeState.detail(target).episodes.firstOrNull() }.getOrNull()
+            ?: return@LaunchedEffect
+        runCatching {
+            withContext(Dispatchers.IO) { AppCommentPages().read(target.id, firstVid, "", true) }
+        }.onSuccess { data ->
+            commentTotal = data.optLong("total", 0L)
+        }
+    }
     val historyIndex = series?.let { s ->
         LocalStore.historyFor(s.id)?.episodeIndex?.coerceIn(0, ((detail?.episodes?.size ?: 1) - 1).coerceAtLeast(0))
     } ?: 0
@@ -300,6 +319,39 @@ private fun LandscapeHomeInfoPanel(
                             onPlay(series, d, selectedIndex.coerceIn(0, (d.episodes.size - 1).coerceAtLeast(0)))
                         }
                     }
+                    Spacer(Modifier.weight(1f))
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(if (player.danmakuEnabled) Color(0xFF00AE83) else CardBg)
+                            .clickable { player.updateDanmakuEnabled(!player.danmakuEnabled) }
+                            .padding(horizontal = 16.dp, vertical = 9.dp)
+                    ) {
+                        Text(
+                            if (player.danmakuEnabled) "弹幕 开" else "弹幕 关",
+                            color = if (player.danmakuEnabled) Color.White else TextSub,
+                            fontSize = 13.sp
+                        )
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(CardBg)
+                            .clickable { onOpenComments(series) }
+                            .padding(horizontal = 16.dp, vertical = 9.dp)
+                    ) {
+                        Text(
+                            if (commentTotal > 0) "评论 $commentTotal" else "评论",
+                            color = TextMain,
+                            fontSize = 13.sp
+                        )
+                    }
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(999.dp))
@@ -315,20 +367,6 @@ private fun LandscapeHomeInfoPanel(
                             .padding(horizontal = 16.dp, vertical = 9.dp)
                     ) {
                         Text(if (fav) "已收藏" else "收藏", color = TextMain, fontSize = 13.sp)
-                    }
-                    Spacer(Modifier.weight(1f))
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(if (player.danmakuEnabled) Color(0xFF00AE83) else CardBg)
-                            .clickable { player.updateDanmakuEnabled(!player.danmakuEnabled) }
-                            .padding(horizontal = 16.dp, vertical = 9.dp)
-                    ) {
-                        Text(
-                            if (player.danmakuEnabled) "弹幕 开" else "弹幕 关",
-                            color = if (player.danmakuEnabled) Color.White else TextSub,
-                            fontSize = 13.sp
-                        )
                     }
                 }
             }

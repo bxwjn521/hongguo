@@ -1023,28 +1023,28 @@ private fun FeedPageOverlay(
             }
         }
         if (showOverlay) {
-            // 右下角竖排操作按钮（参考官包样式）：播放 / 评论 / 收藏
-            val fav = LocalStore.isFavorite(series.id)
-            Column(
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(end = 8.dp, bottom = actionBottom)
-                    .zIndex(if (landscapePane) 4f else 2f),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                if (!landscapePane) {
+            // 竖屏右下角竖排操作按钮：观看 / 评论 / 收藏；横屏已移到右侧详情页
+            if (!landscapePane) {
+                val fav = LocalStore.isFavorite(series.id)
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = 8.dp, bottom = actionBottom)
+                        .zIndex(2f),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
                     FeedActionButton("观看", onClick = onOpenPlay) { PlayActionIcon() }
+                    FeedActionButton(if (commentCount > 0) commentCount.toString() else "评论", onClick = onOpenComments) { CommentActionIcon() }
+                    FeedActionButton(if (fav) "已收藏" else "收藏", onClick = {
+                        if (!AccountManager.signedIn) {
+                            Toast.makeText(context, "请先登录", Toast.LENGTH_SHORT).show()
+                        } else {
+                            LocalStore.toggleFavorite(series)
+                            AccountManager.onFavoriteChanged(series, !fav)
+                        }
+                    }) { FavoriteActionIcon(fav) }
                 }
-                FeedActionButton(if (commentCount > 0) commentCount.toString() else "评论", onClick = onOpenComments) { CommentActionIcon() }
-                FeedActionButton(if (fav) "已收藏" else "收藏", onClick = {
-                    if (!AccountManager.signedIn) {
-                        Toast.makeText(context, "请先登录", Toast.LENGTH_SHORT).show()
-                    } else {
-                        LocalStore.toggleFavorite(series)
-                        AccountManager.onFavoriteChanged(series, !fav)
-                    }
-                }) { FavoriteActionIcon(fav) }
             }
             // 底部信息与操作（横屏首页画布不显示，信息由右侧面板展示）
             if (!landscapePane) {
