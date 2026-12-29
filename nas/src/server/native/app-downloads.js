@@ -191,6 +191,12 @@ async function fetchDownloadInfo(fetchImpl = fetch) {
   };
 }
 
+function stableDownloadPath(platformId) {
+  const id = String(platformId || '').trim().toLowerCase();
+  if (!PLATFORMS.some(platform => platform.id === id)) return '';
+  return `/api/download/${id}`;
+}
+
 function renderQrSvg(text, options = {}) {
   const value = String(text || '');
   if (!value) throw new Error('二维码内容为空');
@@ -223,5 +229,6 @@ module.exports = {
   findDownloadUrl,
   fetchReleases,
   fetchDownloadInfo,
+  stableDownloadPath,
   renderQrSvg,
 };

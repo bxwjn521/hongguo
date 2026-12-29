@@ -8,6 +8,7 @@ const {
   parseReleasesAtom,
   pickLatestRelease,
   fetchDownloadInfo,
+  stableDownloadPath,
   renderQrSvg,
 } = require('../../src/server/native/app-downloads');
 
@@ -89,4 +90,11 @@ test('renderQrSvg 生成可嵌入的 SVG 二维码', () => {
   assert.match(svg, /^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg"/);
   assert.match(svg, /<path d="M/);
   assert.throws(() => renderQrSvg(''), /二维码内容为空/);
+});
+
+test('stableDownloadPath 生成不随版本变化的固定下载路径', () => {
+  assert.equal(stableDownloadPath('tv'), '/api/download/tv');
+  assert.equal(stableDownloadPath('phone'), '/api/download/phone');
+  assert.equal(stableDownloadPath('tablet'), '/api/download/tablet');
+  assert.equal(stableDownloadPath('unknown'), '');
 });

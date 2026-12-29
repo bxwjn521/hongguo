@@ -232,28 +232,69 @@ app.get('/api/system/update-check', async (_req, res) => {
   }
 });
 
-// 软件下载：返回 TV / 手机 / 平板三端最新版 Release 的下载地址与二维码。
+// 软件下载：返回 TV / 手机 / 平板三端最新版 Release 的固定下载地址与二维码。
 // 成功结果短缓存 5 分钟，避免频繁点击耗尽 GitHub 匿名 API 限额。
 const DOWNLOAD_INFO_CACHE_MS = 5 * 60 * 1000;
 let downloadInfoCache = { at: 0, data: null };
+function publicBaseUrl(req) {
+  const configured = String(process.env.PUBLIC_BASE_URL || '').trim().replace(/\/+$/, '');
+  if (configured) return configured;
+  const forwardedProto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim();
+  const proto = forwardedProto || req.protocol || 'http';
+  const forwardedHost = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+  return forwardedHost ? `${proto}://${forwardedHost}` : '';
+}
+async function getDownloadInfo(force = false) {
+  if (!force && downloadInfoCache.data && Date.now() - downloadInfoCache.at < DOWNLOAD_INFO_CACHE_MS) {
+    return downloadInfoCache.data;
+  }
+  const appDownloads = require('./native/app-downloads');
+  const data = await appDownloads.fetchDownloadInfo(fetch);
+  downloadInfoCache = { at: Date.now(), data };
+  return data;
+}
 app.get('/api/system/downloads', async (req, res) => {
   res.set('Cache-Control', 'no-store');
   try {
     const force = req.query.refresh === '1' || req.query.refresh === 'true';
-    if (!force && downloadInfoCache.data && Date.now() - downloadInfoCache.at < DOWNLOAD_INFO_CACHE_MS) {
-      return res.json(downloadInfoCache.data);
-    }
+    const data = await getDownloadInfo(force);
     const appDownloads = require('./native/app-downloads');
-    const data = await appDownloads.fetchDownloadInfo(fetch);
-    data.platforms = data.platforms.map(item => ({
-      ...item,
-      qrSvg: appDownloads.renderQrSvg(item.downloadUrl),
-    }));
-    downloadInfoCache = { at: Date.now(), data };
-    res.json(data);
+    const base = publicBaseUrl(req);
+    const platforms = data.platforms.map(item => {
+      const path = appDownloads.stableDownloadPath(item.id);
+      const stableUrl = `${base}${path}`;
+      return {
+        ...item,
+        stablePath: path,
+        stableUrl,
+        downloadUrl: stableUrl,
+        latestUrl: item.downloadUrl,
+        qrSvg: appDownloads.renderQrSvg(stableUrl),
+      };
+    });
+    res.json({ ...data, platforms });
   } catch (err) {
     logger.warn('API', `获取软件下载链接失败: ${err.message}`);
     res.status(502).json({ error: '获取下载链接失败，请确认本机可访问 GitHub 后重试' });
+  }
+});
+
+// 固定下载地址：不随版本变化，访问时 302 跳转到对应端最新正式版安装包。
+app.get('/api/download/:platform', async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  const platform = String(req.params.platform || '').trim().toLowerCase();
+  if (!['tv', 'phone', 'tablet'].includes(platform)) {
+    return res.status(404).json({ error: '未知下载端' });
+  }
+  try {
+    const data = await getDownloadInfo(false);
+    const item = Array.isArray(data.platforms) ? data.platforms.find(p => p.id === platform) : null;
+    if (!item) return res.status(404).json({ error: '未找到下载信息' });
+    const target = item.available ? item.downloadUrl : require('./native/app-downloads').RELEASE_PAGE_URL;
+    return res.redirect(302, target);
+  } catch (err) {
+    logger.warn('API', `获取最新下载地址失败: ${err.message}`);
+    return res.status(502).json({ error: '获取最新下载地址失败，请稍后重试' });
   }
 });
 
