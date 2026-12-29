@@ -167,9 +167,9 @@ fun PlayerScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val activity = remember(context) { context.findActivity() }
-    var rotateMode by remember { mutableIntStateOf(0) } // 0 竖屏，1 左横屏，2 右横屏
     val tabletDevice = LocalConfiguration.current.smallestScreenWidthDp >= 600
-    val landscapeMode = tabletLandscape || rotateMode != 0
+    // 横屏播放页统一由横屏版/系统方向驱动，不再区分独立的手动横屏状态
+    val landscapeMode = tabletLandscape
     var landscapePopup by remember { mutableStateOf(LandscapePopup.NONE) }
     var showDownloadDialog by remember { mutableStateOf(false) }
     fun openDownloadConfirm() {
@@ -198,26 +198,11 @@ fun PlayerScreen(
     var landscapeRelatedLoading by remember { mutableStateOf(false) }
     var landscapeRelatedError by remember { mutableStateOf<String?>(null) }
     fun exitLandscape() {
-        // 平板横屏 UI 下的返回键直接退出播放页；手机端手动左/右横屏逻辑保持原样
-        if (tabletLandscape) {
-            player.saveProgress()
-            onBack()
-            return
-        }
-        rotateMode = 0
-        locked = false
-        lockedChromeVisible = true
-        landscapeHidden = false
-        panel = PlayerPanel.NONE
-        landscapePopup = LandscapePopup.NONE
-        runCatching { activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT }
+        // 横屏播放页与横屏版其它页面一致：返回退出播放页，由外层按当前物理方向回到对应版本
+        player.saveProgress()
+        onBack()
     }
     fun toggleLandscape(mode: Int) {
-        if (rotateMode == mode) {
-            exitLandscape()
-            return
-        }
-        rotateMode = mode
         val target = if (mode == 1) ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
         else ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE
         runCatching { activity?.requestedOrientation = target }
@@ -236,9 +221,9 @@ fun PlayerScreen(
     LaunchedEffect(landscapeMode, landscapeHidden, locked, lockedChromeVisible) { updateSystemBars() }
     DisposableEffect(Unit) {
         onDispose {
-            runCatching {
-                activity?.requestedOrientation = if (tabletDevice) ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-                else ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            // 平板退出播放页的方向由 MainActivity 按物理方向统一处理
+            if (!tabletDevice) {
+                runCatching { activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT }
             }
             runCatching {
                 val w = activity?.window
@@ -478,7 +463,7 @@ fun PlayerScreen(
                     }
                 }
             }
-            .pointerInput(panel, danmakuComposing, rotateMode, locked, landscapeMode) {
+            .pointerInput(panel, danmakuComposing, locked, landscapeMode) {
                 if (panel != PlayerPanel.NONE || danmakuComposing) return@pointerInput
                 if (landscapeMode && locked) return@pointerInput
                 var totalX = 0f
@@ -516,7 +501,7 @@ fun PlayerScreen(
                     onDragCancel = { if (!landscapeGesture) onSwipeBackCancel() }
                 )
             }
-            .pointerInput(panel, rotateMode, landscapePopup, locked, landscapeMode) {
+            .pointerInput(panel, landscapePopup, locked, landscapeMode) {
                 if (panel != PlayerPanel.NONE || landscapePopup != LandscapePopup.NONE) return@pointerInput
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
@@ -1142,7 +1127,7 @@ fun PlayerScreen(
         // 横屏视频画布下方：手动选择左横屏 / 右横屏（不依赖系统水平仪自动旋转）
         val videoRatio = player.currentVideoRatio()
         if (!collapsed && !dragging && panel == PlayerPanel.NONE && !danmakuComposing &&
-            rotateMode == 0 && rootWidth > 0 && rootHeight > 0 && rootWidth <= rootHeight &&
+            rootWidth > 0 && rootHeight > 0 && rootWidth <= rootHeight &&
             videoRatio != null && videoRatio > 1.05f
         ) {
             val landscapeLayout = rootWidth > rootHeight
@@ -1171,8 +1156,8 @@ fun PlayerScreen(
                 modifier = rowModifier.zIndex(3f),
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                RotateScreenButton("左横屏", clockwise = false, active = rotateMode == 1) { toggleLandscape(1) }
-                RotateScreenButton("右横屏", clockwise = true, active = rotateMode == 2) { toggleLandscape(2) }
+                RotateScreenButton("左横屏", clockwise = false, active = false) { toggleLandscape(1) }
+                RotateScreenButton("右横屏", clockwise = true, active = false) { toggleLandscape(2) }
             }
         }
 

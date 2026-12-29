@@ -16,7 +16,9 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.AnimatedContent
+import android.app.Activity
 import android.content.Context
+import android.content.pm.ActivityInfo
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -171,7 +173,25 @@ private fun PhoneApp(debugScreen: String? = null) {
     val homeCommentsOpen = homeCommentsFor != null
     var returnToSearch by remember { mutableStateOf(false) }
     var openingPlayer by remember { mutableStateOf(false) }
-    val landscapeLayout = isLandscapeWindow()
+    val activity = remember(context) { context as? Activity }
+    val orientationTracker = remember { PhysicalOrientationTracker(context) }
+    DisposableEffect(Unit) {
+        runCatching { orientationTracker.enable() }
+        onDispose { runCatching { orientationTracker.disable() } }
+    }
+    val windowLandscape = isLandscapeWindow()
+    var orientationOverride by remember { mutableStateOf<Boolean?>(null) }
+    val landscapeLayout = orientationOverride ?: windowLandscape
+    LaunchedEffect(windowLandscape, orientationOverride) {
+        if (orientationOverride != null && windowLandscape == orientationOverride) {
+            orientationOverride = null
+        }
+    }
+    LaunchedEffect(windowLandscape, orientationOverride, screen) {
+        if (screen !is PhoneScreen.Player && orientationOverride == null) {
+            orientationTracker.updateFallback(windowLandscape)
+        }
+    }
     val widthPx = with(LocalDensity.current) { LocalConfiguration.current.screenWidthDp.dp.toPx() }
     // 左右进出播放页：跟手拖动偏移与收尾动画（0 表示静止）
     var homeDragX by remember { mutableFloatStateOf(0f) }   // 首页左滑时为负
@@ -183,6 +203,10 @@ private fun PhoneApp(debugScreen: String? = null) {
 
     fun exitPlayer() {
         player.saveProgress()
+        // 退出播放页按当前物理方向回到横屏版或竖屏版，不受播放页强制横屏影响
+        val physicalLandscape = orientationTracker.isLandscape
+        orientationOverride = physicalLandscape
+        runCatching { activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR }
         val target = returnScreen
         if (target !is PhoneScreen.Home || returnToSearch) {
             player.stop()
