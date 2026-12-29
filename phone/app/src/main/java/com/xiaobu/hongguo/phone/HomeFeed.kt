@@ -408,7 +408,11 @@ fun HomeFeedScreen(
             LaunchedEffect(tab, pagerState.currentPage, currentForComments?.id) {
                 val target = currentForComments ?: return@LaunchedEffect
                 if (commentCounts.containsKey(target.id)) return@LaunchedEffect
-                val firstVid = homeState.hintFor(target.id)?.episodeId ?: return@LaunchedEffect
+                // AI 等推荐流可能没有首集试看提示，回退到剧集详情取首集 ID，否则评论数无法加载
+                val firstVid = homeState.hintFor(target.id)?.episodeId
+                    ?.takeIf { it.matches(Regex("[0-9]{1,30}")) }
+                    ?: runCatching { homeState.detail(target).episodes.firstOrNull() }.getOrNull()
+                    ?: return@LaunchedEffect
                 runCatching {
                     withContext(Dispatchers.IO) { AppCommentPages().read(target.id, firstVid, "", true) }
                 }.onSuccess { data ->
