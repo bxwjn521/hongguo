@@ -207,6 +207,16 @@ fun PlayerScreen(
         else ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE
         runCatching { activity?.requestedOrientation = target }
     }
+    fun setLocked(value: Boolean) {
+        locked = value
+        landscapeHidden = value
+        lockedChromeVisible = true
+        interactionTick++
+        // 锁定时锁定当前物理方向，不随设备方向切换横竖屏；解锁后恢复跟随设备方向
+        val target = if (value) ActivityInfo.SCREEN_ORIENTATION_LOCKED
+        else ActivityInfo.SCREEN_ORIENTATION_SENSOR
+        runCatching { activity?.requestedOrientation = target }
+    }
     fun updateSystemBars() {
         val w = activity?.window ?: return
         val controller = WindowCompat.getInsetsController(w, w.decorView)
@@ -1303,17 +1313,7 @@ fun PlayerScreen(
                 if (landscapeMode) {
                     FeedActionButton(
                         if (locked) "已锁定" else "锁定",
-                        onClick = {
-                            if (locked) {
-                                locked = false
-                                landscapeHidden = false
-                            } else {
-                                locked = true
-                                landscapeHidden = true
-                            }
-                            lockedChromeVisible = true
-                            interactionTick++
-                        }
+                        onClick = { setLocked(!locked) }
                     ) { LockActionIcon(locked) }
                 }
                 FeedActionButton(
@@ -1675,12 +1675,7 @@ fun PlayerScreen(
             ) {
                 FeedActionButton(
                     "解锁",
-                    onClick = {
-                        locked = false
-                        landscapeHidden = false
-                        lockedChromeVisible = true
-                        interactionTick++
-                    }
+                    onClick = { setLocked(false) }
                 ) { LockActionIcon(true) }
             }
         }
