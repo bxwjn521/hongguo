@@ -2,6 +2,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const {
   GITHUB_RELEASES_API,
+  RELEASES_ATOM_URL,
   pickLatestNasRelease,
   normalizeVersion,
   compareVersions,
@@ -93,6 +94,20 @@ test('fetchLatestRelease 尚未发布 NAS 端版本时按当前版本返回无�
   const info = parseLatestRelease(payload, '1.0.2');
   assert.equal(info.releaseUrl, 'https://github.com/bxwjn521/hongguo/releases');
   assert.equal(info.hasUpdate, false);
+});
+
+test('fetchLatestRelease 遇到 GitHub API 限流时回退释放 Atom 订阅', async () => {
+  const atom = `<?xml version="1.0" encoding="UTF-8"?><feed>
+    <entry><title>红果 TV v0.3.5</title><updated>2026-12-30T00:00:00Z</updated><link rel="alternate" href="https://github.com/bxwjn521/hongguo/releases/tag/tv-v0.3.5"/></entry>
+    <entry><title>红果短剧 NAS 1.0.2</title><updated>2026-12-29T00:00:00Z</updated><link rel="alternate" href="https://github.com/bxwjn521/hongguo/releases/tag/nas-v1.0.2"/></entry>
+  </feed>`;
+  const payload = await fetchLatestRelease(async (url) => {
+    if (url.includes('api.github.com')) return { ok: false, status: 403 };
+    assert.equal(url, RELEASES_ATOM_URL);
+    return { ok: true, text: async () => atom };
+  }, '1.0.1');
+  assert.equal(payload.tag_name, 'nas-v1.0.2');
+  assert.equal(parseLatestRelease(payload, '1.0.1').hasUpdate, true);
 });
 
 test('fetchLatestRelease 非 200 响应抛出 UPDATE_CHECK_FAILED', async () => {

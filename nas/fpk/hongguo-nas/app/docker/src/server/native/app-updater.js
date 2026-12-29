@@ -13,7 +13,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 
-const { GITHUB_RELEASES_API, pickLatestNasRelease } = require('./app-update');
+const { GITHUB_RELEASES_API, RELEASES_ATOM_URL, pickLatestNasRelease, parseReleasesAtom } = require('./app-update');
 const REPO_SLUG = 'bxwjn521/hongguo';
 const PROJECT_ID = 'hongguo';
 const UPDATE_PUBKEY_HEX = '9e26820705368d668f876c17ece9805cf8276ddbb84312e49c252e6fb0ea011b';
@@ -213,16 +213,41 @@ function resolveArch() {
   return 'x86_64';
 }
 async function resolveLatestNasReleaseTag(fetchImpl = fetch) {
-  const response = await fetchImpl(GITHUB_RELEASES_API, {
-    headers: {
-      'User-Agent': `hongguo-nas-updater/${getCurrentVersion()}`,
-      Accept: 'application/vnd.github+json',
-      'Cache-Control': 'no-cache',
-    },
-    signal: AbortSignal.timeout(20000),
-  });
-  if (!response.ok) throw new Error(`获取 NAS 发布信息失败（HTTP ${response.status}）`);
-  const releases = await response.json();
+  let releases = null;
+  let apiError = null;
+  try {
+    const response = await fetchImpl(GITHUB_RELEASES_API, {
+      headers: {
+        'User-Agent': `hongguo-nas-updater/${getCurrentVersion()}`,
+        Accept: 'application/vnd.github+json',
+        'Cache-Control': 'no-cache',
+      },
+      signal: AbortSignal.timeout(20000),
+    });
+    if (response.ok) {
+      const payload = await response.json();
+      if (Array.isArray(payload)) releases = payload;
+    } else {
+      apiError = new Error(`获取 NAS 发布信息失败（HTTP ${response.status}）`);
+    }
+  } catch (error) {
+    apiError = error;
+  }
+  if (!Array.isArray(releases)) {
+    try {
+      const response = await fetchImpl(RELEASES_ATOM_URL, {
+        headers: {
+          'User-Agent': `hongguo-nas-updater/${getCurrentVersion()}`,
+          'Cache-Control': 'no-cache',
+        },
+        signal: AbortSignal.timeout(20000),
+      });
+      if (!response.ok) throw new Error(`获取 NAS 发布信息失败（HTTP ${response.status}）`);
+      releases = parseReleasesAtom(await response.text());
+    } catch (atomError) {
+      throw apiError || atomError;
+    }
+  }
   const release = pickLatestNasRelease(releases);
   const tag = typeof release?.tag_name === 'string' ? release.tag_name.trim() : '';
   if (!tag) {

@@ -4,6 +4,7 @@
 // 解析逻辑为纯函数独立导出，便于单测；GitHub 请求封装为可注入 fetch 实现。
 const REPO_SLUG = 'bxwjn521/hongguo';
 const GITHUB_RELEASES_API = `https://api.github.com/repos/${REPO_SLUG}/releases?per_page=100`;
+const RELEASES_ATOM_URL = `https://github.com/${REPO_SLUG}/releases.atom`;
 const RELEASE_PAGE_URL = `https://github.com/${REPO_SLUG}/releases`;
 // 单仓库内 NAS 端发布 tag 统一使用 nas-vX.Y.Z，与 TV 端 tv-vX.Y.Z 区分。
 const NAS_RELEASE_TAG_RE = /^nas-v\d+\.\d+\.\d+/i;
@@ -50,20 +51,75 @@ function parseLatestRelease(payload, currentVersion) {
   };
 }
 
+function decodeXmlEntities(value) {
+  return String(value || '')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&apos;/g, "'");
+}
+
+// 解析 GitHub Releases Atom 订阅，API 限流时作为无配额兜底。
+function parseReleasesAtom(xml) {
+  const entries = [];
+  const entryRe = /<entry>([\s\S]*?)<\/entry>/g;
+  let match;
+  while ((match = entryRe.exec(String(xml || ''))) !== null) {
+    const block = match[1];
+    const hrefMatch = /<link[^>]+href="([^"]+)"/.exec(block);
+    if (!hrefMatch) continue;
+    const htmlUrl = decodeXmlEntities(hrefMatch[1]);
+    const tagMatch = /\/releases\/tag\/([^/?#]+)/.exec(htmlUrl);
+    if (!tagMatch) continue;
+    let tag = tagMatch[1];
+    try { tag = decodeURIComponent(tag); } catch {}
+    const titleMatch = /<title>([\s\S]*?)<\/title>/.exec(block);
+    const updatedMatch = /<updated>([^<]+)<\/updated>/.exec(block);
+    entries.push({
+      tag_name: tag,
+      name: titleMatch ? decodeXmlEntities(titleMatch[1]).trim() : '',
+      html_url: htmlUrl,
+      published_at: updatedMatch ? updatedMatch[1].trim() : null,
+    });
+  }
+  return entries;
+}
+
 // 请求 GitHub Releases 列表，挑选 NAS 端最新发布（GitHub API 要求携带 User-Agent）
 async function fetchLatestRelease(fetchImpl = fetch, currentVersion = '') {
   if (typeof fetchImpl !== 'function') throw Object.assign(new Error('当前运行环境不支持 fetch'), { code: 'UPDATE_CHECK_FAILED' });
-  const response = await fetchImpl(GITHUB_RELEASES_API, {
-    headers: {
-      'User-Agent': 'hongguo-player-update-check',
-      Accept: 'application/vnd.github+json',
-    },
-    signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
-  });
-  if (!response.ok) {
-    throw Object.assign(new Error(`GitHub Releases 请求失败（HTTP ${response.status}）`), { code: 'UPDATE_CHECK_FAILED' });
+  let releases = null;
+  let apiError = null;
+  try {
+    const response = await fetchImpl(GITHUB_RELEASES_API, {
+      headers: {
+        'User-Agent': 'hongguo-player-update-check',
+        Accept: 'application/vnd.github+json',
+      },
+      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+    });
+    if (response.ok) {
+      const payload = await response.json();
+      if (Array.isArray(payload)) releases = payload;
+    } else {
+      apiError = Object.assign(new Error(`GitHub Releases 请求失败（HTTP ${response.status}）`), { code: 'UPDATE_CHECK_FAILED' });
+    }
+  } catch (error) {
+    apiError = error;
   }
-  const releases = await response.json();
+  if (!Array.isArray(releases)) {
+    try {
+      const response = await fetchImpl(RELEASES_ATOM_URL, {
+        headers: { 'User-Agent': 'hongguo-player-update-check' },
+        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+      });
+      if (!response.ok) throw Object.assign(new Error(`GitHub Releases 请求失败（HTTP ${response.status}）`), { code: 'UPDATE_CHECK_FAILED' });
+      releases = parseReleasesAtom(await response.text());
+    } catch (atomError) {
+      throw apiError || atomError;
+    }
+  }
   const latest = pickLatestNasRelease(releases);
   if (latest) return latest;
   // 单仓库刚完成迁移、尚未发布首个 nas-vX.Y.Z Release 时，按当前版本返回无更新，避免检查更新报错。
@@ -79,11 +135,13 @@ async function fetchLatestRelease(fetchImpl = fetch, currentVersion = '') {
 module.exports = {
   REPO_SLUG,
   GITHUB_RELEASES_API,
+  RELEASES_ATOM_URL,
   RELEASE_PAGE_URL,
   NAS_RELEASE_TAG_RE,
   normalizeVersion,
   compareVersions,
   parseLatestRelease,
   pickLatestNasRelease,
+  parseReleasesAtom,
   fetchLatestRelease,
 };

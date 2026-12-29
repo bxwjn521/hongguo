@@ -68,6 +68,7 @@ data class UpdateInfo(
 object AppUpdateManager {
     private const val REPO = "bxwjn521/hongguo"
     private const val RELEASES_API = "https://api.github.com/repos/$REPO/releases?per_page=100"
+    private const val RELEASES_ATOM_URL = "https://github.com/$REPO/releases.atom"
     private val TV_TAG = Regex("^tv-v\\d", RegexOption.IGNORE_CASE)
     private val LEGACY_TAG = Regex("^v\\d")
 
@@ -96,6 +97,65 @@ object AppUpdateManager {
             }
             code to (info.versionName ?: "")
         }.getOrDefault(0 to "")
+    }
+
+    private fun parseAtomReleases(xml: String): JSONArray {
+        val releases = JSONArray()
+        val entryRe = Regex("<entry>([\\s\\S]*?)</entry>")
+        val linkRe = Regex("<link[^>]+href=\"([^\"]+)\"")
+        val titleRe = Regex("<title>([\\s\\S]*?)</title>")
+        val updatedRe = Regex("<updated>([^<]+)</updated>")
+        val tagRe = Regex("/releases/tag/([^/?#]+)")
+        for (entry in entryRe.findAll(xml)) {
+            val block = entry.groupValues[1]
+            val href = linkRe.find(block)?.groupValues?.get(1)
+                ?.replace("&amp;", "&") ?: continue
+            val rawTag = tagRe.find(href)?.groupValues?.get(1) ?: continue
+            val tag = runCatching { Uri.decode(rawTag) }.getOrDefault(rawTag)
+            val item = JSONObject()
+                .put("tag_name", tag)
+                .put("html_url", href)
+            titleRe.find(block)?.groupValues?.get(1)?.let {
+                item.put("name", it.replace("&amp;", "&").trim())
+            }
+            updatedRe.find(block)?.groupValues?.get(1)?.let {
+                item.put("published_at", it.trim())
+            }
+            releases.put(item)
+        }
+        return releases
+    }
+
+    private fun fetchReleases(): JSONArray {
+        var apiError: String? = null
+        try {
+            val request = Request.Builder()
+                .url(RELEASES_API + "&t=" + System.currentTimeMillis())
+                .header("User-Agent", "HongguoTv")
+                .header("Accept", "application/vnd.github+json")
+                .header("Cache-Control", "no-cache")
+                .get()
+                .build()
+            client.newCall(request).execute().use { resp ->
+                val body = resp.body?.string().orEmpty()
+                if (resp.isSuccessful) return JSONArray(body)
+                apiError = "检查更新失败 (HTTP ${resp.code})"
+            }
+        } catch (error: Exception) {
+            apiError = error.message ?: "检查更新失败"
+        }
+        // GitHub API 匿名限流时改用 Releases Atom 订阅（不消耗 API 配额）。
+        val atomRequest = Request.Builder()
+            .url(RELEASES_ATOM_URL + "?t=" + System.currentTimeMillis())
+            .header("User-Agent", "HongguoTv")
+            .header("Cache-Control", "no-cache")
+            .get()
+            .build()
+        client.newCall(atomRequest).execute().use { resp ->
+            val body = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) throw ApiException(apiError ?: "检查更新失败 (HTTP ${resp.code})")
+            return parseAtomReleases(body)
+        }
     }
 
     private fun pickTvRelease(releases: JSONArray): JSONObject? {
@@ -142,19 +202,7 @@ object AppUpdateManager {
 
     suspend fun fetchLatest(): Result<UpdateInfo> = withContext(Dispatchers.IO) {
         runCatching {
-            val releasesRequest = Request.Builder()
-                .url(RELEASES_API + "&t=" + System.currentTimeMillis())
-                .header("User-Agent", "HongguoTv")
-                .header("Accept", "application/vnd.github+json")
-                .header("Cache-Control", "no-cache")
-                .get()
-                .build()
-            val releasesText = client.newCall(releasesRequest).execute().use { resp ->
-                val body = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) throw ApiException("检查更新失败 (HTTP ${resp.code})")
-                body
-            }
-            val release = pickTvRelease(JSONArray(releasesText)) ?: throw ApiException("未找到电视端更新版本")
+            val release = pickTvRelease(fetchReleases()) ?: throw ApiException("未找到电视端更新版本")
             val url = manifestUrl(release) + "?t=" + System.currentTimeMillis()
             val request = Request.Builder()
                 .url(url)
