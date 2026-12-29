@@ -38,6 +38,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -743,11 +744,12 @@ private fun FeedPageOverlay(
     var dragging by remember(series.id) { mutableStateOf(false) }
     var dragValue by remember(series.id) { mutableFloatStateOf(0f) }
     var viewWidth by remember(series.id) { mutableStateOf(0) }
+    var viewHeight by remember(series.id) { mutableStateOf(0) }
     var seekThumb by remember(series.id) { mutableStateOf<Bitmap?>(null) }
     var longPressActive by remember(series.id) { mutableStateOf(false) }
     val playBtnLight = rememberPlayButtonLightBackground(
         player,
-        paused = isCurrent && showOverlay && !player.playing && !player.loading && player.error == null
+        paused = isCurrent && !player.playing && !player.loading && player.error == null
     )
     var danmakuComposing by remember(series.id) { mutableStateOf(false) }
     var danmakuDraft by remember(series.id) { mutableStateOf("") }
@@ -831,7 +833,7 @@ private fun FeedPageOverlay(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .onSizeChanged { viewWidth = it.width }
+            .onSizeChanged { viewWidth = it.width; viewHeight = it.height }
             .pointerInput(series.id, isCurrent, showOverlay) {
                 if (!isCurrent || !showOverlay) return@pointerInput
                 var totalX = 0f
@@ -985,17 +987,52 @@ private fun FeedPageOverlay(
                     Spacer(Modifier.height(10.dp))
                     PillButton("重试") { onRetry() }
                 }
-            } else if (!player.playing) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.Center)
-                        .size(114.dp)
-                        .clip(CircleShape)
-                        .background(if (playBtnLight) Color(0xCC2A2A2E) else Color(0xE6F2F2F2)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text("▶", color = if (playBtnLight) Color.White else Color(0xFF1B1B1E), fontSize = 50.sp)
-                }
+            }
+        }
+        // 暂停按钮始终位于实际视频画布中心，并随画布缩放/移动（包括评论面板缩放与横竖屏裁切）
+        if (isCurrent && !player.loading && player.error == null && !player.playing &&
+            viewWidth > 0 && viewHeight > 0
+        ) {
+            val btnDensity = LocalDensity.current
+            val vw = viewWidth.toFloat()
+            val vh = viewHeight.toFloat()
+            val aspect = player.currentVideoRatio() ?: (9f / 16f)
+            val containerAspect = vw / vh
+            val forceFillX = aspect >= 1.666f
+            val cropLoss = 1f - containerAspect / aspect
+            val threshold = if (aspect < 1f) 0.30f else 0.17f
+            val fillHeight = !forceFillX && aspect >= containerAspect && cropLoss <= threshold
+            val shiftFraction = if (horizontalTopCanvas) -0.10f else 0.12f
+            val dispW: Float
+            val dispH: Float
+            val shiftYPx: Float
+            if (fillHeight) {
+                dispW = vw
+                dispH = vh
+                shiftYPx = 0f
+            } else {
+                val fit = minOf(vw / aspect, vh)
+                dispW = aspect * fit
+                dispH = fit
+                shiftYPx = if (aspect > 1.05f) -vh * shiftFraction else 0f
+            }
+            val buttonDp = (minOf(dispW, dispH) / btnDensity.density * 0.32f)
+                .coerceIn(52f, 121f)
+            val offsetY = with(btnDensity) { shiftYPx.toDp() }
+            Box(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .offset(y = offsetY)
+                    .size(buttonDp.dp)
+                    .clip(CircleShape)
+                    .background(if (playBtnLight) Color(0xCC2A2A2E) else Color(0xE6F2F2F2)),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    "▶",
+                    color = if (playBtnLight) Color.White else Color(0xFF1B1B1E),
+                    fontSize = (buttonDp * 53f / 121f).sp
+                )
             }
         }
         if (showOverlay) {
