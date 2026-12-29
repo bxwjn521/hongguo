@@ -103,6 +103,7 @@ private fun PhoneApp(debugScreen: String? = null) {
     val scope = rememberCoroutineScope()
     remember {
         LocalStore.init(context)
+        AppSettings.init(context)
         SwipedSeriesStore.init(context)
         FeedCache.init(context)
         AccountManager.init(context)
@@ -114,6 +115,13 @@ private fun PhoneApp(debugScreen: String? = null) {
     }
     val repository = remember { ContentRepository(playbackSession = PlaybackDeviceSession.shared) }
     val homeState = remember { HomeFeedState(repository) }
+    var lastPersonalizedFeed by remember { mutableStateOf(AppSettings.personalizedFeed) }
+    LaunchedEffect(AppSettings.personalizedFeed) {
+        if (lastPersonalizedFeed != AppSettings.personalizedFeed) {
+            lastPersonalizedFeed = AppSettings.personalizedFeed
+            FeedTab.entries.forEach { homeState.refresh(it) }
+        }
+    }
     val player = remember {
         PhonePlayer(
             context,
@@ -501,6 +509,7 @@ private fun PhoneApp(debugScreen: String? = null) {
                 onOpenSearch = { showSearch = true }
             )
             PhoneScreen.Mine -> MineScreen(
+                player = player,
                 onOpenDetail = { series, queue -> openSeries(series, queue) },
                 onOpenSearch = { showSearch = true }
             )

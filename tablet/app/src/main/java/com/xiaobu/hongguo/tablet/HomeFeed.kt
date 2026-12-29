@@ -195,7 +195,7 @@ class HomeFeedState(private val repository: ContentRepository) {
                 val page = withContext(Dispatchers.IO) {
                     RecommendationFeed(
                         repository.http,
-                        AccountManager.currentCredentials(),
+                        if (AppSettings.personalizedFeed) AccountManager.currentCredentials() else null,
                         st.cursor,
                         tab.category,
                         playbackSession = PlaybackDeviceSession.shared,
