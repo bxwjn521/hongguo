@@ -222,7 +222,7 @@ app.get('/api/system/update-check', async (_req, res) => {
       return res.json({ current, ...updateCheckCache.data });
     }
     const appUpdate = require('./native/app-update');
-    const payload = await appUpdate.fetchLatestRelease();
+    const payload = await appUpdate.fetchLatestRelease(fetch, current);
     const data = appUpdate.parseLatestRelease(payload, current);
     updateCheckCache = { at: Date.now(), data };
     res.json({ current, ...data });

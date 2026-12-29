@@ -51,7 +51,7 @@ function parseLatestRelease(payload, currentVersion) {
 }
 
 // 请求 GitHub Releases 列表，挑选 NAS 端最新发布（GitHub API 要求携带 User-Agent）
-async function fetchLatestRelease(fetchImpl = fetch) {
+async function fetchLatestRelease(fetchImpl = fetch, currentVersion = '') {
   if (typeof fetchImpl !== 'function') throw Object.assign(new Error('当前运行环境不支持 fetch'), { code: 'UPDATE_CHECK_FAILED' });
   const response = await fetchImpl(GITHUB_RELEASES_API, {
     headers: {
@@ -65,8 +65,15 @@ async function fetchLatestRelease(fetchImpl = fetch) {
   }
   const releases = await response.json();
   const latest = pickLatestNasRelease(releases);
-  if (!latest) throw Object.assign(new Error('未找到 NAS 端发布版本'), { code: 'UPDATE_CHECK_FAILED' });
-  return latest;
+  if (latest) return latest;
+  // 单仓库刚完成迁移、尚未发布首个 nas-vX.Y.Z Release 时，按当前版本返回无更新，避免检查更新报错。
+  const fallbackVersion = String(currentVersion || '').trim().replace(/^v/i, '') || '0.0.0';
+  return {
+    tag_name: `nas-v${fallbackVersion}`,
+    html_url: RELEASE_PAGE_URL,
+    published_at: null,
+    no_published_release: true,
+  };
 }
 
 module.exports = {

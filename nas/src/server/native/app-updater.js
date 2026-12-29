@@ -225,7 +225,11 @@ async function resolveLatestNasReleaseTag(fetchImpl = fetch) {
   const releases = await response.json();
   const release = pickLatestNasRelease(releases);
   const tag = typeof release?.tag_name === 'string' ? release.tag_name.trim() : '';
-  if (!tag) throw new Error('未找到 NAS 端发布版本');
+  if (!tag) {
+    const error = new Error('当前仓库尚未发布 NAS 端在线更新版本');
+    error.code = 'NO_NAS_RELEASE';
+    throw error;
+  }
   return tag;
 }
 function releaseAssetUrl(tag, name) {
@@ -274,6 +278,21 @@ async function checkUpdate({ fetchImpl = fetch } = {}) {
       release: String(manifest.release || ''),
     };
   } catch (error) {
+    if (error?.code === 'NO_NAS_RELEASE') {
+      return {
+        success: true,
+        current_version: current,
+        latest_version: current,
+        has_update: false,
+        blocked: false,
+        message: error.message || '当前仓库尚未发布 NAS 端在线更新版本',
+        size: 0,
+        sha256: '',
+        published_at: '',
+        changelog: '',
+        release: '',
+      };
+    }
     return {
       success: false,
       current_version: current,

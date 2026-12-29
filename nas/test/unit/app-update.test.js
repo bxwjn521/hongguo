@@ -84,6 +84,17 @@ test('parseLatestRelease 缺少 html_url 时回退到仓库 Releases 页面', ()
   assert.equal(info.releaseUrl, 'https://github.com/bxwjn521/hongguo/releases');
 });
 
+test('fetchLatestRelease 尚未发布 NAS 端版本时按当前版本返回无更新', async () => {
+  const payload = await fetchLatestRelease(async () => ({
+    ok: true,
+    json: async () => [{ tag_name: 'tv-v0.3.5', html_url: 'https://github.com/bxwjn521/hongguo/releases/tag/tv-v0.3.5' }],
+  }), '1.0.2');
+  assert.equal(payload.tag_name, 'nas-v1.0.2');
+  const info = parseLatestRelease(payload, '1.0.2');
+  assert.equal(info.releaseUrl, 'https://github.com/bxwjn521/hongguo/releases');
+  assert.equal(info.hasUpdate, false);
+});
+
 test('fetchLatestRelease 非 200 响应抛出 UPDATE_CHECK_FAILED', async () => {
   await assert.rejects(
     fetchLatestRelease(async () => ({ ok: false, status: 403 })),
