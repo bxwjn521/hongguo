@@ -29,6 +29,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -83,6 +84,15 @@ internal fun LandscapeHomeScreen(
     BackHandler(enabled = rightCommentsFor != null) { rightCommentsFor = null }
     LaunchedEffect(rightCommentsFor != null) {
         player.loopCurrentEpisode = rightCommentsFor != null
+    }
+    // 评论面板打开时切换短剧，右侧评论跟随当前剧集刷新
+    LaunchedEffect(rightCommentsFor != null, player.currentSeries?.id) {
+        if (rightCommentsFor != null) {
+            val current = player.currentSeries
+            if (current != null && current.id != rightCommentsFor?.id) {
+                rightCommentsFor = current
+            }
+        }
     }
     DisposableEffect(Unit) {
         onDispose { player.loopCurrentEpisode = false }
@@ -172,17 +182,19 @@ private fun LandscapeHomeCommentsPanel(
             )
         }
         Spacer(Modifier.height(10.dp))
-        CommentPanel(
-            player = player,
-            modifier = Modifier.fillMaxWidth().weight(1f),
-            seriesIdOverride = series.id,
-            vidOverride = vid,
-            seriesLevel = true,
-            onTotalChanged = { total = it },
-            onComposerActiveChanged = { composerActive = it },
-            onEmojiOpenChanged = { emojiOpen = it },
-            collapseTick = collapseTick,
-        )
+        key(series.id) {
+            CommentPanel(
+                player = player,
+                modifier = Modifier.fillMaxWidth().weight(1f),
+                seriesIdOverride = series.id,
+                vidOverride = vid,
+                seriesLevel = true,
+                onTotalChanged = { total = it },
+                onComposerActiveChanged = { composerActive = it },
+                onEmojiOpenChanged = { emojiOpen = it },
+                collapseTick = collapseTick,
+            )
+        }
     }
 }
 
