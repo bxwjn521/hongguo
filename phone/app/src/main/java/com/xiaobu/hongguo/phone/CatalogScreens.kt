@@ -711,6 +711,8 @@ fun MineScreen(player: PhonePlayer, onOpenDetail: (Series, List<Series>) -> Unit
     var reserveTab by remember { mutableStateOf(0) }
     var reserveSelecting by remember { mutableStateOf(false) }
     var selectedReserve by remember { mutableStateOf(setOf<String>()) }
+    var favoriteSelecting by remember { mutableStateOf(false) }
+    var selectedFavorites by remember { mutableStateOf(setOf<String>()) }
     val labels = listOf("历史", "预约", "收藏", "设置")
     fun isOnlineReservation(entry: SavedDrama): Boolean =
         !entry.series.id.startsWith("reservation:") && entry.series.badge != "待上线"
@@ -721,10 +723,14 @@ fun MineScreen(player: PhonePlayer, onOpenDetail: (Series, List<Series>) -> Unit
         if (currentPage == 1) reserveTab = 0 else if (currentPage == 2) reserveTab = 1
         reserveSelecting = false
         selectedReserve = emptySet()
+        favoriteSelecting = false
+        selectedFavorites = emptySet()
     }
-    BackHandler(enabled = reserveSelecting) {
+    BackHandler(enabled = reserveSelecting || favoriteSelecting) {
         reserveSelecting = false
         selectedReserve = emptySet()
+        favoriteSelecting = false
+        selectedFavorites = emptySet()
     }
     var showLogin by remember { mutableStateOf(false) }
     val context = LocalContext.current
@@ -989,25 +995,40 @@ fun MineScreen(player: PhonePlayer, onOpenDetail: (Series, List<Series>) -> Unit
                         // 账号接口没有下发官方角标时就不显示，不再额外补查
                         val labelText = entry.series.officialBadge
                         val reservPage = page == 1 || page == 2
-                        val selected = reservPage && entry.series.id in selectedReserve
+                        val favoritePage = page == 3
+                        val selecting = if (reservPage) reserveSelecting else favoritePage && favoriteSelecting
+                        val selected = when {
+                            reservPage -> entry.series.id in selectedReserve
+                            favoritePage -> entry.series.id in selectedFavorites
+                            else -> false
+                        }
                         val cardModifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(10.dp))
                             .background(CardBg)
-                        val interactiveModifier = if (reservPage) {
-                            cardModifier.pointerInput(page, reserveSelecting, selected, entry.series.id) {
+                        val interactiveModifier = if (reservPage || favoritePage) {
+                            cardModifier.pointerInput(page, selecting, selected, entry.series.id) {
                                 detectTapGestures(
                                     onTap = {
-                                        if (reserveSelecting) {
-                                            selectedReserve = if (selected) selectedReserve - entry.series.id else selectedReserve + entry.series.id
+                                        if (selecting) {
+                                            if (reservPage) {
+                                                selectedReserve = if (selected) selectedReserve - entry.series.id else selectedReserve + entry.series.id
+                                            } else {
+                                                selectedFavorites = if (selected) selectedFavorites - entry.series.id else selectedFavorites + entry.series.id
+                                            }
                                         } else if (page != 2) {
                                             // 未上线预约海报仅支持长按进入选择模式，普通点击不做反应
                                             onOpenDetail(entry.series, pageItems.map { it.series })
                                         }
                                     },
                                     onLongPress = {
-                                        reserveSelecting = true
-                                        selectedReserve = selectedReserve + entry.series.id
+                                        if (reservPage) {
+                                            reserveSelecting = true
+                                            selectedReserve = selectedReserve + entry.series.id
+                                        } else {
+                                            favoriteSelecting = true
+                                            selectedFavorites = selectedFavorites + entry.series.id
+                                        }
                                     }
                                 )
                             }
@@ -1052,7 +1073,7 @@ fun MineScreen(player: PhonePlayer, onOpenDetail: (Series, List<Series>) -> Unit
                                             .padding(horizontal = 5.dp, vertical = 2.dp)
                                     )
                                 }
-                                if (reserveSelecting) {
+                                if (selecting) {
                                     Box(
                                         modifier = Modifier
                                             .fillMaxSize()
@@ -1095,12 +1116,19 @@ fun MineScreen(player: PhonePlayer, onOpenDetail: (Series, List<Series>) -> Unit
                 }
             }
         }
-        if (reserveSelecting) {
-            val selectableIds = when (currentPage) {
-                1 -> LocalStore.reservations.filter { isOnlineReservation(it) }
-                2 -> LocalStore.reservations.filter { !isOnlineReservation(it) }
-                else -> emptyList()
-            }.map { it.series.id }.toSet()
+        val selectingFavorites = currentPage == 3 && favoriteSelecting
+        val selectingReservations = (currentPage == 1 || currentPage == 2) && reserveSelecting
+        if (selectingFavorites || selectingReservations) {
+            val selectableIds = if (selectingFavorites) {
+                LocalStore.favorites.map { it.series.id }.toSet()
+            } else {
+                when (currentPage) {
+                    1 -> LocalStore.reservations.filter { isOnlineReservation(it) }
+                    2 -> LocalStore.reservations.filter { !isOnlineReservation(it) }
+                    else -> emptyList()
+                }.map { it.series.id }.toSet()
+            }
+            val selectedCount = if (selectingFavorites) selectedFavorites.size else selectedReserve.size
             Row(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -1113,12 +1141,15 @@ fun MineScreen(player: PhonePlayer, onOpenDetail: (Series, List<Series>) -> Unit
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Text("已选 ${selectedReserve.size}", color = TextSub, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                Text("已选 $selectedCount", color = TextSub, fontSize = 13.sp, modifier = Modifier.weight(1f))
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(999.dp))
                         .background(Color(0xFF2A2E3A))
-                        .clickable { selectedReserve = selectableIds }
+                        .clickable {
+                            if (selectingFavorites) selectedFavorites = selectableIds
+                            else selectedReserve = selectableIds
+                        }
                         .padding(horizontal = 10.dp, vertical = 6.dp)
                 ) { Text("全选", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium) }
                 Box(
@@ -1126,8 +1157,13 @@ fun MineScreen(player: PhonePlayer, onOpenDetail: (Series, List<Series>) -> Unit
                         .clip(RoundedCornerShape(999.dp))
                         .background(Color(0xFF2A2E3A))
                         .clickable {
-                            reserveSelecting = false
-                            selectedReserve = emptySet()
+                            if (selectingFavorites) {
+                                favoriteSelecting = false
+                                selectedFavorites = emptySet()
+                            } else {
+                                reserveSelecting = false
+                                selectedReserve = emptySet()
+                            }
                         }
                         .padding(horizontal = 10.dp, vertical = 6.dp)
                 ) { Text("取消", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium) }
@@ -1136,21 +1172,43 @@ fun MineScreen(player: PhonePlayer, onOpenDetail: (Series, List<Series>) -> Unit
                         .clip(RoundedCornerShape(999.dp))
                         .background(Accent)
                         .clickable {
-                            val ids = selectedReserve
-                            if (ids.isNotEmpty()) {
-                                ids.forEach { id ->
-                                    val entry = LocalStore.reservations.firstOrNull { it.series.id == id }
-                                    if (entry != null) {
-                                        LocalStore.toggleReservation(entry.series)
-                                        AccountManager.onReserve(entry.series, false)
+                            if (selectingFavorites) {
+                                val ids = selectedFavorites
+                                if (ids.isNotEmpty()) {
+                                    ids.forEach { id ->
+                                        val entry = LocalStore.favorites.firstOrNull { it.series.id == id }
+                                        if (entry != null) {
+                                            LocalStore.toggleFavorite(entry.series)
+                                            AccountManager.onFavoriteChanged(entry.series, false)
+                                        }
                                     }
                                 }
+                                favoriteSelecting = false
+                                selectedFavorites = emptySet()
+                            } else {
+                                val ids = selectedReserve
+                                if (ids.isNotEmpty()) {
+                                    ids.forEach { id ->
+                                        val entry = LocalStore.reservations.firstOrNull { it.series.id == id }
+                                        if (entry != null) {
+                                            LocalStore.toggleReservation(entry.series)
+                                            AccountManager.onReserve(entry.series, false)
+                                        }
+                                    }
+                                }
+                                reserveSelecting = false
+                                selectedReserve = emptySet()
                             }
-                            reserveSelecting = false
-                            selectedReserve = emptySet()
                         }
                         .padding(horizontal = 12.dp, vertical = 6.dp)
-                ) { Text("取消预约", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                ) {
+                    Text(
+                        if (selectingFavorites) "取消收藏" else "取消预约",
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
             }
         }
         }
