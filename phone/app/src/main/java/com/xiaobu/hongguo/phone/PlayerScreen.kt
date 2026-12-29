@@ -948,7 +948,11 @@ fun PlayerScreen(
                         .height(48.dp)
                         .zIndex(3f)
                 ) {
-                    LandscapeTextButton("相关剧集", modifier = Modifier.align(Alignment.CenterStart)) {
+                    LandscapeTextButton(
+                        "相关剧集",
+                        active = panel == PlayerPanel.RELATED,
+                        modifier = Modifier.align(Alignment.CenterStart)
+                    ) {
                         landscapePopup = LandscapePopup.NONE
                         panel = PlayerPanel.RELATED
                     }
@@ -978,24 +982,33 @@ fun PlayerScreen(
                     ) {
                         LandscapeTextButton(
                             formatRate(player.playbackRate),
+                            active = landscapePopup == LandscapePopup.SPEED,
                             modifier = Modifier.onGloballyPositioned { popupSpeedRect = it.boundsInRoot() }
                         ) {
                             landscapePopup = if (landscapePopup == LandscapePopup.SPEED) LandscapePopup.NONE else LandscapePopup.SPEED
                         }
                         LandscapeTextButton(
                             "${player.maxQuality}P",
+                            active = landscapePopup == LandscapePopup.QUALITY,
                             modifier = Modifier.onGloballyPositioned { popupQualityRect = it.boundsInRoot() }
                         ) {
                             landscapePopup = if (landscapePopup == LandscapePopup.QUALITY) LandscapePopup.NONE else LandscapePopup.QUALITY
                         }
-                        LandscapeTextButton("下载") { openDownloadConfirm() }
+                        LandscapeTextButton(
+                            "下载",
+                            active = showDownloadDialog
+                        ) { openDownloadConfirm() }
                         LandscapeTextButton(
                             "弹幕设置",
+                            active = landscapePopup == LandscapePopup.DANMAKU,
                             modifier = Modifier.onGloballyPositioned { popupDanmakuRect = it.boundsInRoot() }
                         ) {
                             landscapePopup = if (landscapePopup == LandscapePopup.DANMAKU) LandscapePopup.NONE else LandscapePopup.DANMAKU
                         }
-                        LandscapeTextButton("选集") {
+                        LandscapeTextButton(
+                            "选集",
+                            active = panel == PlayerPanel.EPISODES
+                        ) {
                             landscapePopup = LandscapePopup.NONE
                             panel = PlayerPanel.EPISODES
                         }
@@ -2547,6 +2560,7 @@ private fun RotateArrowIcon(clockwise: Boolean, color: Color) {
 private fun LandscapeTextButton(
     label: String,
     modifier: Modifier = Modifier,
+    active: Boolean = false,
     onClick: () -> Unit
 ) {
     Text(
@@ -2557,8 +2571,9 @@ private fun LandscapeTextButton(
         maxLines = 1,
         modifier = modifier
             .clip(RoundedCornerShape(8.dp))
+            .background(if (active) Accent else Color(0xFF2A2E3A))
             .clickable(onClick = onClick)
-            .padding(horizontal = 4.dp, vertical = 6.dp)
+            .padding(horizontal = 12.dp, vertical = 6.dp)
     )
 }
 
