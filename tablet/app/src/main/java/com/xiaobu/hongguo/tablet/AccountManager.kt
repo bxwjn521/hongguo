@@ -1,0 +1,286 @@
+package com.xiaobu.hongguo.tablet
+
+import android.content.Context
+import android.os.Looper
+import android.os.Handler
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import com.hongguotv.core.AccountCredentials
+import com.hongguotv.core.AppCommentPages
+import com.hongguotv.core.CloudAccountClient
+import com.hongguotv.core.CloudProgress
+import com.hongguotv.core.CloudProfile
+import com.hongguotv.core.PhoneLogin
+import com.hongguotv.core.RelatedWork
+import com.hongguotv.core.QrAuthorizeInfo
+import com.hongguotv.core.QrAuthorizer
+import com.hongguotv.core.Series
+import java.io.File
+import java.security.KeyStore
+import java.util.concurrent.Executors
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import okhttp3.OkHttpClient
+
+private class LocalAccountStore(context: Context) {
+    private val prefs = context.getSharedPreferences("hongguo_phone_account_secure", Context.MODE_PRIVATE)
+    private val alias = "hongguo.phone.account.v1"
+
+    private fun key(): SecretKey {
+        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        (store.getKey(alias, null) as? SecretKey)?.let { return it }
+        return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").apply {
+            init(
+                KeyGenParameterSpec.Builder(
+                    alias,
+                    KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
+                )
+                    .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                    .build()
+            )
+        }.generateKey()
+    }
+
+    fun read(): AccountCredentials? {
+        val raw = prefs.getString("session", null) ?: return null
+        return runCatching {
+            val plain = AccountCipher.decrypt(Base64.decode(raw, Base64.NO_WRAP), key(), false)
+            AccountCredentials.fromJson(String(plain, Charsets.UTF_8))
+        }.getOrNull()
+    }
+
+    fun save(credentials: AccountCredentials) {
+        val raw = AccountCipher.encrypt(credentials.toJson().toByteArray(Charsets.UTF_8), key(), false)
+        prefs.edit().putString("session", Base64.encodeToString(raw, Base64.NO_WRAP)).commit()
+    }
+
+    fun clear() {
+        prefs.edit().clear().commit()
+    }
+}
+
+/** 红果账号本地直连：手机端直接与红果接口通信，不经过 NAS 服务端。 */
+object AccountManager {
+    private var store: LocalAccountStore? = null
+    private val executor = Executors.newSingleThreadExecutor()
+    private val http by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+            .callTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
+            .build()
+    }
+    private val cloud by lazy { CloudAccountClient(http) }
+    private val retryGate = PhoneLogin.RetryGate { android.os.SystemClock.elapsedRealtime() }
+    private var currentLogin: PhoneLogin? = null
+    @Volatile
+    private var credentials: AccountCredentials? = null
+
+    var signedIn by mutableStateOf(false)
+        private set
+    var profile by mutableStateOf<CloudProfile?>(null)
+        private set
+    var statusMessage by mutableStateOf("")
+        private set
+    var syncing by mutableStateOf(false)
+        private set
+
+    fun currentCredentials(): AccountCredentials? = credentials
+
+    fun init(context: Context) {
+        if (store != null) return
+        store = LocalAccountStore(context.applicationContext)
+        val saved = store?.read()
+        if (saved != null) {
+            credentials = saved
+            signedIn = true
+            executor.execute {
+                runCatching { cloud.profile(saved) }.onSuccess { p ->
+                    profile = p
+                }
+                // 历史 / 收藏 / 预约同步放在后台延后执行，不抢占首页推荐流首屏请求
+                runCatching { Thread.sleep(2500) }
+                runCatching { syncCloudToLocal(saved) }
+            }
+        }
+    }
+
+    /** 发送短信验证码（阻塞调用，请在 IO 线程执行）。 */
+    fun sendCode(mobile: String): PhoneLogin.Sent {
+        val login = PhoneLogin(http, retryGate)
+        currentLogin = login
+        return login.send(mobile.trim())
+    }
+
+    /** 扫描其他红果登录二维码，解析来源与授权参数（阻塞调用，请在 IO 线程执行）。 */
+    fun prepareQrAuthorize(scannedContent: String): QrAuthorizeInfo {
+        val creds = credentials ?: throw IllegalStateException("请先登录当前红果账号，再扫码授权其他红果登录")
+        return QrAuthorizer(http).prepare(creds, scannedContent)
+    }
+
+    /** 确认授权对方设备登录当前账号（阻塞调用）。 */
+    fun confirmQrAuthorize(info: QrAuthorizeInfo) {
+        val creds = credentials ?: throw IllegalStateException("请先登录当前红果账号")
+        QrAuthorizer(http).confirm(creds, info)
+    }
+
+    /** 验证码登录并同步云端数据（阻塞调用，请在 IO 线程执行）。 */
+    fun verifyAndLogin(code: String): CloudProfile {
+        val login = currentLogin ?: throw IllegalStateException("请先获取验证码")
+        val creds = login.verify(code.trim())
+        val p = cloud.profile(creds)
+        credentials = creds
+        store?.save(creds)
+        signedIn = true
+        profile = p
+        statusMessage = ""
+        // 未登录期间积攒的本地历史在登录后直接删除，不与云端历史合并
+        Handler(Looper.getMainLooper()).post { LocalStore.clearHistory() }
+        runCatching { syncCloudToLocal(creds) }
+        currentLogin = null
+        return p
+    }
+
+    private fun syncCloudToLocal(creds: AccountCredentials) {
+        syncing = true
+        try {
+            val fav = runCatching { cloud.favorites(creds) }.getOrNull().orEmpty().map { it.series }
+            val res = runCatching { cloud.reservations(creds, false) }.getOrNull().orEmpty().map { it.series } +
+                runCatching { cloud.reservations(creds, true) }.getOrNull().orEmpty().map { it.series }
+            val hist = runCatching { cloud.history(creds) }.getOrNull().orEmpty()
+            // LocalStore 使用 Compose SnapshotStateList，必须在主线程合并，避免后台同步与首页读取并发导致
+            // ConcurrentModificationException 闪退
+            Handler(Looper.getMainLooper()).post {
+                LocalStore.mergeCloud(fav, res, hist)
+            }
+        } finally {
+            syncing = false
+        }
+    }
+
+    fun logout() {
+        credentials = null
+        profile = null
+        signedIn = false
+        statusMessage = ""
+        store?.clear()
+    }
+
+    fun onFavoriteChanged(series: Series, add: Boolean) {
+        val creds = credentials ?: return
+        executor.execute { runCatching { cloud.setFavorite(creds, series.id, add) } }
+    }
+
+    fun onReserve(series: Series, reserved: Boolean = true) {
+        val creds = credentials ?: return
+        executor.execute {
+            runCatching {
+                cloud.reserve(creds, RelatedWork(series, "", true), reserved)
+            }
+        }
+    }
+
+    fun setCommentLike(
+        seriesId: String,
+        commentId: String,
+        liked: Boolean,
+        targetType: Int = 1,
+        serviceId: Int = 2,
+    ): org.json.JSONObject {
+        val creds = credentials ?: throw IllegalStateException("请先登录")
+        return com.hongguotv.core.AppCommentPages().setLike(
+            creds, seriesId, commentId, liked, targetType, serviceId,
+        )
+    }
+
+    fun uploadCommentImage(file: File, fileName: String, mime: String): org.json.JSONObject {
+        val creds = credentials ?: throw IllegalStateException("请先登录后再发送图片")
+        return cloud.uploadCommentImage(creds, file, fileName, mime)
+    }
+
+    fun readComments(
+        seriesId: String,
+        episodeId: String,
+        cursor: String,
+        seriesLevel: Boolean,
+    ): org.json.JSONObject =
+        AppCommentPages().read(seriesId, episodeId, cursor, seriesLevel, credentials)
+
+    fun readReplies(
+        seriesId: String,
+        episodeId: String,
+        commentId: String,
+        cursor: String,
+        seriesLevel: Boolean,
+    ): org.json.JSONObject {
+        val creds = credentials
+        if (creds != null) {
+            runCatching {
+                return AppCommentPages().readReplies(seriesId, episodeId, commentId, cursor, seriesLevel, creds)
+            }
+        }
+        return AppCommentPages().readReplies(seriesId, episodeId, commentId, cursor, seriesLevel, null)
+    }
+
+    fun postComment(
+        seriesId: String,
+        episodeId: String,
+        text: String,
+        images: List<org.json.JSONObject>,
+        seriesLevel: Boolean,
+        score: Int = 0,
+        commentId: String = "",
+    ): org.json.JSONObject {
+        val creds = credentials ?: throw IllegalStateException("请先登录后再评论")
+        if (seriesLevel && commentId.isNotBlank()) {
+            return AppCommentPages().updateComment(
+                creds, seriesId, episodeId, commentId, text, images, seriesLevel, score,
+            )
+        }
+        return AppCommentPages().addComment(creds, seriesId, episodeId, text, images, seriesLevel, score)
+    }
+
+    fun postReply(
+        seriesId: String,
+        episodeId: String,
+        text: String,
+        images: List<org.json.JSONObject>,
+        seriesLevel: Boolean,
+        replyToCommentId: String,
+        replyToReplyId: String = "",
+        replyToUserId: String = "",
+        parentReplyId: String = "",
+    ): org.json.JSONObject {
+        val creds = credentials ?: throw IllegalStateException("请先登录后再回复")
+        return AppCommentPages().addReply(
+            creds, seriesId, episodeId, text, images, seriesLevel,
+            replyToCommentId, replyToReplyId, replyToUserId, parentReplyId,
+        )
+    }
+
+    fun uploadProgress(series: Series, episodeId: String, episodeIndex: Int, position: Long, duration: Long, episodeCount: Int) {
+        val creds = credentials ?: return
+        executor.execute {
+            runCatching {
+                cloud.upload(
+                    creds,
+                    CloudProgress(
+                        series = series,
+                        episodeId = episodeId,
+                        episodeIndex = episodeIndex,
+                        position = position.coerceAtLeast(0L),
+                        duration = duration.coerceAtLeast(0L),
+                        updatedAt = System.currentTimeMillis(),
+                        episodeCount = episodeCount,
+                    ),
+                    episodeCount,
+                )
+            }
+        }
+    }
+}

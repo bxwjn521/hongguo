@@ -1,3 +1,9 @@
-# 平板端（规划中）
+# 红果平板端
 
-本目录预留给未来的红果平板端客户端，目前尚未实现。
+基于手机端代码创建的平板端初始版本，应用包名为 `com.xiaobu.hongguo.tablet`。
+
+```bash
+cd tablet
+export ANDROID_HOME=/opt/android-sdk ANDROID_SDK_ROOT=/opt/android-sdk
+gradle :app:assembleDebug
+```

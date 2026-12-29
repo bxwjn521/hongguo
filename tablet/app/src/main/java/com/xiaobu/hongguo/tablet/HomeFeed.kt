@@ -1,0 +1,1466 @@
+package com.xiaobu.hongguo.tablet
+
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.res.painterResource
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.isImeVisible
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.animateFloatAsState
+import android.graphics.Bitmap
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.pager.VerticalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import android.widget.Toast
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.zIndex
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.hongguotv.core.AppCommentPages
+import com.hongguotv.core.TimedComments
+import com.hongguotv.core.ContentRepository
+import com.hongguotv.core.Detail
+import com.hongguotv.core.DramaCategory
+import com.hongguotv.core.PlaybackDeviceSession
+import com.hongguotv.core.RecommendationCursor
+import com.hongguotv.core.RecommendationFeed
+import com.hongguotv.core.Series
+import com.hongguotv.core.TrialHint
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import org.json.JSONArray
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+
+enum class FeedTab(val label: String, val category: DramaCategory?) {
+    REAL("真人", DramaCategory.REAL),
+    AI("AI", DramaCategory.AI),
+    RECOMMEND("推荐", null),
+}
+
+class FeedTabState {
+    val items = mutableStateListOf<Series>()
+    val pending = mutableListOf<Series>()
+    val seenIds = mutableSetOf<String>()
+    var cursor by mutableStateOf(RecommendationCursor())
+    var nextPage by mutableStateOf(1)
+    var hasMore by mutableStateOf(true)
+    var loading by mutableStateOf(false)
+    var loaded by mutableStateOf(false)
+    var error by mutableStateOf<String?>(null)
+}
+
+class HomeFeedState(private val repository: ContentRepository) {
+    val tabs = mapOf(
+        FeedTab.REAL to FeedTabState(),
+        FeedTab.AI to FeedTabState(),
+        FeedTab.RECOMMEND to FeedTabState(),
+    )
+    private val details = mutableMapOf<String, Detail>()
+    private val hints = mutableMapOf<String, TrialHint>()
+
+    fun state(tab: FeedTab) = tabs.getValue(tab)
+
+    fun hintFor(seriesId: String): TrialHint? = hints[seriesId]
+
+    suspend fun ensureLoaded(tab: FeedTab) {
+        val st = state(tab)
+        if (st.loaded || st.loading || st.items.isNotEmpty()) return
+        // 启动时不再重复展示上次缓存的首部剧集：把缓存里的已看过的剧标记为已刷，
+        // 尽量续接上次游标，然后直接请求新的一批账号推荐。
+        val cached = FeedCache.load(tab.name)
+        if (cached != null) {
+            cached.items.forEach { SwipedSeriesStore.markSwiped(it.id) }
+            cached.hints.forEach { (id, hint) -> hints[id] = hint }
+            if (cached.cursor.isNotBlank() && st.cursor.restore(cached.cursor)) {
+                st.nextPage = cached.nextPage.coerceAtLeast(1)
+                st.hasMore = cached.hasMore
+            }
+        }
+        loadNext(tab, startupOnly = true)
+    }
+
+    private fun saveCache(tab: FeedTab) {
+        val st = state(tab)
+        if (st.items.isEmpty()) return
+        val tail = st.items.takeLast(30)
+        FeedCache.save(tab.name, tail, st.cursor.snapshot(), st.nextPage, st.hasMore, hints)
+    }
+
+    suspend fun refresh(tab: FeedTab) {
+        val st = state(tab)
+        if (st.loading) return
+        st.cursor = RecommendationCursor()
+        st.items.clear()
+        st.pending.clear()
+        st.seenIds.clear()
+        st.nextPage = 1
+        st.hasMore = true
+        st.loaded = false
+        st.error = null
+        loadNext(tab)
+    }
+
+    /** 加载一页并过滤已刷过短剧；整页都被过滤时继续翻页，直到找到未刷过的条目。 */
+    suspend fun loadNext(tab: FeedTab, startupOnly: Boolean = false, retried: Boolean = false) {
+        val st = state(tab)
+        if (st.loading) return
+        st.loading = true
+        st.error = null
+        try {
+            var attempts = 0
+            val maxAttempts = if (startupOnly) 1 else 3
+            while (attempts < maxAttempts) {
+                attempts++
+                if (!st.hasMore || st.nextPage > 100) {
+                    st.cursor = RecommendationCursor()
+                    st.nextPage = 1
+                    st.hasMore = true
+                }
+                val page = withContext(Dispatchers.IO) {
+                    RecommendationFeed(
+                        repository.http,
+                        AccountManager.currentCredentials(),
+                        st.cursor,
+                        tab.category,
+                        playbackSession = PlaybackDeviceSession.shared,
+                    ).page(st.nextPage)
+                }
+                page.trialHints.forEach { (sid, hint) -> hints[sid] = hint }
+                st.nextPage += 1
+                st.hasMore = page.hasMore && page.items.isNotEmpty()
+                val existing = st.items.map { it.id }.toSet()
+                val notExisting = page.items.filter { it.id !in existing }
+                if (startupOnly) {
+                    // 首次打开只分析第一页：有未播放就展示，全部播放过则回退第一项
+                    val fresh = notExisting.filter { !SwipedSeriesStore.isSwiped(it.id) }
+                    val add = if (fresh.isNotEmpty()) fresh else page.items.take(1)
+                    if (add.isNotEmpty()) st.items.addAll(add)
+                    break
+                }
+                // 后续下滑加载直接追加本页新条目，立刻扩充可滑动列表，不再为过滤已刷而连续阻塞多页
+                if (notExisting.isNotEmpty()) {
+                    st.items.addAll(notExisting)
+                    break
+                }
+            }
+            st.loaded = true
+            if (st.items.isEmpty()) st.error = "推荐加载失败，请稍后重试"
+            else {
+                val cacheItems = st.items.takeLast(30)
+                val cacheCursor = st.cursor.snapshot()
+                val cacheNextPage = st.nextPage
+                val cacheHasMore = st.hasMore
+                val cacheHints = hints.toMap()
+                withContext(Dispatchers.IO) {
+                    FeedCache.save(tab.name, cacheItems, cacheCursor, cacheNextPage, cacheHasMore, cacheHints)
+                }
+            }
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            val msg = e.message.orEmpty()
+            if (msg.contains("推荐已刷新") || msg.contains("重新获取")) {
+                st.cursor = RecommendationCursor()
+                st.nextPage = 1
+                st.hasMore = true
+                if (!retried) {
+                    // 旧游标对应的服务端推荐会话已失效时，自动换新会话重拉一次，不把错误页停在首屏
+                    st.loading = false
+                    st.error = null
+                    loadNext(tab, startupOnly = startupOnly, retried = true)
+                    return
+                }
+            }
+            st.error = friendlyError(e)
+            st.loaded = true
+        } finally {
+            st.loading = false
+        }
+    }
+
+    /** 后续预取候选（最多 count 部，过滤已刷但只用于预取，不消费 pending）。 */
+    fun upcoming(tab: FeedTab, count: Int, excludeId: String): List<Series> {
+        val st = state(tab)
+        val out = mutableListOf<Series>()
+        val seen = mutableSetOf<String>()
+        val pool = st.pending + st.items
+        for (item in pool) {
+            val id = item.id
+            if (id.isBlank() || id == excludeId || !seen.add(id)) continue
+            if (st.items.any { it.id == id }) continue
+            if (SwipedSeriesStore.isSwiped(id)) continue
+            out.add(item)
+            if (out.size >= count) break
+        }
+        // pending 不够时补充尚未展示的原始页? 当前页剩余都在 pending 中
+        return out
+    }
+
+    suspend fun detail(series: Series): Detail {
+        details[series.id]?.let { return it }
+        val d = withContext(Dispatchers.IO) { repository.detail(series) }
+        details[series.id] = d
+        return d
+    }
+}
+
+fun friendlyError(e: Throwable): String {
+    val msg = e.message.orEmpty()
+    return when {
+        msg.isBlank() -> "加载失败，请检查网络后重试"
+        msg.contains("HTTP") -> "网络请求失败，请稍后重试"
+        else -> msg.take(60)
+    }
+}
+
+@Composable
+fun HomeFeedScreen(
+    homeState: HomeFeedState,
+    player: PhonePlayer,
+    tab: FeedTab,
+    onTabChanged: (FeedTab) -> Unit,
+    onOpenSearch: () -> Unit,
+    onPlay: (Series, Detail, Int) -> Unit,
+    onCommentOpenChanged: (Boolean) -> Unit,
+    onOpenPlayDrag: (Float) -> Unit = {},
+    onOpenPlayDragEnd: (Float, Float) -> Unit = { _, _ -> },
+    onOpenPlayDragCancel: () -> Unit = {},
+    modifier: Modifier = Modifier,
+    landscapePane: Boolean = false,
+) {
+    var commentsFor by remember { mutableStateOf<Series?>(null) }
+    var commentTotal by remember { mutableStateOf(0L) }
+    var commentComposerActive by remember { mutableStateOf(false) }
+    var commentCollapseTick by remember { mutableStateOf(0) }
+    var commentEmojiOpen by remember { mutableStateOf(false) }
+    var commentPanelHeightPx by remember { mutableIntStateOf(0) }
+    var tabsBottomPx by remember { mutableStateOf(0f) }
+    val commentCounts = remember { mutableStateMapOf<String, Long>() }
+    val scope = rememberCoroutineScope()
+    val st = homeState.state(tab)
+    LaunchedEffect(tab) { homeState.ensureLoaded(tab) }
+    LaunchedEffect(commentsFor != null) {
+        val open = commentsFor != null
+        player.loopCurrentEpisode = open
+        onCommentOpenChanged(open)
+    }
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        onDispose {
+            player.loopCurrentEpisode = false
+            onCommentOpenChanged(false)
+            player.onHomeRequestNextSeries = null
+        }
+    }
+    BackHandler(enabled = commentsFor != null) { commentsFor = null }
+    val commentsOpen = commentsFor != null
+    val homeCfg = LocalConfiguration.current
+    val homeDensity = LocalDensity.current
+    val homeScreenWpx = with(homeDensity) { homeCfg.screenWidthDp.dp.toPx() }
+    val homeScreenHpx = with(homeDensity) { homeCfg.screenHeightDp.dp.toPx() }
+    val homeAspect = player.currentVideoRatio() ?: (9f / 16f)
+    val homeHorizontalVideo = homeAspect > 1.05f
+    val homePanelPx = if (commentPanelHeightPx > 0) commentPanelHeightPx.toFloat() else homeScreenHpx * 0.60f
+    val homeTopAreaPx = (homeScreenHpx - homePanelPx).coerceAtLeast(homeScreenHpx * 0.12f)
+    val homeTargetScale = if (commentsOpen && !homeHorizontalVideo) {
+        ((homeTopAreaPx * 0.90f) / homeScreenHpx).coerceIn(0.18f, 0.8f)
+    } else 1f
+    val homeTargetTransY = if (commentsOpen && !homeHorizontalVideo) {
+        homeTopAreaPx / 2f - homeScreenHpx / 2f
+    } else 0f
+    val feedScale by animateFloatAsState(homeTargetScale, label = "feedShrink")
+    val feedTransY by animateFloatAsState(homeTargetTransY, label = "feedShrinkY")
+    val homeCommentBottomPad = if (commentsOpen && homeHorizontalVideo) {
+        with(homeDensity) { homePanelPx.toDp() }
+    } else 0.dp
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(Color.Black)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    val s = feedScale
+                    scaleX = s
+                    scaleY = s
+                    translationY = feedTransY
+                }
+        ) {
+        if (st.items.isEmpty()) {
+            if (st.loading || !st.loaded) {
+                Column(
+                    modifier = Modifier.align(Alignment.Center),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    CircularProgressIndicator(color = Accent)
+                    Spacer(Modifier.height(12.dp))
+                    Text("正在加载…", color = TextSub, fontSize = 14.sp)
+                }
+            } else {
+                Column(
+                    modifier = Modifier.align(Alignment.Center),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(st.error ?: "暂无内容", color = TextSub, fontSize = 14.sp)
+                    Spacer(Modifier.height(12.dp))
+                    PillButton("重试") { scope.launch { homeState.refresh(tab) } }
+                }
+            }
+        } else {
+            val activeSeriesId = player.currentSeries?.id
+            val initialPage = remember(st.items.size, activeSeriesId) {
+                val id = activeSeriesId
+                if (id.isNullOrBlank()) 0
+                else st.items.indexOfFirst { it.id == id }.takeIf { it >= 0 } ?: 0
+            }
+            val pagerState = rememberPagerState(initialPage = initialPage, pageCount = { st.items.size })
+            // 对齐 TV 自动播放流：当前季最后一集播完且无下一季时，自动滑到首页下一部作品
+            LaunchedEffect(tab, pagerState, st.items.size) {
+                player.onHomeRequestNextSeries = {
+                    val nextPage = pagerState.currentPage + 1
+                    if (nextPage < st.items.size) {
+                        scope.launch { pagerState.animateScrollToPage(nextPage) }
+                        true
+                    } else {
+                        scope.launch { homeState.loadNext(tab) }
+                        false
+                    }
+                }
+            }
+            // 当前剧集评论数（有评论时按钮显示数量，无评论显示“评论”）
+            val currentForComments = st.items.getOrNull(pagerState.currentPage)
+            LaunchedEffect(tab, pagerState.currentPage, currentForComments?.id) {
+                val target = currentForComments ?: return@LaunchedEffect
+                if (commentCounts.containsKey(target.id)) return@LaunchedEffect
+                val firstVid = homeState.hintFor(target.id)?.episodeId ?: return@LaunchedEffect
+                runCatching {
+                    withContext(Dispatchers.IO) { AppCommentPages().read(target.id, firstVid, "", true) }
+                }.onSuccess { data ->
+                    commentCounts[target.id] = data.optLong("total", 0L)
+                }
+            }
+            // 首页需要为后续最多 15 部作品预取，列表不足时提前翻页补全
+            // 持续提前补页：当前页后至少保持约 10 部缓冲，快速连滑也不会撞到列表末尾
+            LaunchedEffect(tab, pagerState) {
+                while (isActive) {
+                    val now = homeState.state(tab)
+                    if (now.items.isNotEmpty() && !now.loading &&
+                        now.items.size <= pagerState.currentPage + 10) {
+                        homeState.loadNext(tab)
+                        delay(if (now.error != null) 800 else 100)
+                    } else {
+                        delay(100)
+                    }
+                }
+            }
+            // 后续最多 3 部：用卡片首集 vid 立即预取视频并记住，同时并行补详情
+            LaunchedEffect(tab, pagerState.currentPage, st.items.size) {
+                player.playContext = PlayContext.HOME
+                val start = pagerState.currentPage + 1
+                player.homeUpcomingProvider = {
+                    if (start in st.items.indices) st.items.drop(start).take(3) else emptyList()
+                }
+                st.items.drop(start).take(3).forEach { upcoming ->
+                    val hint = homeState.hintFor(upcoming.id)
+                    if (hint != null) {
+                        player.rememberHint(upcoming, hint.episodeId)
+                        player.prefetchHint(upcoming, hint.episodeId)
+                    }
+                    scope.launch {
+                        runCatching {
+                            if (player.cachedDetail(upcoming.id) == null) {
+                                val d = homeState.detail(upcoming)
+                                player.rememberDetail(upcoming, d)
+                            }
+                        }
+                    }
+                }
+                // 上一部同样提前预取（详情 + 上次观看集数片源），向上滑回上一部时无需重新取链接
+                val previous = st.items.getOrNull(pagerState.currentPage - 1)
+                if (previous != null && previous.id != player.currentSeries?.id) {
+                    val hint = homeState.hintFor(previous.id)
+                    if (hint != null) {
+                        player.rememberHint(previous, hint.episodeId)
+                        player.prefetchHint(previous, hint.episodeId)
+                    }
+                    scope.launch {
+                        runCatching {
+                            val detail = player.cachedDetail(previous.id) ?: runCatching { homeState.detail(previous) }.getOrNull()?.also {
+                                player.rememberDetail(previous, it)
+                            }
+                            if (detail != null) {
+                                val hist = LocalStore.historyFor(previous.id)
+                                val idx = (hist?.episodeIndex ?: 0).coerceIn(0, (detail.episodes.size - 1).coerceAtLeast(0))
+                                player.prefetchEpisode(previous, detail, idx)
+                            }
+                        }
+                    }
+                }
+            }
+            // 普通滑动立即起播；快速连滑时合并中间页；推荐卡片带首集 vid 时不等详情直接秒开
+            LaunchedEffect(tab, pagerState) {
+                var lastChangeAt = 0L
+                var lastPageSeen = -1
+                snapshotFlow { pagerState.currentPage to st.items.getOrNull(pagerState.currentPage)?.id }
+                    .collectLatest { (page, _) ->
+                    val series = st.items.getOrNull(page) ?: return@collectLatest
+                    val now = System.nanoTime() / 1_000_000L
+                    val pageChanged = page != lastPageSeen
+                    val rapid = pageChanged && lastPageSeen != -1 && now - lastChangeAt < 180L
+                    if (pageChanged) {
+                        lastChangeAt = now
+                        lastPageSeen = page
+                    }
+                    if (rapid) delay(120)
+                    if (pageChanged) SwipedSeriesStore.markSwiped(series.id)
+                    player.playContext = PlayContext.HOME
+                    // 从播放页返回首页时保留当前播放，不重新播放/中断
+                    if (player.currentSeries?.id == series.id && player.currentVid.isNotBlank()) {
+                        return@collectLatest
+                    }
+                    val hist = LocalStore.historyFor(series.id)
+                    val cached = player.cachedDetail(series.id)
+                    if (cached != null) {
+                        val idx = hist?.episodeIndex?.coerceIn(0, (cached.episodes.size - 1).coerceAtLeast(0)) ?: 0
+                        val pos = if (idx == (hist?.episodeIndex ?: -1)) hist?.positionMs ?: 0L else 0L
+                        player.play(series, cached, idx, pos, autoPlay = true)
+                    } else {
+                        val hint = homeState.hintFor(series.id)
+                        if (hint != null && (hist == null || hist.episodeIndex == 0)) {
+                            player.rememberHint(series, hint.episodeId)
+                            val placeholder = Detail(series, listOf(hint.episodeId))
+                            player.play(series, placeholder, 0, hist?.positionMs ?: 0L, autoPlay = true)
+                            scope.launch {
+                                runCatching { homeState.detail(series) }.onSuccess { full ->
+                                    player.rememberDetail(series, full)
+                                    player.updateCurrentDetail(series, full)
+                                }
+                            }
+                        } else {
+                            val detail = try { homeState.detail(series) } catch (_: Exception) { null } ?: return@collectLatest
+                            player.rememberDetail(series, detail)
+                            val idx = hist?.episodeIndex?.coerceIn(0, (detail.episodes.size - 1).coerceAtLeast(0)) ?: 0
+                            val pos = if (idx == (hist?.episodeIndex ?: -1)) hist?.positionMs ?: 0L else 0L
+                            player.play(series, detail, idx, pos, autoPlay = true)
+                        }
+                    }
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(bottom = homeCommentBottomPad)
+            ) {
+            VerticalPager(
+                state = pagerState,
+                modifier = Modifier.fillMaxSize(),
+                beyondViewportPageCount = 1
+            ) { page ->
+                val series = st.items.getOrNull(page)
+                if (series != null) {
+                    FeedPageOverlay(
+                        series = series,
+                        isCurrent = page == pagerState.currentPage,
+                        player = player,
+                        showOverlay = !commentsOpen,
+                        horizontalTopCanvas = commentsOpen && homeHorizontalVideo,
+                        onRetry = { scope.launch { homeState.refresh(tab) } },
+                        onOpenPlay = {
+                            scope.launch {
+                                val detail = runCatching { homeState.detail(series) }.getOrNull()
+                                    ?: player.currentDetail?.takeIf { player.currentSeries?.id == series.id }
+                                    ?: return@launch
+                                val idx = if (player.currentSeries?.id == series.id) {
+                                    player.currentEpisodeIndex.coerceIn(0, (detail.episodes.size - 1).coerceAtLeast(0))
+                                } else 0
+                                onPlay(series, detail, idx)
+                            }
+                        },
+                        commentCount = commentCounts[series.id] ?: 0L,
+                        onOpenComments = {
+                            commentTotal = commentCounts[series.id] ?: 0L
+                            commentComposerActive = false
+                            commentsFor = series
+                        },
+                        onOpenPlayDrag = onOpenPlayDrag,
+                        onOpenPlayDragEnd = onOpenPlayDragEnd,
+                        onOpenPlayDragCancel = onOpenPlayDragCancel,
+                        danmakuTopInsetPx = tabsBottomPx,
+                        landscapePane = landscapePane
+                    )
+                }
+            }
+            }
+        }
+        }
+
+        if (!commentsOpen) {
+        // 顶部栏目切换
+        Row(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = 37.dp)
+                .onGloballyPositioned { coords -> tabsBottomPx = coords.boundsInRoot().bottom },
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            FeedTab.entries.forEach { item ->
+                val selected = item == tab
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(if (selected) Color.White else Color(0xCC4A4A4E))
+                        .clickable {
+                            if (item != tab) {
+                                onTabChanged(item)
+                                player.stop()
+                            }
+                        }
+                        .padding(horizontal = 18.dp, vertical = 7.dp)
+                ) {
+                    Text(
+                        item.label,
+                        color = if (selected) Color(0xFF14161D) else Color.White,
+                        fontSize = 16.sp,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                    )
+                }
+            }
+        }
+        if (!landscapePane) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 34.dp, end = 14.dp)
+                    .size(40.dp)
+                    .clickable(onClick = onOpenSearch),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Search,
+                    contentDescription = "搜索",
+                    tint = Color.White,
+                    modifier = Modifier.size(26.dp)
+                )
+            }
+        }
+        }
+
+        val commentTarget = commentsFor
+        if (commentTarget != null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clickable {
+                    if (commentComposerActive) commentCollapseTick++ else commentsFor = null
+                }
+            )
+            // 首页评论始终按剧集评论加载，不随当前播放到第几集变化
+            val commentVid = homeState.hintFor(commentTarget.id)?.episodeId
+                ?: if (player.currentSeries?.id == commentTarget.id) player.currentVid else ""
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .height(
+                        if (commentEmojiOpen) {
+                            LocalConfiguration.current.screenHeightDp.dp * 0.60f
+                        } else {
+                            maxOf(
+                                LocalConfiguration.current.screenHeightDp.dp * 0.60f,
+                                with(LocalDensity.current) { WindowInsets.ime.getBottom(this).toDp() } + 205.dp
+                            )
+                        }
+                    )
+                    .clip(RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp))
+                    .background(Color(0xFF17171A))
+                    .clickable { }
+                    .onSizeChanged { commentPanelHeightPx = it.height }
+                    .padding(horizontal = 16.dp)
+                    .padding(top = 8.dp, bottom = 4.dp)
+            ) {
+                Box(Modifier.fillMaxWidth().height(36.dp)) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.CenterStart)
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .clickable { commentsFor = null },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Canvas(Modifier.size(24.dp)) {
+                            val w = size.width
+                            val h = size.height
+                            val p = Path().apply {
+                                moveTo(w * 0.24f, h * 0.38f)
+                                lineTo(w * 0.50f, h * 0.64f)
+                                lineTo(w * 0.76f, h * 0.38f)
+                            }
+                            drawPath(p, Color.White, style = Stroke(width = w * 0.085f))
+                        }
+                    }
+                    Text(
+                        if (commentTotal > 0) "${commentTotal}条评论" else "评论",
+                        color = Color.White,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.align(Alignment.Center)
+                    )
+                }
+                CommentPanel(
+                    player = player,
+                    modifier = Modifier.fillMaxWidth().weight(1f),
+                    seriesIdOverride = commentTarget.id,
+                    vidOverride = commentVid,
+                    seriesLevel = true,
+                    onTotalChanged = {
+                        commentTotal = it
+                        commentCounts[commentTarget.id] = it
+                    },
+                    onComposerActiveChanged = { commentComposerActive = it },
+                    onEmojiOpenChanged = { commentEmojiOpen = it },
+                    collapseTick = commentCollapseTick,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PageVideoSurface(series: Series, player: PhonePlayer, portraitShiftFraction: Float = 0.12f) {
+    // 本页首次拿到对应播放器后固定绑定到本页视图，直到页面销毁；
+    // 预准备引擎升级为 active 后仍是同一个 ExoPlayer，不会触发 setVideoTextureView 重绑造成闪帧。
+    val holder = remember(series.id) { arrayOfNulls<androidx.media3.exoplayer.ExoPlayer>(1) }
+    val desired = when {
+        player.currentSeries?.id == series.id && !player.loading -> player.exo
+        player.standbySeriesIdState == series.id -> player.standbyExo
+        else -> null
+    }
+    // 有新的直播放器时更新绑定（来回滑动回到旧页也能重新接到 active，避免画面冻在旧帧）；
+    // 滑走的旧页拿不到直播放器时保留最后绑定的画面，并冻结尺寸不再跟随播放器变化。
+    if (desired != null) holder[0] = desired
+    holder[0]?.let { exo ->
+        VideoSurface(exo, Modifier.fillMaxSize(), live = desired != null, portraitShiftFraction = portraitShiftFraction)
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun FeedPageOverlay(
+    series: Series,
+    isCurrent: Boolean,
+    player: PhonePlayer,
+    showOverlay: Boolean,
+    horizontalTopCanvas: Boolean = false,
+    commentCount: Long = 0L,
+    onRetry: () -> Unit,
+    onOpenPlay: () -> Unit,
+    onOpenComments: () -> Unit,
+    onOpenPlayDrag: (Float) -> Unit = {},
+    onOpenPlayDragEnd: (Float, Float) -> Unit = { _, _ -> },
+    onOpenPlayDragCancel: () -> Unit = {},
+    danmakuTopInsetPx: Float = 0f,
+    landscapePane: Boolean = false,
+) {
+    val actionBottom = if (landscapePane) 44.dp else 112.dp
+    val infoBottom = if (landscapePane) 36.dp else 104.dp
+    val previewBottom = if (landscapePane) 40.dp else 108.dp
+    val progressBottom = if (landscapePane) 18.dp else 86.dp
+    var descExpanded by remember(series.id) { mutableStateOf(false) }
+    var fastForwarding by remember(series.id) { mutableStateOf(false) }
+    var dragging by remember(series.id) { mutableStateOf(false) }
+    var dragValue by remember(series.id) { mutableFloatStateOf(0f) }
+    var viewWidth by remember(series.id) { mutableStateOf(0) }
+    var seekThumb by remember(series.id) { mutableStateOf<Bitmap?>(null) }
+    var longPressActive by remember(series.id) { mutableStateOf(false) }
+    val playBtnLight = rememberPlayButtonLightBackground(
+        player,
+        paused = isCurrent && showOverlay && !player.playing && !player.loading && player.error == null
+    )
+    var danmakuComposing by remember(series.id) { mutableStateOf(false) }
+    var danmakuDraft by remember(series.id) { mutableStateOf("") }
+    var danmakuSending by remember(series.id) { mutableStateOf(false) }
+    val danmakuFocus = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
+    val scope = rememberCoroutineScope()
+    BackHandler(enabled = isCurrent && danmakuComposing) {
+        danmakuComposing = false
+        runCatching { keyboard?.hide() }
+    }
+    LaunchedEffect(danmakuComposing) {
+        if (danmakuComposing) {
+            delay(80)
+            runCatching { danmakuFocus.requestFocus() }
+            runCatching { keyboard?.show() }
+        }
+    }
+    // 系统收起键盘时同步收起弹幕输入框，弹幕按钮立即恢复显示
+    val dmImeVisible = WindowInsets.isImeVisible
+    val dmImeBottom = WindowInsets.ime.getBottom(LocalDensity.current)
+    var dmWasImeVisible by remember { mutableStateOf(false) }
+    var dmShownImeBottom by remember { mutableStateOf(0) }
+    LaunchedEffect(dmImeBottom, dmImeVisible) {
+        if (dmImeBottom > dmShownImeBottom) dmShownImeBottom = dmImeBottom
+        val hiding = dmShownImeBottom > 0 &&
+            (dmImeBottom < dmShownImeBottom || (dmWasImeVisible && !dmImeVisible))
+        if (hiding && danmakuComposing) {
+            danmakuComposing = false
+            dmShownImeBottom = 0
+        }
+        if (dmImeBottom == 0) dmShownImeBottom = 0
+        dmWasImeVisible = dmImeVisible
+    }
+    val context = LocalContext.current
+    val danmakuItems = remember { mutableStateListOf<DanmakuItem>() }
+    LaunchedEffect(isCurrent, player.currentVid, player.durationMs) {
+        danmakuItems.clear()
+        if (!isCurrent) return@LaunchedEffect
+        val vid = player.currentVid
+        val currentSeries = player.currentSeries
+        val duration = player.durationMs
+        if (vid.isBlank() || currentSeries == null || duration <= 0L || duration > 86_400_000L) return@LaunchedEffect
+        val loaded = runCatching {
+            withContext(Dispatchers.IO) {
+                TimedComments(player.repository.http).read(currentSeries.id, vid, 0L, duration, "")
+            }
+        }.getOrNull() ?: return@LaunchedEffect
+        val arr: JSONArray = loaded.optJSONArray("items") ?: return@LaunchedEffect
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val id = o.optString("id")
+            val text = o.optString("text")
+            val time = o.optLong("timeMS", -1L)
+            if (id.isNotBlank() && text.isNotBlank() && time >= 0L) {
+                danmakuItems.add(DanmakuItem(id, text, time))
+            }
+        }
+    }
+    val currentThumbs = player.currentThumbs
+    LaunchedEffect(player.currentVid, currentThumbs) {
+        if (!isCurrent) return@LaunchedEffect
+        val thumbs = currentThumbs ?: return@LaunchedEffect
+        withContext(Dispatchers.IO) { SeekPreviewLoader.prefetch(context, thumbs) }
+    }
+    LaunchedEffect(player.currentVid, currentThumbs) {
+        snapshotFlow {
+            val thumbs = player.currentThumbs
+            val total = player.durationMs
+            if (!dragging || thumbs == null || total <= 0L) -1
+            else SeekPreviewLoader.thumbIndex(thumbs, (dragValue / total.toFloat()).coerceIn(0f, 1f))
+        }.distinctUntilChanged().collectLatest { index ->
+            if (index < 0) {
+                seekThumb = null
+                return@collectLatest
+            }
+            val thumbs = player.currentThumbs ?: return@collectLatest
+            seekThumb = withContext(Dispatchers.IO) { SeekPreviewLoader.loadCell(context, thumbs, index) }
+        }
+    }
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .onSizeChanged { viewWidth = it.width }
+            .pointerInput(series.id, isCurrent, showOverlay) {
+                if (!isCurrent || !showOverlay) return@pointerInput
+                var totalX = 0f
+                var startTime = 0L
+                detectHorizontalDragGestures(
+                    onDragStart = {
+                        totalX = 0f
+                        startTime = android.os.SystemClock.uptimeMillis()
+                    },
+                    onHorizontalDrag = { change, dragAmount ->
+                        change.consume()
+                        totalX += dragAmount
+                        // 首页左滑进入播放页：跟手移动，右滑不响应；长按拖动进度时不触发
+                        if (!longPressActive && !dragging && totalX < 0f) {
+                            onOpenPlayDrag(totalX)
+                        }
+                    },
+                    onDragEnd = {
+                        val dt = (android.os.SystemClock.uptimeMillis() - startTime).coerceAtLeast(1L)
+                        val velocity = totalX / dt * 1000f
+                        if (!longPressActive && !dragging && totalX < 0f) {
+                            onOpenPlayDragEnd(totalX, velocity)
+                        } else {
+                            onOpenPlayDragCancel()
+                        }
+                    },
+                    onDragCancel = { onOpenPlayDragCancel() }
+                )
+            }
+            .pointerInput(series.id, isCurrent, showOverlay) {
+                if (!isCurrent || !showOverlay) return@pointerInput
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val early = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id }
+                                ?: return@withTimeoutOrNull 2
+                            if (!change.pressed) return@withTimeoutOrNull 0
+                            val dx = kotlin.math.abs(change.position.x - down.position.x)
+                            val dy = kotlin.math.abs(change.position.y - down.position.y)
+                            if (dx > viewConfiguration.touchSlop || dy > viewConfiguration.touchSlop) {
+                                return@withTimeoutOrNull 1
+                            }
+                        }
+                        1
+                    }
+                    if (early != null) return@awaitEachGesture
+                    longPressActive = true
+                    // 长按：临时 3 倍速快进；上滑/下滑锁定/解锁倍速；横向拖动进度条
+                    fastForwarding = true
+                    player.beginFastForward(3f)
+                    var speedHandled = false
+                    var scrubbing = false
+                    val startX = down.position.x
+                    val startY = down.position.y
+                    val basePos = player.positionMs
+                    var scrubPos = basePos
+                    if (viewWidth <= 0) viewWidth = 1
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!change.pressed) {
+                            change.consume()
+                            break
+                        }
+                        val dx = change.position.x - startX
+                        val dy = change.position.y - startY
+                        if (!speedHandled && !scrubbing &&
+                            kotlin.math.abs(dy) > viewConfiguration.touchSlop &&
+                            kotlin.math.abs(dy) > kotlin.math.abs(dx)
+                        ) {
+                            speedHandled = true
+                            fastForwarding = false
+                            player.endFastForward()
+                            if (dy < 0f) {
+                                player.setRate(2f)
+                                Toast.makeText(context, "已锁定 2.0 倍速", Toast.LENGTH_SHORT).show()
+                            } else {
+                                player.setRate(1f)
+                                Toast.makeText(context, "已恢复 1.0 倍速", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                        if (!speedHandled && !scrubbing &&
+                            kotlin.math.abs(dx) > viewConfiguration.touchSlop
+                        ) {
+                            scrubbing = true
+                            fastForwarding = false
+                            player.endFastForward()
+                            dragging = true
+                            dragValue = basePos.toFloat()
+                            scrubPos = basePos
+                        }
+                        if (scrubbing) {
+                            val total = player.durationMs.coerceAtLeast(1L)
+                            val target = (basePos + (dx / viewWidth.toFloat() * total)).toLong()
+                                .coerceIn(0L, total)
+                            scrubPos = target
+                            dragValue = target.toFloat()
+                        }
+                        change.consume()
+                    }
+                    if (scrubbing) {
+                        dragging = false
+                        player.seekTo(scrubPos)
+                    } else if (fastForwarding) {
+                        fastForwarding = false
+                        player.endFastForward()
+                    }
+                    longPressActive = false
+                }
+            }
+            .clickable {
+                if (isCurrent && showOverlay) player.togglePlay()
+            }
+    ) {
+        // 每页自己持有并固定绑定一个播放器的视频视图：切页不拆挂/不重绑 TextureView（对齐官包）
+        PageVideoSurface(series, player, portraitShiftFraction = if (horizontalTopCanvas) -0.10f else 0.12f)
+        if (fastForwarding) {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 96.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color(0x99000000))
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text("快进 3x", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(2.dp))
+                Text("上下滑锁定/解锁倍速", color = Color(0xFFD8D8DC), fontSize = 12.sp)
+            }
+        }
+        if (isCurrent && showOverlay && player.danmakuEnabled && danmakuItems.isNotEmpty() &&
+            !player.loading && player.error == null) {
+            DanmakuOverlay(
+                player,
+                danmakuItems,
+                topInsetPx = if (danmakuTopInsetPx > 0f) danmakuTopInsetPx + 5f else null
+            )
+        }
+        if (isCurrent && showOverlay) {
+            if (player.loading) {
+                CircularProgressIndicator(modifier = Modifier.align(Alignment.Center), color = Accent)
+            } else if (player.error != null) {
+                Column(
+                    modifier = Modifier.align(Alignment.Center).padding(horizontal = 32.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(player.error ?: "加载失败", color = Color.White, fontSize = 14.sp)
+                    Spacer(Modifier.height(10.dp))
+                    PillButton("重试") { onRetry() }
+                }
+            } else if (!player.playing) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .size(114.dp)
+                        .clip(CircleShape)
+                        .background(if (playBtnLight) Color(0xCC2A2A2E) else Color(0xE6F2F2F2)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("▶", color = if (playBtnLight) Color.White else Color(0xFF1B1B1E), fontSize = 50.sp)
+                }
+            }
+        }
+        if (showOverlay) {
+            // 右下角竖排操作按钮（参考官包样式）：播放 / 评论 / 收藏
+            val fav = LocalStore.isFavorite(series.id)
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 8.dp, bottom = actionBottom)
+                    .zIndex(if (landscapePane) 4f else 2f),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                if (!landscapePane) {
+                    FeedActionButton("观看", onClick = onOpenPlay) { PlayActionIcon() }
+                }
+                FeedActionButton(if (commentCount > 0) commentCount.toString() else "评论", onClick = onOpenComments) { CommentActionIcon() }
+                FeedActionButton(if (fav) "已收藏" else "收藏", onClick = {
+                    if (!AccountManager.signedIn) {
+                        Toast.makeText(context, "请先登录", Toast.LENGTH_SHORT).show()
+                    } else {
+                        LocalStore.toggleFavorite(series)
+                        AccountManager.onFavoriteChanged(series, !fav)
+                    }
+                }) { FavoriteActionIcon(fav) }
+            }
+            // 底部信息与操作（横屏首页画布不显示，信息由右侧面板展示）
+            if (!landscapePane) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, end = 64.dp, bottom = infoBottom, top = 80.dp)
+            ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                if (isCurrent && player.danmakuEnabled && !danmakuComposing) {
+                    Box(
+                        modifier = Modifier
+                            .size(42.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(0xCC1B1B1E))
+                            .clickable {
+                                if (!AccountManager.signedIn) {
+                                    Toast.makeText(context, "请先登录", Toast.LENGTH_SHORT).show()
+                                } else {
+                                    danmakuComposing = true
+                                }
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("弹", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                Image(
+                    painter = painterResource(R.drawable.ic_hg_edit_pen),
+                    contentDescription = null,
+                    colorFilter = ColorFilter.tint(Color.White),
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = 8.dp, bottom = 8.dp)
+                        .size(11.dp)
+                )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f).clickable { onOpenPlay() }) {
+                        val d = player.currentDetail
+                        val epText = if (isCurrent && player.currentSeries?.id == series.id && d != null) {
+                            "第 ${player.currentEpisodeIndex + 1} 集 / 共 ${d.episodes.size} 集"
+                        } else if (series.tags.isNotBlank()) series.tags else "短剧"
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                epText,
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            val official = series.officialBadge.trim()
+                            if (official.isNotBlank()) {
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    official,
+                                    color = Color.White,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(if (official.contains("新剧") || official.contains("今日上新")) Color(0xFF00AE83) else Accent)
+                                        .padding(horizontal = 5.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            series.title,
+                            color = Color.White,
+                            fontSize = 21.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                if (series.description.isNotBlank()) {
+                    Spacer(Modifier.height(10.dp))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Color(0xE6FFFFFF))
+                            .clickable { descExpanded = !descExpanded }
+                            .padding(horizontal = 12.dp, vertical = 9.dp)
+                    ) {
+                        Text(
+                            series.description,
+                            color = Color(0xFF14161D),
+                            fontSize = 13.sp,
+                            lineHeight = 19.sp,
+                            maxLines = if (descExpanded) Int.MAX_VALUE else 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+            }
+            }
+        }
+        if (isCurrent && showOverlay) {
+            val maxValue = if (player.durationMs > 0L) player.durationMs.toFloat() else 1f
+            val currentValue = if (dragging) dragValue.coerceIn(0f, maxValue) else player.positionMs.toFloat().coerceIn(0f, maxValue)
+            val fraction = if (maxValue > 0f) (currentValue / maxValue).coerceIn(0f, 1f) else 0f
+            if (dragging && (currentThumbs != null || seekThumb != null)) {
+                val aspect = currentThumbs?.let {
+                    it.imgXSize.toFloat() / it.imgYSize.coerceAtLeast(1).toFloat()
+                } ?: (9f / 16f)
+                val previewH = 150.dp
+                val previewW = (previewH * aspect).coerceIn(80.dp, 140.dp)
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = previewBottom)
+                        .width(previewW)
+                        .zIndex(3f),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(
+                        "${formatTime(currentValue.toLong())}/${formatTime(player.durationMs)}",
+                        color = Color(0xFFD8D8DC),
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Box(
+                        modifier = Modifier
+                            .width(previewW)
+                            .height(previewH)
+                            .shadow(
+                                elevation = 18.dp,
+                                shape = RoundedCornerShape(12.dp),
+                                ambientColor = Color.White,
+                                spotColor = Color.White,
+                                clip = false
+                            )
+                            .border(2.dp, Color.White, RoundedCornerShape(12.dp))
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color(0xFF151821)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        seekThumb?.let { bmp ->
+                            Image(
+                                bitmap = bmp.asImageBitmap(),
+                                contentDescription = null,
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                    }
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .padding(bottom = progressBottom)
+                    // 横屏首页进度条扩大识别区域，视觉位置保持不变
+                    .height(if (landscapePane) 64.dp else 34.dp)
+                    .zIndex(2f)
+                    .pointerInput(series.id, isCurrent, showOverlay, landscapePane) {
+                        if (!isCurrent || !showOverlay) return@pointerInput
+                        if (landscapePane) {
+                            val widthPx = size.width.coerceAtLeast(1)
+                            // 点击任意位置立即定位并从该位置拖动，松手后跳转（对齐横屏播放页进度条）
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = false)
+                                val max = player.durationMs.coerceAtLeast(1L).toFloat()
+                                down.consume()
+                                dragging = true
+                                dragValue = (down.position.x / widthPx * max).coerceIn(0f, max)
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                    change.consume()
+                                    dragValue = (change.position.x / widthPx * max).coerceIn(0f, max)
+                                    if (!change.pressed) break
+                                }
+                                if (dragging) {
+                                    dragging = false
+                                    player.seekTo(dragValue.toLong())
+                                }
+                            }
+                        } else {
+                            detectDragGestures(
+                                onDragStart = { pos ->
+                                    val max = player.durationMs.coerceAtLeast(1L).toFloat()
+                                    dragging = true
+                                    dragValue = (pos.x / size.width.coerceAtLeast(1) * max).coerceIn(0f, max)
+                                },
+                                onDrag = { change, _ ->
+                                    change.consume()
+                                    val max = player.durationMs.coerceAtLeast(1L).toFloat()
+                                    dragValue = (change.position.x / size.width.coerceAtLeast(1) * max).coerceIn(0f, max)
+                                },
+                                onDragEnd = {
+                                    dragging = false
+                                    player.seekTo(dragValue.toLong())
+                                },
+                                onDragCancel = { dragging = false }
+                            )
+                        }
+                    }
+            ) {
+                Canvas(Modifier.fillMaxSize()) {
+                    val barH = if (dragging) 10.dp.toPx() else 3.dp.toPx()
+                    val top = size.height - barH
+                    val radius = CornerRadius(barH / 2f, barH / 2f)
+                    drawRoundRect(
+                        color = Color(0x55FFFFFF),
+                        topLeft = Offset(0f, top),
+                        size = Size(size.width, barH),
+                        cornerRadius = radius
+                    )
+                    val progressW = size.width * fraction
+                    if (progressW > 0f) {
+                        drawRoundRect(
+                            color = Color.White,
+                            topLeft = Offset(0f, top),
+                            size = Size(progressW, barH),
+                            cornerRadius = radius
+                        )
+                    }
+                    if (dragging) {
+                        val cx = progressW.coerceIn(0f, size.width)
+                        val cy = top + barH / 2f
+                        drawCircle(Color(0x44FFFFFF), radius = 12.dp.toPx(), center = Offset(cx, cy))
+                        drawCircle(Color.White, radius = 7.dp.toPx(), center = Offset(cx, cy))
+                    }
+                }
+            }
+        }
+        if (isCurrent && danmakuComposing) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .zIndex(4f)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) {
+                        danmakuComposing = false
+                        runCatching { keyboard?.hide() }
+                    }
+            )
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .imePadding()
+                    .padding(start = 12.dp, end = 12.dp, bottom = 14.dp)
+                    .fillMaxWidth()
+                    .zIndex(5f)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color(0xF5151821))
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                BasicTextField(
+                    value = danmakuDraft,
+                    onValueChange = { danmakuDraft = it },
+                    singleLine = true,
+                    textStyle = TextStyle(color = Color.White, fontSize = 15.sp),
+                    cursorBrush = SolidColor(Color.White),
+                    modifier = Modifier.weight(1f).focusRequester(danmakuFocus),
+                    decorationBox = { inner ->
+                        Box(contentAlignment = Alignment.CenterStart) {
+                            if (danmakuDraft.isEmpty()) {
+                                Text("发一条弹幕吧", color = Color(0x88FFFFFF), fontSize = 15.sp)
+                            }
+                            inner()
+                        }
+                    }
+                )
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    if (danmakuSending) "发送中" else "发送",
+                    color = if (danmakuDraft.isBlank() || danmakuSending) Color(0x88FFFFFF) else Color(0xFFFF6B35),
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .clickable(enabled = danmakuDraft.isNotBlank() && !danmakuSending) {
+                            val text = danmakuDraft.trim()
+                            val creds = AccountManager.currentCredentials()
+                            val currentSeries = player.currentSeries
+                            val episode = player.currentVid
+                            if (text.isBlank()) return@clickable
+                            if (creds == null) {
+                                Toast.makeText(context, "请先登录", Toast.LENGTH_SHORT).show()
+                                return@clickable
+                            }
+                            if (currentSeries == null || episode.isBlank() || danmakuSending) return@clickable
+                            val offset = player.positionMs.coerceAtLeast(0L)
+                            danmakuSending = true
+                            scope.launch {
+                                val result = runCatching {
+                                    withContext(Dispatchers.IO) {
+                                        AppCommentPages().addDanmaku(creds, currentSeries.id, episode, text, offset)
+                                    }
+                                }
+                                danmakuSending = false
+                                result.onSuccess { res ->
+                                    val id = res.optJSONObject("data")
+                                        ?.optJSONObject("base_info")
+                                        ?.optString("comment_id")
+                                        .orEmpty()
+                                        .ifBlank { "local-${System.currentTimeMillis()}" }
+                                    danmakuItems.add(DanmakuItem(id, text, offset))
+                                    danmakuDraft = ""
+                                    danmakuComposing = false
+                                    runCatching { keyboard?.hide() }
+                                    Toast.makeText(context, "弹幕已发送", Toast.LENGTH_SHORT).show()
+                                }.onFailure { err ->
+                                    println("[HGDm] send fail: " + err.message)
+                                    Toast.makeText(context, err.message ?: "弹幕发送失败", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        }
+                        .padding(horizontal = 8.dp, vertical = 6.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun FeedActionButton(
+    label: String,
+    onClick: () -> Unit,
+    icon: @Composable () -> Unit,
+) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 3.dp, vertical = 2.dp)
+    ) {
+        Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) { icon() }
+        Spacer(Modifier.height(1.dp))
+        Text(label, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+    }
+}
+
+@Composable
+private fun PlayActionIcon() {
+    Canvas(Modifier.size(32.dp)) {
+        val w = size.width
+        val h = size.height
+        val p = Path().apply {
+            moveTo(w * 0.30f, h * 0.18f)
+            lineTo(w * 0.82f, h * 0.50f)
+            lineTo(w * 0.30f, h * 0.82f)
+            close()
+        }
+        drawPath(p, Color.White)
+    }
+}
+
+@Composable
+internal fun CommentActionIcon() {
+    Canvas(Modifier.size(34.dp)) {
+        val w = size.width
+        val h = size.height
+        drawRoundRect(
+            color = Color.White,
+            topLeft = Offset(w * 0.07f, h * 0.10f),
+            size = Size(w * 0.86f, h * 0.64f),
+            cornerRadius = CornerRadius(w * 0.28f, w * 0.28f)
+        )
+        val tail = Path().apply {
+            moveTo(w * 0.28f, h * 0.66f)
+            lineTo(w * 0.18f, h * 0.92f)
+            lineTo(w * 0.46f, h * 0.70f)
+            close()
+        }
+        drawPath(tail, Color.White)
+        val dot = Color(0xFF151821)
+        drawCircle(dot, radius = w * 0.06f, center = Offset(w * 0.32f, h * 0.42f))
+        drawCircle(dot, radius = w * 0.06f, center = Offset(w * 0.50f, h * 0.42f))
+        drawCircle(dot, radius = w * 0.06f, center = Offset(w * 0.68f, h * 0.42f))
+    }
+}
+
+@Composable
+internal fun FavoriteActionIcon(filled: Boolean) {
+    Canvas(Modifier.size(34.dp)) {
+        val w = size.width
+        val h = size.height
+        val p = Path().apply {
+            moveTo(w * 0.50f, h * 0.84f)
+            cubicTo(w * 0.10f, h * 0.56f, w * 0.08f, h * 0.26f, w * 0.30f, h * 0.18f)
+            cubicTo(w * 0.42f, h * 0.13f, w * 0.50f, h * 0.20f, w * 0.50f, h * 0.28f)
+            cubicTo(w * 0.50f, h * 0.20f, w * 0.58f, h * 0.13f, w * 0.70f, h * 0.18f)
+            cubicTo(w * 0.92f, h * 0.26f, w * 0.90f, h * 0.56f, w * 0.50f, h * 0.84f)
+            close()
+        }
+        if (filled) {
+            drawPath(p, Color(0xFFFF3B30))
+        } else {
+            drawPath(p, Color.White, style = Stroke(width = w * 0.075f))
+        }
+    }
+}
+
+@Composable
+fun PillButton(text: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(999.dp))
+            .background(Accent)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 20.dp, vertical = 9.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(text, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+@Composable
+private fun ActionChip(text: String, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(999.dp))
+            .background(Color(0xAA000000))
+            .border(1.dp, Color(0x55FFFFFF), RoundedCornerShape(999.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 7.dp)
+    ) {
+        Text(text, color = Color.White, fontSize = 12.sp)
+    }
+}
+
+
