@@ -28,24 +28,48 @@ function compareVersions(a, b) {
   return 0;
 }
 
-// 从混合了 TV / NAS / 手机端的 Releases 列表中挑选最新的 NAS 端正式发布。
+// 从 Releases 列表中挑选包含 NAS 服务端资产的最新正式发布（兼容分端与合并 Release）。
 function pickLatestNasRelease(payloads) {
   if (!Array.isArray(payloads)) return null;
   return payloads.find(item => {
-    if (!item || typeof item !== 'object' || item.draft) return false;
+    if (!item || typeof item !== 'object' || item.draft || item.prerelease) return false;
     const tag = typeof item.tag_name === 'string' ? item.tag_name.trim() : '';
-    return NAS_RELEASE_TAG_RE.test(tag);
+    if (NAS_RELEASE_TAG_RE.test(tag)) return true;
+    const assets = Array.isArray(item.assets) ? item.assets : [];
+    if (assets.some(asset => /NAS服务端/i.test(String(asset?.name || '')) || /^hongguo-nas-(?:server|core)-/i.test(String(asset?.name || '')))) return true;
+    if (!assets.length) {
+      const name = typeof item.name === 'string' ? item.name.trim() : '';
+      if (/多端/i.test(name) || /NAS服务端/i.test(name)) return true;
+    }
+    return false;
   }) || null;
+}
+
+function findNasVersion(payload) {
+  const assets = Array.isArray(payload?.assets) ? payload.assets : [];
+  for (const asset of assets) {
+    const name = String(asset?.name || '').trim();
+    if (!/NAS服务端/i.test(name) && !/^hongguo-nas-(?:server|core)-/i.test(name)) continue;
+    const match = /v?(\d+\.\d+\.\d+)/i.exec(name);
+    if (match) return match[1];
+  }
+  const name = typeof payload?.name === 'string' ? payload.name.trim() : '';
+  const nameMatch = /NAS服务端\s*v?(\d+\.\d+\.\d+)/i.exec(name);
+  if (nameMatch) return nameMatch[1];
+  const tag = typeof payload?.tag_name === 'string' ? payload.tag_name.trim() : '';
+  const tagVersion = normalizeVersion(tag);
+  return tagVersion ? tagVersion.join('.') : '';
 }
 
 // 把 GitHub releases 响应裁剪为前端所需的版本信息
 function parseLatestRelease(payload, currentVersion) {
   const tag = typeof payload?.tag_name === 'string' ? payload.tag_name.trim() : '';
-  if (!normalizeVersion(tag)) throw new Error('Release 响应缺少有效版本号');
+  const latest = findNasVersion(payload);
+  if (!latest) throw new Error('Release 响应缺少有效版本号');
   return {
-    latest: tag.replace(/^(?:nas-)?v/i, ''),
+    latest,
     tag,
-    hasUpdate: compareVersions(tag, currentVersion) > 0,
+    hasUpdate: compareVersions(latest, currentVersion) > 0,
     releaseUrl: typeof payload?.html_url === 'string' && payload.html_url ? payload.html_url : RELEASE_PAGE_URL,
     publishedAt: typeof payload?.published_at === 'string' ? payload.published_at : null,
   };

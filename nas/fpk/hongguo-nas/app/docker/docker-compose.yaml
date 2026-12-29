@@ -5,7 +5,7 @@ services:
     container_name: hongguo-nas
     restart: unless-stopped
     ports:
-      - "${TRIM_SERVICE_PORT}:8899"
+      - "${TRIM_SERVICE_PORT:-8898}:8899"
     environment:
       PORT: "8899"
       HOST: "0.0.0.0"

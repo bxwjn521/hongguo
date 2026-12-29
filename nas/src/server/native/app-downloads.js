@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // 软件下载：从单仓库 Releases 中挑选 TV / 手机 / 平板三端各自的最新正式版，
 // 返回下载地址与对应二维码 SVG，供网页端设置菜单展示。
+// 兼容合并 Release（资产名带中文端标记）与早期分端 Release。
 const QRCode = require('./qrcode');
 const QRErrorCorrectLevel = require('./qrcode/QRErrorCorrectLevel');
 
@@ -12,13 +13,13 @@ const RELEASE_PAGE_URL = `${REPO_URL}/releases`;
 const FETCH_TIMEOUT_MS = 10 * 1000;
 
 const PLATFORMS = [
-  { id: 'tv', label: 'TV端', apkPrefix: 'hongguo-tv-' },
-  { id: 'phone', label: '手机端', apkPrefix: 'hongguo-phone-' },
-  { id: 'tablet', label: '平板端', apkPrefix: 'hongguo-tablet-' },
+  { id: 'tv', label: 'TV端', manifestName: '红果-TV端-更新清单.json' },
+  { id: 'phone', label: '手机端', manifestName: '红果-手机端-更新清单.json' },
+  { id: 'tablet', label: '平板端', manifestName: '红果-平板端-更新清单.json' },
 ];
 
 function parseVersion(value) {
-  const match = /^(?:[a-z]+-)?v?(\d+)\.(\d+)\.(\d+)/i.exec(String(value || '').trim());
+  const match = /v?(\d+)\.(\d+)\.(\d+)/i.exec(String(value || '').trim());
   if (!match) return null;
   const parts = [Number(match[1]), Number(match[2]), Number(match[3])];
   return { text: parts.join('.'), parts };
@@ -31,58 +32,40 @@ function compareParts(a, b) {
   return 0;
 }
 
-function isTvRelease(release) {
-  const tag = String(release?.tag_name || '').trim();
-  if (/^tv-v\d/i.test(tag)) return true;
-  // 兼容单仓库早期 TV 发布：tag 为 vX.Y.Z，标题/资产为红果 TV。
-  if (!/^v\d/i.test(tag)) return false;
-  const name = String(release?.name || '').trim();
-  if (/^红果\s*TV/i.test(name)) return true;
-  const assets = Array.isArray(release?.assets) ? release.assets : [];
-  return assets.some(asset => /^hongguo-tv-.*\.apk$/i.test(String(asset?.name || '').trim()));
-}
-
-function matchesPlatform(release, platformId) {
-  if (!release || typeof release !== 'object' || release.draft || release.prerelease) return false;
-  const tag = String(release.tag_name || '').trim();
-  if (platformId === 'tv') return isTvRelease(release);
-  if (platformId === 'phone') return /^phone-v\d/i.test(tag);
-  if (platformId === 'tablet') return /^tablet-v\d/i.test(tag);
+function assetMatchesPlatform(name, platformId) {
+  const value = String(name || '').trim();
+  if (!value) return false;
+  if (platformId === 'tv') return /TV端/i.test(value) || /^hongguo-tv-/i.test(value);
+  if (platformId === 'phone') return value.includes('手机端') || value.toLowerCase().includes('phone');
+  if (platformId === 'tablet') return value.includes('平板端') || value.toLowerCase().includes('tablet');
   return false;
 }
 
-function pickLatestRelease(releases, platformId) {
+function isCandidateRelease(release) {
+  if (!release || typeof release !== 'object' || release.draft || release.prerelease) return false;
+  return true;
+}
+
+function pickLatestPlatformAsset(releases, platformId) {
   if (!Array.isArray(releases)) return null;
   let best = null;
-  let bestParts = null;
   for (const release of releases) {
-    if (!matchesPlatform(release, platformId)) continue;
-    const version = parseVersion(release.tag_name);
-    if (!version) continue;
-    if (!best || compareParts(version.parts, bestParts) > 0) {
-      best = release;
-      bestParts = version.parts;
+    if (!isCandidateRelease(release)) continue;
+    const assets = Array.isArray(release.assets) ? release.assets : [];
+    for (const asset of assets) {
+      const name = String(asset?.name || '').trim();
+      if (!/\.apk$/i.test(name)) continue;
+      if (!assetMatchesPlatform(name, platformId)) continue;
+      const url = String(asset?.browser_download_url || '').trim();
+      if (!url) continue;
+      const version = parseVersion(name) || parseVersion(release.tag_name);
+      if (!version) continue;
+      if (!best || compareParts(version.parts, best.version.parts) > 0) {
+        best = { release, asset, name, url, version };
+      }
     }
   }
   return best;
-}
-
-function findDownloadUrl(release, platform) {
-  const tag = String(release?.tag_name || '').trim();
-  const assets = Array.isArray(release?.assets) ? release.assets : [];
-  for (const asset of assets) {
-    const name = String(asset?.name || '').trim();
-    if (!/\.apk$/i.test(name)) continue;
-    const matched = platform.id === 'tv'
-      ? /^hongguo-tv-/i.test(name)
-      : name.toLowerCase().includes(platform.id);
-    if (!matched) continue;
-    const url = String(asset?.browser_download_url || '').trim();
-    if (url) return url;
-  }
-  const version = parseVersion(tag);
-  if (!tag || !version) return RELEASE_PAGE_URL;
-  return `${REPO_URL}/releases/download/${encodeURIComponent(tag)}/${platform.apkPrefix}${version.text}.apk`;
 }
 
 function decodeXmlEntities(value) {
@@ -151,43 +134,109 @@ async function fetchReleases(fetchImpl = fetch) {
   }
 }
 
-function buildPlatformEntry(platform, release) {
-  if (!release) {
-    return {
-      id: platform.id,
-      label: platform.label,
-      available: false,
-      version: null,
-      tag: null,
-      downloadUrl: RELEASE_PAGE_URL,
-      releaseUrl: RELEASE_PAGE_URL,
-      publishedAt: null,
-    };
+async function readResponseText(response) {
+  if (typeof response.text === 'function') return response.text();
+  if (typeof response.json === 'function') return JSON.stringify(await response.json());
+  return '';
+}
+
+async function fetchManifestEntry(fetchImpl, tag, platform, release) {
+  const names = [platform.manifestName];
+  if (platform.id === 'tv') names.push('latest.json');
+  for (const name of names) {
+    const url = `${REPO_URL}/releases/download/${encodeURIComponent(tag)}/${encodeURIComponent(name)}`;
+    try {
+      const response = await fetchImpl(`${url}?t=${Date.now()}`, {
+        headers: { 'User-Agent': 'hongguo-player-downloads' },
+        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+      });
+      if (!response.ok) continue;
+      let json;
+      try { json = JSON.parse(await readResponseText(response)); } catch { continue; }
+      const versionText = String(json?.version || '').trim() || String(parseVersion(tag)?.text || '');
+      const version = parseVersion(versionText);
+      const apkUrl = String(json?.apkUrl || '').trim();
+      if (!version || !apkUrl.startsWith('https://')) continue;
+      const releaseUrl = typeof release?.html_url === 'string' && release.html_url
+        ? release.html_url
+        : `${REPO_URL}/releases/tag/${encodeURIComponent(tag)}`;
+      return {
+        id: platform.id,
+        label: platform.label,
+        available: true,
+        version: version.text,
+        tag,
+        downloadUrl: apkUrl,
+        releaseUrl,
+        publishedAt: typeof release?.published_at === 'string' ? release.published_at : null,
+      };
+    } catch {}
   }
-  const version = parseVersion(release.tag_name);
-  const tag = String(release.tag_name || '').trim();
-  const releaseUrl = typeof release.html_url === 'string' && release.html_url
+  return null;
+}
+
+function unavailableEntry(platform) {
+  return {
+    id: platform.id,
+    label: platform.label,
+    available: false,
+    version: null,
+    tag: null,
+    downloadUrl: RELEASE_PAGE_URL,
+    releaseUrl: RELEASE_PAGE_URL,
+    publishedAt: null,
+  };
+}
+
+function entryFromPlatformAsset(platform, picked) {
+  const release = picked.release;
+  const tag = String(release?.tag_name || '').trim();
+  const releaseUrl = typeof release?.html_url === 'string' && release.html_url
     ? release.html_url
-    : RELEASE_PAGE_URL;
+    : `${REPO_URL}/releases/tag/${encodeURIComponent(tag)}`;
   return {
     id: platform.id,
     label: platform.label,
     available: true,
-    version: version ? version.text : tag,
+    version: picked.version.text,
     tag,
-    downloadUrl: findDownloadUrl(release, platform),
+    downloadUrl: picked.url,
     releaseUrl,
-    publishedAt: typeof release.published_at === 'string' ? release.published_at : null,
+    publishedAt: typeof release?.published_at === 'string' ? release.published_at : null,
   };
 }
 
 async function fetchDownloadInfo(fetchImpl = fetch) {
   const releases = await fetchReleases(fetchImpl);
+  const hasAssets = releases.some(release => isCandidateRelease(release) && Array.isArray(release.assets) && release.assets.length > 0);
+  const platforms = [];
+  if (hasAssets) {
+    for (const platform of PLATFORMS) {
+      const picked = pickLatestPlatformAsset(releases, platform.id);
+      platforms.push(picked ? entryFromPlatformAsset(platform, picked) : unavailableEntry(platform));
+    }
+  } else {
+    // GitHub API 限流走 Atom 时没有资产列表，按 Release 顺序读取各端更新清单。
+    const candidates = releases.filter(isCandidateRelease).slice(0, 20);
+    for (const platform of PLATFORMS) {
+      let found = null;
+      for (const release of candidates) {
+        const tag = String(release?.tag_name || '').trim();
+        if (!tag) continue;
+        const entry = await fetchManifestEntry(fetchImpl, tag, platform, release);
+        if (entry) {
+          found = entry;
+          break;
+        }
+      }
+      platforms.push(found || unavailableEntry(platform));
+    }
+  }
   return {
     success: true,
     repo: REPO_URL,
     releasesUrl: RELEASE_PAGE_URL,
-    platforms: PLATFORMS.map(platform => buildPlatformEntry(platform, pickLatestRelease(releases, platform.id))),
+    platforms,
   };
 }
 
@@ -224,9 +273,8 @@ module.exports = {
   PLATFORMS,
   parseVersion,
   parseReleasesAtom,
-  matchesPlatform,
-  pickLatestRelease,
-  findDownloadUrl,
+  assetMatchesPlatform,
+  pickLatestPlatformAsset,
   fetchReleases,
   fetchDownloadInfo,
   stableDownloadPath,

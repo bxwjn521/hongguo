@@ -1,5 +1,22 @@
 #!/bin/bash
 
-### This script is called after the user installs the application.
+### 安装后执行：保存安装向导中选择的服务端口。
+set -u
 
+PKGVAR="${TRIM_PKGVAR:-/vol1/@appdata/${TRIM_APPNAME:-hongguo-nas}}"
+PORT="${wizard_app_port:-8898}"
+case "${PORT}" in
+    ''|*[!0-9]*)
+        echo "安装失败：服务端口必须是 1 到 65535 之间的数字" > "${TRIM_TEMP_LOGFILE:-/dev/stderr}"
+        exit 1
+        ;;
+esac
+PORT=$((10#${PORT}))
+if [ "${PORT}" -lt 1 ] || [ "${PORT}" -gt 65535 ]; then
+    echo "安装失败：服务端口必须是 1 到 65535 之间的数字" > "${TRIM_TEMP_LOGFILE:-/dev/stderr}"
+    exit 1
+fi
+mkdir -p "${PKGVAR}" 2>/dev/null || true
+printf '%s' "${PORT}" > "${PKGVAR}/app_port" 2>/dev/null || true
+chmod 644 "${PKGVAR}/app_port" 2>/dev/null || true
 exit 0

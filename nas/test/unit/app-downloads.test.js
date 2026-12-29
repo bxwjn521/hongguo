@@ -5,84 +5,99 @@ const {
   RELEASES_ATOM_URL,
   RELEASE_PAGE_URL,
   parseVersion,
-  parseReleasesAtom,
-  pickLatestRelease,
+  assetMatchesPlatform,
   fetchDownloadInfo,
   stableDownloadPath,
   renderQrSvg,
 } = require('../../src/server/native/app-downloads');
 
-test('parseVersion 解析各端 tag 并生成三段版本号', () => {
-  assert.equal(parseVersion('tv-v0.3.5').text, '0.3.5');
-  assert.equal(parseVersion('phone-v1.2.3').text, '1.2.3');
-  assert.equal(parseVersion('tablet-v0.10.0').text, '0.10.0');
+test('parseVersion 解析合并 Release 中文资产名与旧版 tag 的版本号', () => {
+  assert.equal(parseVersion('红果-TV端-v0.3.5.apk').text, '0.3.5');
+  assert.equal(parseVersion('红果-手机端-v1.2.3.apk').text, '1.2.3');
+  assert.equal(parseVersion('红果-平板端-v0.10.0.apk').text, '0.10.0');
   assert.equal(parseVersion('v0.3.4').text, '0.3.4');
   assert.equal(parseVersion('bad'), null);
 });
 
-test('pickLatestRelease 按端选择且忽略 NAS 与草稿版本', () => {
-  const releases = [
-    { tag_name: 'v0.3.4', name: '红果 TV v0.3.4', assets: [{ name: 'hongguo-tv-0.3.4.apk' }] },
-    { tag_name: 'tv-v0.3.5', name: '红果 TV v0.3.5', assets: [{ name: 'hongguo-tv-0.3.5.apk' }] },
-    { tag_name: 'phone-v0.1.2', name: '手机端 v0.1.2' },
-    { tag_name: 'phone-v0.2.0', name: '手机端草稿', draft: true },
-    { tag_name: 'tablet-v0.1.3', name: '平板端 v0.1.3' },
-    { tag_name: 'nas-v1.0.3', name: 'NAS v1.0.3' },
-  ];
-  assert.equal(pickLatestRelease(releases, 'tv').tag_name, 'tv-v0.3.5');
-  assert.equal(pickLatestRelease(releases, 'phone').tag_name, 'phone-v0.1.2');
-  assert.equal(pickLatestRelease(releases, 'tablet').tag_name, 'tablet-v0.1.3');
-  assert.equal(pickLatestRelease(releases.filter(item => item.tag_name !== 'tv-v0.3.5'), 'tv').tag_name, 'v0.3.4');
+test('assetMatchesPlatform 识别中文端名与旧版资产名', () => {
+  assert.equal(assetMatchesPlatform('红果-TV端-v0.3.5.apk', 'tv'), true);
+  assert.equal(assetMatchesPlatform('hongguo-tv-0.3.4.apk', 'tv'), true);
+  assert.equal(assetMatchesPlatform('红果-手机端-v0.1.0.apk', 'phone'), true);
+  assert.equal(assetMatchesPlatform('hongguo-phone-0.1.2.apk', 'phone'), true);
+  assert.equal(assetMatchesPlatform('红果-平板端-v0.1.0.apk', 'tablet'), true);
+  assert.equal(assetMatchesPlatform('红果-NAS服务端-v1.0.3.fpk', 'tablet'), false);
+  assert.equal(assetMatchesPlatform('红果-TV端-更新清单.json', 'tv'), true);
 });
 
-test('fetchDownloadInfo 优先使用 Release 里的 APK 资产地址', async () => {
+test('fetchDownloadInfo 从合并 Release 的明确端名资产中取三端下载地址', async () => {
   const info = await fetchDownloadInfo(async (url) => {
     assert.equal(url, GITHUB_RELEASES_API);
     return {
       ok: true,
       json: async () => [
         {
-          tag_name: 'v0.3.4',
-          name: '红果 TV v0.3.4',
-          html_url: 'https://github.com/bxwjn521/hongguo/releases/tag/v0.3.4',
-          published_at: '2026-12-28T20:13:11Z',
-          assets: [{
-            name: 'hongguo-tv-0.3.4.apk',
-            browser_download_url: 'https://github.com/bxwjn521/hongguo/releases/download/v0.3.4/hongguo-tv-0.3.4.apk',
-          }, { name: 'latest.json', browser_download_url: 'https://github.com/bxwjn521/hongguo/releases/download/v0.3.4/latest.json' }],
+          tag_name: 'tv-v0.3.5',
+          name: '红果多端 v1.0.3（TV端 v0.3.5 / 手机端 v0.1.0 / 平板端 v0.1.0 / NAS服务端 v1.0.3）',
+          html_url: 'https://github.com/bxwjn521/hongguo/releases/tag/tv-v0.3.5',
+          published_at: '2026-12-30T08:00:00Z',
+          assets: [
+            { name: '红果-TV端-v0.3.5.apk', browser_download_url: 'https://github.com/bxwjn521/hongguo/releases/download/tv-v0.3.5/%E7%BA%A2%E6%9E%9C-TV%E7%AB%AF-v0.3.5.apk' },
+            { name: '红果-手机端-v0.1.0.apk', browser_download_url: 'https://github.com/bxwjn521/hongguo/releases/download/tv-v0.3.5/a.apk' },
+            { name: '红果-平板端-v0.1.0.apk', browser_download_url: 'https://github.com/bxwjn521/hongguo/releases/download/tv-v0.3.5/b.apk' },
+            { name: '红果-NAS服务端-v1.0.3.fpk', browser_download_url: 'https://github.com/bxwjn521/hongguo/releases/download/tv-v0.3.5/c.fpk' },
+            { name: 'latest.json', browser_download_url: 'https://github.com/bxwjn521/hongguo/releases/download/tv-v0.3.5/latest.json' },
+          ],
         },
-        { tag_name: 'phone-v0.1.2', name: '红果手机端 v0.1.2' },
       ],
     };
   });
   const tv = info.platforms.find(item => item.id === 'tv');
   assert.equal(tv.available, true);
-  assert.equal(tv.version, '0.3.4');
-  assert.equal(tv.downloadUrl, 'https://github.com/bxwjn521/hongguo/releases/download/v0.3.4/hongguo-tv-0.3.4.apk');
-  const phone = info.platforms.find(item => item.id === 'phone');
-  assert.equal(phone.available, true);
-  assert.equal(phone.downloadUrl, 'https://github.com/bxwjn521/hongguo/releases/download/phone-v0.1.2/hongguo-phone-0.1.2.apk');
-  const tablet = info.platforms.find(item => item.id === 'tablet');
-  assert.equal(tablet.available, false);
-  assert.equal(tablet.downloadUrl, RELEASE_PAGE_URL);
+  assert.equal(tv.version, '0.3.5');
+  assert.equal(tv.downloadUrl, 'https://github.com/bxwjn521/hongguo/releases/download/tv-v0.3.5/%E7%BA%A2%E6%9E%9C-TV%E7%AB%AF-v0.3.5.apk');
+  assert.equal(info.platforms.find(item => item.id === 'phone').version, '0.1.0');
+  assert.equal(info.platforms.find(item => item.id === 'tablet').version, '0.1.0');
 });
 
-test('GitHub API 限流时从 Atom 回退并按约定拼下载地址', async () => {
+test('GitHub API 限流时从 Atom 回退并按端读取更新清单', async () => {
   const atom = `<feed>
+    <entry><title>红果多端 v1.0.3（TV端 v0.3.5 / 手机端 v0.1.0 / 平板端 v0.1.0 / NAS服务端 v1.0.3）</title><link rel="alternate" href="https://github.com/bxwjn521/hongguo/releases/tag/tv-v0.3.5"/></entry>
     <entry><title>红果 TV v0.3.4</title><link rel="alternate" href="https://github.com/bxwjn521/hongguo/releases/tag/v0.3.4"/></entry>
-    <entry><title>红果平板端 v0.1.3</title><link rel="alternate" href="https://github.com/bxwjn521/hongguo/releases/tag/tablet-v0.1.3"/></entry>
   </feed>`;
+  const manifests = {
+    '红果-TV端-更新清单.json': { version: '0.3.5', versionCode: 8, apkUrl: 'https://github.com/bxwjn521/hongguo/releases/download/tv-v0.3.5/tv.apk' },
+    '红果-手机端-更新清单.json': { version: '0.1.0', versionCode: 1, apkUrl: 'https://github.com/bxwjn521/hongguo/releases/download/tv-v0.3.5/phone.apk' },
+    '红果-平板端-更新清单.json': { version: '0.1.0', versionCode: 1, apkUrl: 'https://github.com/bxwjn521/hongguo/releases/download/tv-v0.3.5/tablet.apk' },
+  };
   const info = await fetchDownloadInfo(async (url) => {
     if (url === GITHUB_RELEASES_API) return { ok: false, status: 403 };
-    assert.equal(url, RELEASES_ATOM_URL);
-    return { ok: true, text: async () => atom };
+    if (url === RELEASES_ATOM_URL) return { ok: true, text: async () => atom };
+    for (const [name, body] of Object.entries(manifests)) {
+      if (decodeURIComponent(url).includes(name)) return { ok: true, text: async () => JSON.stringify(body) };
+    }
+    return { ok: false, status: 404 };
   });
   const tv = info.platforms.find(item => item.id === 'tv');
+  const phone = info.platforms.find(item => item.id === 'phone');
   const tablet = info.platforms.find(item => item.id === 'tablet');
-  assert.equal(tv.version, '0.3.4');
-  assert.equal(tv.downloadUrl, 'https://github.com/bxwjn521/hongguo/releases/download/v0.3.4/hongguo-tv-0.3.4.apk');
-  assert.equal(tablet.version, '0.1.3');
-  assert.equal(tablet.downloadUrl, 'https://github.com/bxwjn521/hongguo/releases/download/tablet-v0.1.3/hongguo-tablet-0.1.3.apk');
+  assert.equal(tv.version, '0.3.5');
+  assert.equal(tv.downloadUrl, 'https://github.com/bxwjn521/hongguo/releases/download/tv-v0.3.5/tv.apk');
+  assert.equal(phone.version, '0.1.0');
+  assert.equal(tablet.downloadUrl, 'https://github.com/bxwjn521/hongguo/releases/download/tv-v0.3.5/tablet.apk');
+});
+
+test('未发布对应端时返回 Releases 页面作为占位', async () => {
+  const info = await fetchDownloadInfo(async () => ({
+    ok: true,
+    json: async () => [{
+      tag_name: 'v0.3.4',
+      name: '红果 TV v0.3.4',
+      assets: [{ name: 'hongguo-tv-0.3.4.apk', browser_download_url: 'https://github.com/bxwjn521/hongguo/releases/download/v0.3.4/hongguo-tv-0.3.4.apk' }],
+    }],
+  }));
+  assert.equal(info.platforms.find(item => item.id === 'tv').available, true);
+  assert.equal(info.platforms.find(item => item.id === 'phone').available, false);
+  assert.equal(info.platforms.find(item => item.id === 'phone').downloadUrl, RELEASE_PAGE_URL);
 });
 
 test('renderQrSvg 生成可嵌入的 SVG 二维码', () => {

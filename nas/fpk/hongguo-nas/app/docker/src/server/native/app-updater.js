@@ -257,13 +257,15 @@ async function resolveLatestNasReleaseTag(fetchImpl = fetch) {
   }
   return tag;
 }
+const NAS_MANIFEST_NAME = '红果-NAS服务端-更新清单.json';
+const NAS_MANIFEST_SIG_NAME = `${NAS_MANIFEST_NAME}.sig`;
 function releaseAssetUrl(tag, name) {
-  return `https://github.com/${REPO_SLUG}/releases/download/${encodeURIComponent(tag)}/${name}`;
+  return `https://github.com/${REPO_SLUG}/releases/download/${encodeURIComponent(tag)}/${encodeURIComponent(name)}`;
 }
 async function resolveLatestManifest(fetchImpl = fetch) {
   const tag = await resolveLatestNasReleaseTag(fetchImpl);
-  const manifestUrl = releaseAssetUrl(tag, 'latest.json');
-  const signatureUrl = `${manifestUrl}.sig`;
+  const manifestUrl = releaseAssetUrl(tag, NAS_MANIFEST_NAME);
+  const signatureUrl = releaseAssetUrl(tag, NAS_MANIFEST_SIG_NAME);
   const bust = `?t=${Date.now()}`;
   const [raw, sig] = await Promise.all([
     downloadBuffer(manifestUrl + bust, { maxBytes: MAX_MANIFEST_BYTES, timeoutMs: 25000, fetchImpl }),
