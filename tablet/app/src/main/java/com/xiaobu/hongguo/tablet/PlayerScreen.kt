@@ -18,7 +18,6 @@ import androidx.activity.compose.BackHandler
 import android.graphics.Bitmap
 import android.content.pm.ActivityInfo
 import android.content.ContextWrapper
-import android.view.Surface
 import android.content.Context
 import android.app.Activity
 import androidx.core.view.WindowInsetsControllerCompat
@@ -206,6 +205,11 @@ fun PlayerScreen(
     fun toggleLandscape(mode: Int) {
         val target = if (mode == 1) ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
         else ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE
+        runCatching { activity?.requestedOrientation = target }
+    }
+    fun switchPortrait(mode: Int) {
+        val target = if (mode == 1) ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        else ActivityInfo.SCREEN_ORIENTATION_REVERSE_PORTRAIT
         runCatching { activity?.requestedOrientation = target }
     }
     fun setLocked(value: Boolean) {
@@ -1149,13 +1153,10 @@ fun PlayerScreen(
         }
 
         val videoRatio = player.currentVideoRatio()
-        // 横屏播放页播放竖屏视频：在居中画布左右黑边的居中位置提供左/右横屏切换
+        // 横屏播放页播放竖屏视频：在居中画布左右黑边的居中位置提供左/右竖屏播放页切换
         if (landscapeMode && !landscapeHidden && !dragging && panel == PlayerPanel.NONE && !danmakuComposing &&
             videoRatio != null && videoRatio <= 1.05f
         ) {
-            val rotation = activity?.windowManager?.defaultDisplay?.rotation ?: Surface.ROTATION_0
-            val leftActive = rotation == Surface.ROTATION_90
-            val rightActive = rotation == Surface.ROTATION_270
             BoxWithConstraints(Modifier.fillMaxSize().zIndex(3f)) {
                 val sideWidth = ((maxWidth - maxHeight * videoRatio) / 2f).coerceAtLeast(0.dp)
                 Row(Modifier.fillMaxSize()) {
@@ -1163,14 +1164,14 @@ fun PlayerScreen(
                         modifier = Modifier.width(sideWidth).fillMaxHeight(),
                         contentAlignment = Alignment.Center
                     ) {
-                        RotateScreenButton("左横屏", clockwise = false, active = leftActive) { toggleLandscape(1) }
+                        RotateScreenButton("左竖屏", clockwise = false, active = false) { switchPortrait(1) }
                     }
                     Spacer(Modifier.weight(1f))
                     Box(
                         modifier = Modifier.width(sideWidth).fillMaxHeight(),
                         contentAlignment = Alignment.Center
                     ) {
-                        RotateScreenButton("右横屏", clockwise = true, active = rightActive) { toggleLandscape(2) }
+                        RotateScreenButton("右竖屏", clockwise = true, active = false) { switchPortrait(2) }
                     }
                 }
             }
