@@ -63,7 +63,7 @@ object AppUpdateManager {
     private const val APP_TAG_PREFIX = "tablet-v"
     private const val PLATFORM_LABEL = "平板端"
     private const val PLATFORM_KEYWORD = "tablet"
-    private const val MANIFEST_NAME = "红果-平板端-更新清单.json"
+    private const val MANIFEST_NAME = "Hongguo-Tablet-update.json"
     private const val APK_PREFIX = "hongguo-tablet-"
     private const val USER_AGENT = "HongguoTablet-Updater"
     private const val RELEASES_API = "https://api.github.com/repos/$REPO/releases?per_page=100"
@@ -212,7 +212,7 @@ object AppUpdateManager {
         if (TAG_PATTERN.containsMatchIn(tag)) {
             "$RELEASES_DOWNLOAD/${Uri.encode(tag)}/$APK_PREFIX$version.apk"
         } else {
-            "$RELEASES_DOWNLOAD/${Uri.encode(tag)}/${Uri.encode("红果-$PLATFORM_LABEL-v$version.apk")}"
+            "$RELEASES_DOWNLOAD/${Uri.encode(tag)}/Hongguo-Tablet-v$version.apk"
         }
 
     private fun parseManifest(text: String, tag: String, release: JSONObject): UpdateInfo {
