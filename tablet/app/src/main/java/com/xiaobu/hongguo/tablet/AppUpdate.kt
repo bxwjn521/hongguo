@@ -61,8 +61,10 @@ data class UpdateInfo(
 object AppUpdateManager {
     private const val REPO = "bxwjn521/hongguo"
     private const val APP_TAG_PREFIX = "tablet-v"
+    private const val PLATFORM_LABEL = "平板端"
+    private const val PLATFORM_KEYWORD = "tablet"
+    private const val MANIFEST_NAME = "红果-平板端-更新清单.json"
     private const val APK_PREFIX = "hongguo-tablet-"
-    private const val END_KEYWORD = "tablet"
     private const val USER_AGENT = "HongguoTablet-Updater"
     private const val RELEASES_API = "https://api.github.com/repos/$REPO/releases?per_page=100"
     private const val RELEASES_ATOM_URL = "https://github.com/$REPO/releases.atom"
@@ -173,25 +175,45 @@ object AppUpdateManager {
         }
     }
 
-    private fun pickRelease(releases: JSONArray): JSONObject? {
-        var best: JSONObject? = null
-        var bestVersion = emptyList<Int>()
-        for (i in 0 until releases.length()) {
-            val release = releases.optJSONObject(i) ?: continue
-            if (release.optBoolean("draft", false) || release.optBoolean("prerelease", false)) continue
-            val tag = release.optString("tag_name").trim()
-            if (!TAG_PATTERN.containsMatchIn(tag)) continue
-            val version = numericParts(versionFromTag(tag))
-            if (best == null || numericPartsGreater(version, bestVersion)) {
-                best = release
-                bestVersion = version
-            }
+    private fun versionFromAsset(name: String): String =
+        Regex("v(\\d+\\.\\d+\\.\\d+)", RegexOption.IGNORE_CASE).find(name)?.groupValues?.get(1)
+            ?: Regex("(\\d+\\.\\d+\\.\\d+)").find(name)?.groupValues?.get(1).orEmpty()
+
+    private fun isManifestAsset(name: String): Boolean =
+        name.equals(MANIFEST_NAME, ignoreCase = true) ||
+            (name.endsWith(".json", ignoreCase = true) &&
+                !name.equals("latest.json", ignoreCase = true) &&
+                (name.contains(PLATFORM_LABEL) || name.contains(PLATFORM_KEYWORD, ignoreCase = true)))
+
+    private fun isApkAsset(name: String): Boolean =
+        name.endsWith(".apk", ignoreCase = true) &&
+            (name.contains(PLATFORM_LABEL) || name.contains(PLATFORM_KEYWORD, ignoreCase = true))
+
+    private fun releaseHasPlatformAsset(release: JSONObject): Boolean {
+        val assets = release.optJSONArray("assets") ?: return false
+        for (i in 0 until assets.length()) {
+            val name = assets.optJSONObject(i)?.optString("name")?.trim().orEmpty()
+            if (isManifestAsset(name) || isApkAsset(name)) return true
         }
-        return best
+        return false
+    }
+
+    private fun isCandidateRelease(release: JSONObject): Boolean {
+        val tag = release.optString("tag_name").trim()
+        if (TAG_PATTERN.containsMatchIn(tag)) return true
+        val assets = release.optJSONArray("assets")
+        if (assets != null) return releaseHasPlatformAsset(release)
+        // Atom 回退没有资产列表：按合并 Release 的标题或端标记筛选。
+        val name = release.optString("name").trim()
+        return name.contains(PLATFORM_LABEL) || name.contains(PLATFORM_KEYWORD, ignoreCase = true) || name.contains("多端")
     }
 
     private fun defaultApkUrl(tag: String, version: String): String =
-        "$RELEASES_DOWNLOAD/${Uri.encode(tag)}/$APK_PREFIX$version.apk"
+        if (TAG_PATTERN.containsMatchIn(tag)) {
+            "$RELEASES_DOWNLOAD/${Uri.encode(tag)}/$APK_PREFIX$version.apk"
+        } else {
+            "$RELEASES_DOWNLOAD/${Uri.encode(tag)}/${Uri.encode("红果-$PLATFORM_LABEL-v$version.apk")}"
+        }
 
     private fun parseManifest(text: String, tag: String, release: JSONObject): UpdateInfo {
         val json = JSONObject(text)
@@ -214,12 +236,21 @@ object AppUpdateManager {
     private fun resolveRelease(release: JSONObject): UpdateInfo? {
         val tag = release.optString("tag_name").trim()
         if (tag.isBlank()) return null
-        val version = versionFromTag(tag)
         val assets = release.optJSONArray("assets")
         if (assets != null) {
             for (i in 0 until assets.length()) {
                 val asset = assets.optJSONObject(i) ?: continue
-                if (asset.optString("name").trim() == "latest.json") {
+                val name = asset.optString("name").trim()
+                if (!isManifestAsset(name)) continue
+                val url = asset.optString("browser_download_url").trim()
+                if (url.startsWith("https://")) {
+                    downloadManifest(url, tag, release)?.let { return it }
+                }
+            }
+            if (TAG_PATTERN.containsMatchIn(tag)) {
+                for (i in 0 until assets.length()) {
+                    val asset = assets.optJSONObject(i) ?: continue
+                    if (asset.optString("name").trim() != "latest.json") continue
                     val url = asset.optString("browser_download_url").trim()
                     if (url.startsWith("https://")) {
                         downloadManifest(url, tag, release)?.let { return it }
@@ -229,9 +260,9 @@ object AppUpdateManager {
             for (i in 0 until assets.length()) {
                 val asset = assets.optJSONObject(i) ?: continue
                 val name = asset.optString("name").trim()
-                if (!name.endsWith(".apk", ignoreCase = true)) continue
-                if (!name.contains(END_KEYWORD, ignoreCase = true)) continue
+                if (!isApkAsset(name)) continue
                 val url = asset.optString("browser_download_url").trim()
+                val version = versionFromAsset(name)
                 if (!url.startsWith("https://") || version.isBlank()) continue
                 return UpdateInfo(
                     versionName = version,
@@ -242,26 +273,29 @@ object AppUpdateManager {
                 )
             }
         }
-        // Atom 回退没有资产列表时，尝试按约定读取对应 Release 的 latest.json。
-        val manifestUrl = "$RELEASES_DOWNLOAD/${Uri.encode(tag)}/latest.json"
+        // Atom 回退没有资产列表时，按约定读取本端更新清单。
+        val manifestUrl = "$RELEASES_DOWNLOAD/${Uri.encode(tag)}/${Uri.encode(MANIFEST_NAME)}"
         downloadManifest(manifestUrl, tag, release)?.let { return it }
-        if (version.isBlank()) return null
-        return UpdateInfo(
-            versionName = version,
-            versionCode = 0,
-            apkUrl = defaultApkUrl(tag, version),
-            sha256 = "",
-            notes = release.optString("body").take(600),
-        )
+        if (TAG_PATTERN.containsMatchIn(tag)) {
+            val legacyUrl = "$RELEASES_DOWNLOAD/${Uri.encode(tag)}/latest.json"
+            downloadManifest(legacyUrl, tag, release)?.let { return it }
+        }
+        return null
     }
 
     /** 检查更新：成功且存在新版本时返回更新信息，已是最新返回 null；失败返回 Result.failure。 */
     suspend fun checkForUpdate(context: Context): Result<UpdateInfo?> = withContext(Dispatchers.IO) {
         runCatching {
-            val release = pickRelease(fetchReleases()) ?: return@runCatching null
-            val info = resolveRelease(release) ?: throw IOException("未找到$END_KEYWORD 端更新版本")
+            val releases = fetchReleases()
             val (localCode, localName) = localVersion(context)
-            if (info.versionCode > localCode || versionGreater(info.versionName, localName)) info else null
+            for (i in 0 until releases.length()) {
+                val release = releases.optJSONObject(i) ?: continue
+                if (release.optBoolean("draft", false) || release.optBoolean("prerelease", false)) continue
+                if (!isCandidateRelease(release)) continue
+                val info = resolveRelease(release) ?: continue
+                return@runCatching if (info.versionCode > localCode || versionGreater(info.versionName, localName)) info else null
+            }
+            null
         }
     }
 
