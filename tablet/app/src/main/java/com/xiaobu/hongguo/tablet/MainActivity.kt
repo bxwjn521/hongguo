@@ -185,16 +185,17 @@ private fun PhoneApp(debugScreen: String? = null) {
     }
     val windowConfig = LocalConfiguration.current
     val windowLandscape = windowConfig.screenWidthDp > windowConfig.screenHeightDp
-    var manualPortraitMode by remember { mutableStateOf(0) }
-    val manualPortraitActive = manualPortraitMode != 0 && screen is PhoneScreen.Player && windowLandscape
-    LaunchedEffect(windowLandscape) {
-        if (!windowLandscape) manualPortraitMode = 0
-    }
+    // 播放页四个方向按钮切换后锁定目标方向，不跟随系统方向变化，退出播放页后恢复
+    var manualOrientation by remember { mutableStateOf<Int?>(null) }
+    var manualBaseRotation by remember { mutableStateOf(0) }
+    val manualOrientationActive = manualOrientation != null && screen is PhoneScreen.Player
     LaunchedEffect(screen) {
-        if (screen !is PhoneScreen.Player) manualPortraitMode = 0
+        if (screen !is PhoneScreen.Player) manualOrientation = null
     }
     var orientationOverride by remember { mutableStateOf<Boolean?>(null) }
-    val landscapeLayout = if (manualPortraitActive) false else (orientationOverride ?: windowLandscape)
+    val landscapeLayout = if (manualOrientationActive) {
+        manualOrientation == 1 || manualOrientation == 3
+    } else (orientationOverride ?: windowLandscape)
     LaunchedEffect(windowLandscape, orientationOverride) {
         if (orientationOverride != null && windowLandscape == orientationOverride) {
             orientationOverride = null
@@ -216,7 +217,7 @@ private fun PhoneApp(debugScreen: String? = null) {
 
     fun exitPlayer() {
         player.saveProgress()
-        manualPortraitMode = 0
+        manualOrientation = null
         // 退出播放页按当前物理方向回到横屏版或竖屏版，不受播放页强制横屏影响
         val physicalLandscape = orientationTracker.isLandscape
         orientationOverride = physicalLandscape
@@ -356,7 +357,7 @@ private fun PhoneApp(debugScreen: String? = null) {
     }
 
     fun openPlayerAnimated(series: Series, detail: Detail, index: Int) {
-        manualPortraitMode = 0
+        manualOrientation = null
         homeCommentsFor = null
         player.setPlayQueue({ homeState.state(homeTab).items.toList() }, series.id)
         val target = PhoneScreen.Player(series, detail, index)
@@ -411,7 +412,7 @@ private fun PhoneApp(debugScreen: String? = null) {
 
     fun openSeries(series: Series, queue: List<Series> = emptyList(), fromSearch: Boolean = false) {
         if (openingPlayer || screen is PhoneScreen.Player) return
-        manualPortraitMode = 0
+        manualOrientation = null
         homeCommentsFor = null
         openingPlayer = true
         val entry = screen
@@ -441,7 +442,7 @@ private fun PhoneApp(debugScreen: String? = null) {
 
     fun switchMain(target: PhoneScreen) {
         if (screen is PhoneScreen.Home && target !is PhoneScreen.Home) player.stop()
-        manualPortraitMode = 0
+        manualOrientation = null
         homeCommentsFor = null
         screen = target
     }
@@ -449,13 +450,14 @@ private fun PhoneApp(debugScreen: String? = null) {
     BackHandler(enabled = showSearch || screen is PhoneScreen.Player) {
         when {
             showSearch -> showSearch = false
-            screen is PhoneScreen.Player -> if (landscapeLayout || manualPortraitActive) exitPlayer() else exitPlayerAnimated()
+            screen is PhoneScreen.Player -> if (landscapeLayout || manualOrientationActive) exitPlayer() else exitPlayerAnimated()
         }
     }
 
-    RotatablePortraitFrame(
-        active = manualPortraitActive,
-        mode = manualPortraitMode,
+    RotatableOrientationFrame(
+        active = manualOrientationActive,
+        targetRotation = manualOrientation ?: 0,
+        baseRotation = manualBaseRotation,
         baseConfig = windowConfig
     ) {
     Box(Modifier.fillMaxSize().background(AppBg)) {
@@ -570,11 +572,12 @@ private fun PhoneApp(debugScreen: String? = null) {
                 screen = current,
                 player = player,
                 tabletLandscape = landscapeLayout,
-                manualPortrait = manualPortraitActive,
-                onBack = { if (landscapeLayout || manualPortraitActive) exitPlayer() else exitPlayerAnimated() },
-                onSwitchPortrait = { mode ->
-                    manualPortraitMode = mode
-                    runCatching { activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
+                manualOrientation = manualOrientationActive,
+                onBack = { if (landscapeLayout || manualOrientationActive) exitPlayer() else exitPlayerAnimated() },
+                onSwitchOrientation = { target ->
+                    manualBaseRotation = activity?.windowManager?.defaultDisplay?.rotation ?: 0
+                    manualOrientation = target
+                    runCatching { activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LOCKED }
                 },
                 onSwipeBackDrag = { startPlayerDrag(it) },
                 onSwipeBackEnd = { dx, v -> endPlayerDrag(dx, v) },
@@ -592,7 +595,7 @@ private fun PhoneApp(debugScreen: String? = null) {
                     screen = target,
                     player = player,
                     tabletLandscape = landscapeLayout,
-                    manualPortrait = false,
+                    manualOrientation = false,
                     onBack = {},
                     onSwipeBackDrag = {},
                     onSwipeBackEnd = { _, _ -> },
@@ -647,30 +650,51 @@ private fun PhoneApp(debugScreen: String? = null) {
 }
 
 @Composable
-private fun RotatablePortraitFrame(
+private fun RotatableOrientationFrame(
     active: Boolean,
-    mode: Int,
+    targetRotation: Int,
+    baseRotation: Int,
     baseConfig: Configuration,
     content: @Composable () -> Unit,
 ) {
     BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black)) {
-        val portraitConfig = remember(baseConfig) {
+        val targetPortrait = targetRotation == 0 || targetRotation == 2
+        val frameWidth = if (targetPortrait) {
+            minOf(baseConfig.screenWidthDp, baseConfig.screenHeightDp)
+        } else {
+            maxOf(baseConfig.screenWidthDp, baseConfig.screenHeightDp)
+        }
+        val frameHeight = if (targetPortrait) {
+            maxOf(baseConfig.screenWidthDp, baseConfig.screenHeightDp)
+        } else {
+            minOf(baseConfig.screenWidthDp, baseConfig.screenHeightDp)
+        }
+        val targetConfig = remember(baseConfig, targetRotation) {
             Configuration(baseConfig).apply {
-                orientation = Configuration.ORIENTATION_PORTRAIT
-                screenWidthDp = baseConfig.screenHeightDp
-                screenHeightDp = baseConfig.screenWidthDp
+                orientation = if (targetPortrait) Configuration.ORIENTATION_PORTRAIT
+                else Configuration.ORIENTATION_LANDSCAPE
+                screenWidthDp = frameWidth
+                screenHeightDp = frameHeight
             }
         }
+        val angle = when (((targetRotation - baseRotation) % 4 + 4) % 4) {
+            0 -> 0f
+            1 -> 90f
+            2 -> 180f
+            else -> -90f
+        }
+        val currentPortrait = baseConfig.screenHeightDp >= baseConfig.screenWidthDp
+        val swapSize = targetPortrait != currentPortrait
         val frameModifier = if (active) {
-            Modifier
+            (if (swapSize) Modifier.requiredSize(width = maxHeight, height = maxWidth)
+            else Modifier.fillMaxSize())
                 .align(Alignment.Center)
-                .requiredSize(width = maxHeight, height = maxWidth)
-                .graphicsLayer { rotationZ = if (mode == 1) -90f else 90f }
+                .graphicsLayer { rotationZ = angle }
         } else {
             Modifier.fillMaxSize()
         }
         Box(frameModifier) {
-            CompositionLocalProvider(LocalConfiguration provides if (active) portraitConfig else baseConfig) {
+            CompositionLocalProvider(LocalConfiguration provides if (active) targetConfig else baseConfig) {
                 content()
             }
         }
@@ -682,9 +706,9 @@ private fun PlayerEntry(
     screen: PhoneScreen.Player,
     player: PhonePlayer,
     tabletLandscape: Boolean = false,
-    manualPortrait: Boolean = false,
+    manualOrientation: Boolean = false,
     onBack: () -> Unit,
-    onSwitchPortrait: (Int) -> Unit = {},
+    onSwitchOrientation: (Int) -> Unit = {},
     onSwipeBackDrag: (Float) -> Unit = {},
     onSwipeBackEnd: (Float, Float) -> Unit = { _, _ -> onBack() },
     onSwipeBackCancel: () -> Unit = {},
@@ -704,8 +728,8 @@ private fun PlayerEntry(
         onSwipeBackEnd = onSwipeBackEnd,
         onSwipeBackCancel = onSwipeBackCancel,
         tabletLandscape = tabletLandscape,
-        manualPortrait = manualPortrait,
-        onSwitchPortrait = onSwitchPortrait
+        manualOrientation = manualOrientation,
+        onSwitchOrientation = onSwitchOrientation
     )
 }
 
