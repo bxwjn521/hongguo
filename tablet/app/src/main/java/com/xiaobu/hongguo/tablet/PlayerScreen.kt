@@ -18,6 +18,7 @@ import androidx.activity.compose.BackHandler
 import android.graphics.Bitmap
 import android.content.pm.ActivityInfo
 import android.content.ContextWrapper
+import android.view.Surface
 import android.content.Context
 import android.app.Activity
 import androidx.core.view.WindowInsetsControllerCompat
@@ -949,7 +950,11 @@ fun PlayerScreen(
                         .height(48.dp)
                         .zIndex(3f)
                 ) {
-                    LandscapeTextButton("相关剧集", modifier = Modifier.align(Alignment.CenterStart)) {
+                    LandscapeTextButton(
+                        "相关剧集",
+                        active = panel == PlayerPanel.RELATED,
+                        modifier = Modifier.align(Alignment.CenterStart)
+                    ) {
                         landscapePopup = LandscapePopup.NONE
                         panel = PlayerPanel.RELATED
                     }
@@ -979,24 +984,33 @@ fun PlayerScreen(
                     ) {
                         LandscapeTextButton(
                             formatRate(player.playbackRate),
+                            active = landscapePopup == LandscapePopup.SPEED,
                             modifier = Modifier.onGloballyPositioned { popupSpeedRect = it.boundsInRoot() }
                         ) {
                             landscapePopup = if (landscapePopup == LandscapePopup.SPEED) LandscapePopup.NONE else LandscapePopup.SPEED
                         }
                         LandscapeTextButton(
                             "${player.maxQuality}P",
+                            active = landscapePopup == LandscapePopup.QUALITY,
                             modifier = Modifier.onGloballyPositioned { popupQualityRect = it.boundsInRoot() }
                         ) {
                             landscapePopup = if (landscapePopup == LandscapePopup.QUALITY) LandscapePopup.NONE else LandscapePopup.QUALITY
                         }
-                        LandscapeTextButton("下载") { openDownloadConfirm() }
+                        LandscapeTextButton(
+                            "下载",
+                            active = showDownloadDialog
+                        ) { openDownloadConfirm() }
                         LandscapeTextButton(
                             "弹幕设置",
+                            active = landscapePopup == LandscapePopup.DANMAKU,
                             modifier = Modifier.onGloballyPositioned { popupDanmakuRect = it.boundsInRoot() }
                         ) {
                             landscapePopup = if (landscapePopup == LandscapePopup.DANMAKU) LandscapePopup.NONE else LandscapePopup.DANMAKU
                         }
-                        LandscapeTextButton("选集") {
+                        LandscapeTextButton(
+                            "选集",
+                            active = panel == PlayerPanel.EPISODES
+                        ) {
                             landscapePopup = LandscapePopup.NONE
                             panel = PlayerPanel.EPISODES
                         }
@@ -1134,8 +1148,35 @@ fun PlayerScreen(
             }
         }
 
-        // 横屏视频画布下方：手动选择左横屏 / 右横屏（不依赖系统水平仪自动旋转）
         val videoRatio = player.currentVideoRatio()
+        // 横屏播放页播放竖屏视频：在居中画布左右黑边的居中位置提供左/右横屏切换
+        if (landscapeMode && !landscapeHidden && !dragging && panel == PlayerPanel.NONE && !danmakuComposing &&
+            videoRatio != null && videoRatio <= 1.05f
+        ) {
+            val rotation = activity?.windowManager?.defaultDisplay?.rotation ?: Surface.ROTATION_0
+            val leftActive = rotation == Surface.ROTATION_90
+            val rightActive = rotation == Surface.ROTATION_270
+            BoxWithConstraints(Modifier.fillMaxSize().zIndex(3f)) {
+                val sideWidth = ((maxWidth - maxHeight * videoRatio) / 2f).coerceAtLeast(0.dp)
+                Row(Modifier.fillMaxSize()) {
+                    Box(
+                        modifier = Modifier.width(sideWidth).fillMaxHeight(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        RotateScreenButton("左横屏", clockwise = false, active = leftActive) { toggleLandscape(1) }
+                    }
+                    Spacer(Modifier.weight(1f))
+                    Box(
+                        modifier = Modifier.width(sideWidth).fillMaxHeight(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        RotateScreenButton("右横屏", clockwise = true, active = rightActive) { toggleLandscape(2) }
+                    }
+                }
+            }
+        }
+
+        // 横屏视频画布下方：手动选择左横屏 / 右横屏（不依赖系统水平仪自动旋转）
         if (!collapsed && !dragging && panel == PlayerPanel.NONE && !danmakuComposing &&
             rootWidth > 0 && rootHeight > 0 && rootWidth <= rootHeight &&
             videoRatio != null && videoRatio > 1.05f
@@ -2533,6 +2574,7 @@ private fun RotateArrowIcon(clockwise: Boolean, color: Color) {
 private fun LandscapeTextButton(
     label: String,
     modifier: Modifier = Modifier,
+    active: Boolean = false,
     onClick: () -> Unit
 ) {
     Text(
@@ -2543,8 +2585,9 @@ private fun LandscapeTextButton(
         maxLines = 1,
         modifier = modifier
             .clip(RoundedCornerShape(8.dp))
+            .background(if (active) Accent else Color(0xFF2A2E3A))
             .clickable(onClick = onClick)
-            .padding(horizontal = 4.dp, vertical = 6.dp)
+            .padding(horizontal = 12.dp, vertical = 6.dp)
     )
 }
 
