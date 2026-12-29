@@ -21,8 +21,10 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -44,7 +46,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.zIndex
+import androidx.core.view.WindowCompat
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -156,6 +162,21 @@ private fun PhoneApp(debugScreen: String? = null) {
     var homeCommentsOpen by remember { mutableStateOf(false) }
     var returnToSearch by remember { mutableStateOf(false) }
     var openingPlayer by remember { mutableStateOf(false) }
+    // 启动开屏：保持覆盖，直到首页第一个视频开始播放
+    var splashVisible by remember { mutableStateOf(debugScreen == null) }
+    LaunchedEffect(player.playing, player.currentSeries?.id, screen, splashVisible) {
+        if (splashVisible && screen is PhoneScreen.Home && player.playing &&
+            player.playContext == PlayContext.HOME && player.currentSeries != null
+        ) {
+            splashVisible = false
+        }
+    }
+    LaunchedEffect(splashVisible) {
+        val window = (context as? android.app.Activity)?.window ?: return@LaunchedEffect
+        val controller = WindowCompat.getInsetsController(window, window.decorView)
+        controller.isAppearanceLightStatusBars = splashVisible
+        controller.isAppearanceLightNavigationBars = splashVisible
+    }
     val widthPx = with(LocalDensity.current) { LocalConfiguration.current.screenWidthDp.dp.toPx() }
     // 左右进出播放页：跟手拖动偏移与收尾动画（0 表示静止）
     var homeDragX by remember { mutableFloatStateOf(0f) }   // 首页左滑时为负
@@ -531,6 +552,26 @@ private fun PhoneApp(debugScreen: String? = null) {
                         translationX = if (screen is PhoneScreen.Home) homeDragX else 0f
                     }
             )
+        }
+
+        if (splashVisible) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .zIndex(100f)
+                    .background(Color(0xFFF7F5F2))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) {}
+            ) {
+                Image(
+                    painter = painterResource(R.drawable.splash_portrait),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
         }
     }
 }
