@@ -158,6 +158,7 @@ fun PlayerScreen(
     var interactionTick by remember { mutableIntStateOf(0) }
     var panel by remember { mutableStateOf(PlayerPanel.NONE) }
     var dragging by remember { mutableStateOf(false) }
+    var episodeSwipeDragging by remember { mutableStateOf(false) }
     var dragValue by remember { mutableFloatStateOf(0f) }
     var rootWidth by remember { mutableStateOf(0) }
     var rootHeight by remember { mutableStateOf(0) }
@@ -695,7 +696,15 @@ fun PlayerScreen(
                 }
             }
             LaunchedEffect(d.episodes.size, pagerState) {
-                snapshotFlow { pagerState.settledPage }.collect { page ->
+                // 只有松手且翻页停稳后才切集，拖动过程中继续播放当前视频
+                snapshotFlow {
+                    Triple(
+                        pagerState.currentPage,
+                        pagerState.isScrollInProgress,
+                        episodeSwipeDragging
+                    )
+                }.collect { (page, scrolling, swipeDragging) ->
+                    if (scrolling || swipeDragging) return@collect
                     val dNow = player.currentDetail ?: return@collect
                     val sNow = player.currentSeries ?: return@collect
                     if (page in dNow.episodes.indices && page != player.currentEpisodeIndex) {
@@ -703,61 +712,13 @@ fun PlayerScreen(
                     }
                 }
             }
-            // 画面外空白区域也支持上下滑动切集，拖动增量转发给同一个 pager
-            if (panel == PlayerPanel.NONE && d.episodes.size > 1) {
-                Box(
-                    modifier = Modifier
-                        .matchParentSize()
-                        .pointerInput(pagerState, panel, d.episodes.size, videoDispH) {
-                            awaitEachGesture {
-                                val down = awaitFirstDown(requireUnconsumed = false)
-                                val startPage = pagerState.currentPage
-                                var dragging = false
-                                var total = 0f
-                                var lastY = down.position.y
-                                var lastTime = down.uptimeMillis
-                                var velocity = 0f
-                                while (true) {
-                                    val event = awaitPointerEvent()
-                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                    val dy = change.position.y - lastY
-                                    val now = change.uptimeMillis
-                                    val dt = (now - lastTime).coerceAtLeast(1L)
-                                    if (!dragging &&
-                                        kotlin.math.abs(change.position.y - down.position.y) > viewConfiguration.touchSlop
-                                    ) {
-                                        dragging = true
-                                    }
-                                    if (dragging) {
-                                        val consumed = pagerState.dispatchRawDelta(-dy)
-                                        total += consumed
-                                        velocity = dy / dt * 1000f
-                                        lastY = change.position.y
-                                        lastTime = now
-                                        change.consume()
-                                    }
-                                    if (!change.pressed) break
-                                }
-                                if (dragging) {
-                                    val pageHeight = videoDispH.coerceAtLeast(1f)
-                                    var pages = total / pageHeight
-                                    if (velocity <= -900f) pages = maxOf(pages, 0.55f)
-                                    else if (velocity >= 900f) pages = minOf(pages, -0.55f)
-                                    val target = (startPage + pages.roundToInt())
-                                        .coerceIn(0, d.episodes.lastIndex)
-                                    scope.launch { pagerState.animateScrollToPage(target) }
-                                }
-                            }
-                        }
-                )
-            }
             VerticalPager(
                 state = pagerState,
                 modifier = Modifier
                     .offset(x = videoOffsetX, y = videoOffsetY)
                     .size(width = videoRectW, height = videoRectH)
                     .clipToBounds(),
-                userScrollEnabled = panel == PlayerPanel.NONE,
+                userScrollEnabled = false,
                 beyondViewportPageCount = if (rotateMode == 0) 1 else 0
             ) { page ->
                 Box(Modifier.fillMaxSize().background(Color.Black)) {
@@ -771,6 +732,73 @@ fun PlayerScreen(
                         player.standbyExo?.let { VideoSurface(it, Modifier.fillMaxSize(), live = true, fitContain = true, portraitShiftFraction = 0f, containShift = false) }
                     }
                 }
+            }
+            // 覆盖整个画布区域（含画面外空白）的统一切集手势：短距离/快滑即可触发，松手后才切集
+            if (panel == PlayerPanel.NONE && d.episodes.size > 1) {
+                val swipeThresholdPx = minOf(videoDispH * 0.10f, with(LocalDensity.current) { 72.dp.toPx() })
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .pointerInput(pagerState, panel, d.episodes.size, videoDispH, swipeThresholdPx) {
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = false)
+                                val startPage = pagerState.currentPage
+                                var dragging = false
+                                var total = 0f
+                                var lastY = down.position.y
+                                var lastTime = down.uptimeMillis
+                                var velocity = 0f
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                    val dxTotal = change.position.x - down.position.x
+                                    val dyTotal = change.position.y - down.position.y
+                                    val dy = change.position.y - lastY
+                                    val now = change.uptimeMillis
+                                    val dt = (now - lastTime).coerceAtLeast(1L)
+                                    if (!dragging) {
+                                        if (kotlin.math.abs(dxTotal) > viewConfiguration.touchSlop &&
+                                            kotlin.math.abs(dxTotal) > kotlin.math.abs(dyTotal)
+                                        ) break
+                                        if (kotlin.math.abs(dyTotal) > viewConfiguration.touchSlop) {
+                                            dragging = true
+                                            episodeSwipeDragging = true
+                                        }
+                                    }
+                                    if (dragging) {
+                                        if (dy != 0f) {
+                                            val consumed = pagerState.dispatchRawDelta(-dy)
+                                            total += consumed
+                                            velocity = dy / dt * 1000f
+                                            lastY = change.position.y
+                                            lastTime = now
+                                        }
+                                        change.consume()
+                                    }
+                                    if (!change.pressed) break
+                                }
+                                if (dragging) {
+                                    val scrollVelocity = -velocity
+                                    val direction = when {
+                                        total >= swipeThresholdPx ||
+                                            (scrollVelocity >= 350f && total > 0f) -> 1
+                                        total <= -swipeThresholdPx ||
+                                            (scrollVelocity <= -350f && total < 0f) -> -1
+                                        else -> 0
+                                    }
+                                    val target = (startPage + direction)
+                                        .coerceIn(0, d.episodes.lastIndex)
+                                    scope.launch {
+                                        try {
+                                            pagerState.animateScrollToPage(target)
+                                        } finally {
+                                            episodeSwipeDragging = false
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                )
             }
         } else {
             VideoSurface(player.exo, Modifier.fillMaxSize(), fitContain = true, portraitShiftFraction = when { horizontalTopPanel -> -0.10f; landscapeMode -> 0f; else -> 0.12f })
