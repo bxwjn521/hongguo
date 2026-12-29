@@ -146,6 +146,8 @@ fun PlayerScreen(
     onSwipeBackEnd: (Float, Float) -> Unit = { _, _ -> onBack() },
     onSwipeBackCancel: () -> Unit = {},
     tabletLandscape: Boolean = false,
+    manualPortrait: Boolean = false,
+    onSwitchPortrait: (Int) -> Unit = {},
 ) {
     LaunchedEffect(Unit) {
         player.playContext = PlayContext.PLAYER
@@ -208,9 +210,7 @@ fun PlayerScreen(
         runCatching { activity?.requestedOrientation = target }
     }
     fun switchPortrait(mode: Int) {
-        val target = if (mode == 1) ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-        else ActivityInfo.SCREEN_ORIENTATION_REVERSE_PORTRAIT
-        runCatching { activity?.requestedOrientation = target }
+        onSwitchPortrait(mode)
     }
     fun setLocked(value: Boolean) {
         locked = value
@@ -225,7 +225,7 @@ fun PlayerScreen(
     fun updateSystemBars() {
         val w = activity?.window ?: return
         val controller = WindowCompat.getInsetsController(w, w.decorView)
-        if (landscapeMode && landscapeHidden && !(locked && lockedChromeVisible)) {
+        if (manualPortrait || (landscapeMode && landscapeHidden && !(locked && lockedChromeVisible))) {
             controller.systemBarsBehavior =
                 WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             controller.hide(WindowInsetsCompat.Type.systemBars())
@@ -233,7 +233,7 @@ fun PlayerScreen(
             controller.show(WindowInsetsCompat.Type.systemBars())
         }
     }
-    LaunchedEffect(landscapeMode, landscapeHidden, locked, lockedChromeVisible) { updateSystemBars() }
+    LaunchedEffect(landscapeMode, landscapeHidden, locked, lockedChromeVisible, manualPortrait) { updateSystemBars() }
     DisposableEffect(Unit) {
         onDispose {
             // 平板退出播放页的方向由 MainActivity 按物理方向统一处理

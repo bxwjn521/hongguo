@@ -19,6 +19,7 @@ import androidx.compose.animation.AnimatedContent
 import android.app.Activity
 import android.content.Context
 import android.content.pm.ActivityInfo
+import android.content.res.Configuration
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -28,6 +29,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -36,6 +38,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -46,6 +49,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -179,9 +183,18 @@ private fun PhoneApp(debugScreen: String? = null) {
         runCatching { orientationTracker.enable() }
         onDispose { runCatching { orientationTracker.disable() } }
     }
-    val windowLandscape = isLandscapeWindow()
+    val windowConfig = LocalConfiguration.current
+    val windowLandscape = windowConfig.screenWidthDp > windowConfig.screenHeightDp
+    var manualPortraitMode by remember { mutableStateOf(0) }
+    val manualPortraitActive = manualPortraitMode != 0 && screen is PhoneScreen.Player && windowLandscape
+    LaunchedEffect(windowLandscape) {
+        if (!windowLandscape) manualPortraitMode = 0
+    }
+    LaunchedEffect(screen) {
+        if (screen !is PhoneScreen.Player) manualPortraitMode = 0
+    }
     var orientationOverride by remember { mutableStateOf<Boolean?>(null) }
-    val landscapeLayout = orientationOverride ?: windowLandscape
+    val landscapeLayout = if (manualPortraitActive) false else (orientationOverride ?: windowLandscape)
     LaunchedEffect(windowLandscape, orientationOverride) {
         if (orientationOverride != null && windowLandscape == orientationOverride) {
             orientationOverride = null
@@ -203,6 +216,7 @@ private fun PhoneApp(debugScreen: String? = null) {
 
     fun exitPlayer() {
         player.saveProgress()
+        manualPortraitMode = 0
         // 退出播放页按当前物理方向回到横屏版或竖屏版，不受播放页强制横屏影响
         val physicalLandscape = orientationTracker.isLandscape
         orientationOverride = physicalLandscape
@@ -342,6 +356,7 @@ private fun PhoneApp(debugScreen: String? = null) {
     }
 
     fun openPlayerAnimated(series: Series, detail: Detail, index: Int) {
+        manualPortraitMode = 0
         homeCommentsFor = null
         player.setPlayQueue({ homeState.state(homeTab).items.toList() }, series.id)
         val target = PhoneScreen.Player(series, detail, index)
@@ -396,6 +411,7 @@ private fun PhoneApp(debugScreen: String? = null) {
 
     fun openSeries(series: Series, queue: List<Series> = emptyList(), fromSearch: Boolean = false) {
         if (openingPlayer || screen is PhoneScreen.Player) return
+        manualPortraitMode = 0
         homeCommentsFor = null
         openingPlayer = true
         val entry = screen
@@ -425,6 +441,7 @@ private fun PhoneApp(debugScreen: String? = null) {
 
     fun switchMain(target: PhoneScreen) {
         if (screen is PhoneScreen.Home && target !is PhoneScreen.Home) player.stop()
+        manualPortraitMode = 0
         homeCommentsFor = null
         screen = target
     }
@@ -432,10 +449,15 @@ private fun PhoneApp(debugScreen: String? = null) {
     BackHandler(enabled = showSearch || screen is PhoneScreen.Player) {
         when {
             showSearch -> showSearch = false
-            screen is PhoneScreen.Player -> if (landscapeLayout) exitPlayer() else exitPlayerAnimated()
+            screen is PhoneScreen.Player -> if (landscapeLayout || manualPortraitActive) exitPlayer() else exitPlayerAnimated()
         }
     }
 
+    RotatablePortraitFrame(
+        active = manualPortraitActive,
+        mode = manualPortraitMode,
+        baseConfig = windowConfig
+    ) {
     Box(Modifier.fillMaxSize().background(AppBg)) {
         // 播放页右滑时，底层同时渲染主页跟手滑入
         if (screen is PhoneScreen.Player && playerDragX > 0f) {
@@ -548,7 +570,12 @@ private fun PhoneApp(debugScreen: String? = null) {
                 screen = current,
                 player = player,
                 tabletLandscape = landscapeLayout,
-                onBack = { if (landscapeLayout) exitPlayer() else exitPlayerAnimated() },
+                manualPortrait = manualPortraitActive,
+                onBack = { if (landscapeLayout || manualPortraitActive) exitPlayer() else exitPlayerAnimated() },
+                onSwitchPortrait = { mode ->
+                    manualPortraitMode = mode
+                    runCatching { activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
+                },
                 onSwipeBackDrag = { startPlayerDrag(it) },
                 onSwipeBackEnd = { dx, v -> endPlayerDrag(dx, v) },
                 onSwipeBackCancel = { cancelPlayerDrag() }
@@ -565,6 +592,7 @@ private fun PhoneApp(debugScreen: String? = null) {
                     screen = target,
                     player = player,
                     tabletLandscape = landscapeLayout,
+                    manualPortrait = false,
                     onBack = {},
                     onSwipeBackDrag = {},
                     onSwipeBackEnd = { _, _ -> },
@@ -615,6 +643,38 @@ private fun PhoneApp(debugScreen: String? = null) {
             }
         }
     }
+    }
+}
+
+@Composable
+private fun RotatablePortraitFrame(
+    active: Boolean,
+    mode: Int,
+    baseConfig: Configuration,
+    content: @Composable () -> Unit,
+) {
+    BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black)) {
+        val portraitConfig = remember(baseConfig) {
+            Configuration(baseConfig).apply {
+                orientation = Configuration.ORIENTATION_PORTRAIT
+                screenWidthDp = baseConfig.screenHeightDp
+                screenHeightDp = baseConfig.screenWidthDp
+            }
+        }
+        val frameModifier = if (active) {
+            Modifier
+                .align(Alignment.Center)
+                .requiredSize(width = maxHeight, height = maxWidth)
+                .graphicsLayer { rotationZ = if (mode == 1) -90f else 90f }
+        } else {
+            Modifier.fillMaxSize()
+        }
+        Box(frameModifier) {
+            CompositionLocalProvider(LocalConfiguration provides if (active) portraitConfig else baseConfig) {
+                content()
+            }
+        }
+    }
 }
 
 @Composable
@@ -622,7 +682,9 @@ private fun PlayerEntry(
     screen: PhoneScreen.Player,
     player: PhonePlayer,
     tabletLandscape: Boolean = false,
+    manualPortrait: Boolean = false,
     onBack: () -> Unit,
+    onSwitchPortrait: (Int) -> Unit = {},
     onSwipeBackDrag: (Float) -> Unit = {},
     onSwipeBackEnd: (Float, Float) -> Unit = { _, _ -> onBack() },
     onSwipeBackCancel: () -> Unit = {},
@@ -641,7 +703,9 @@ private fun PlayerEntry(
         onSwipeBackDrag = onSwipeBackDrag,
         onSwipeBackEnd = onSwipeBackEnd,
         onSwipeBackCancel = onSwipeBackCancel,
-        tabletLandscape = tabletLandscape
+        tabletLandscape = tabletLandscape,
+        manualPortrait = manualPortrait,
+        onSwitchPortrait = onSwitchPortrait
     )
 }
 
