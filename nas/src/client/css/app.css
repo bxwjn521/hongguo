@@ -1364,13 +1364,20 @@ html.platform-mac .app-header {
 }
 
 .sidebar-fav-icon-btn.favorited {
-  background: rgba(255, 51, 85, 0.15);
-  border-color: rgba(255, 51, 85, 0.45);
+  background: rgba(255, 193, 7, 0.16);
+  border-color: rgba(255, 193, 7, 0.55);
+  color: #ffc107;
 }
 
 .fav-heart-icon {
   font-size: 13px;
   line-height: 1;
+}
+
+.fav-star-icon {
+  width: 15px;
+  height: 15px;
+  display: block;
 }
 
 .sidebar-drama-top {
@@ -2761,6 +2768,9 @@ html.platform-win .header-right::after {
   cursor: pointer;
   transition: all 0.2s;
   white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
 }
 
 .drama-detail-fav-btn:hover {
@@ -2769,9 +2779,15 @@ html.platform-win .header-right::after {
 }
 
 .drama-detail-fav-btn.favorited {
-  color: var(--accent);
-  border-color: var(--accent);
-  background: rgba(255, 51, 85, 0.1);
+  color: #ffc107;
+  border-color: #ffc107;
+  background: rgba(255, 193, 7, 0.12);
+}
+
+.drama-detail-fav-icon {
+  width: 14px;
+  height: 14px;
+  flex: 0 0 auto;
 }
 
 .drama-detail-stats {
@@ -4052,8 +4068,18 @@ html.platform-win .header-right::after {
   font-size: 11px;
   cursor: pointer;
 }
+.comment-like-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+.comment-like-icon {
+  width: 13px;
+  height: 13px;
+  flex: 0 0 auto;
+}
 .comment-action-btn:hover { color: #fff; }
-.comment-action-btn.liked { color: #ff6b81; }
+.comment-action-btn.liked { color: #ff3b30; }
 .comment-action-btn.danger { color: #ff98a9; }
 .comment-more-btn {
   align-self: center;
@@ -4585,7 +4611,8 @@ html.platform-win .app-header.detail-corner-header .header-right::after {
 }
 .detail-top-left > * { pointer-events: auto; }
 .detail-back-btn,
-.detail-fav-circle-btn {
+.detail-fav-circle-btn,
+.detail-like-circle-btn {
   width: 48px;
   height: 48px;
   flex: 0 0 auto;
@@ -4604,11 +4631,13 @@ html.platform-win .app-header.detail-corner-header .header-right::after {
   transition: background 0.2s ease, color 0.2s ease, transform 0.15s ease;
 }
 .detail-back-btn:hover,
-.detail-fav-circle-btn:hover {
+.detail-fav-circle-btn:hover,
+.detail-like-circle-btn:hover {
   background: rgba(255, 250, 240, 0.64);
 }
 .detail-back-btn:active,
-.detail-fav-circle-btn:active {
+.detail-fav-circle-btn:active,
+.detail-like-circle-btn:active {
   transform: scale(0.94);
 }
 .detail-back-btn svg { width: 22px; height: 22px; }
@@ -4661,10 +4690,29 @@ html.platform-win .app-header.detail-corner-header .header-right::after {
   border-color: rgba(255, 255, 255, 0.34);
   background: rgba(10, 12, 16, 0.66);
 }
-.detail-fav-circle-btn {
+.detail-float-actions {
   position: absolute;
   right: 14px;
   bottom: 14px;
+  z-index: 27;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 16px;
+  pointer-events: none;
+}
+.detail-float-action {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  pointer-events: auto;
+}
+.detail-fav-circle-btn,
+.detail-like-circle-btn {
+  position: relative;
+  right: auto;
+  bottom: auto;
   z-index: 27;
   border: none;
   background: transparent;
@@ -4673,19 +4721,33 @@ html.platform-win .app-header.detail-corner-header .header-right::after {
   box-shadow: none;
   color: #fff;
   filter: drop-shadow(0 1px 5px rgba(0, 0, 0, 0.55));
-  transition: transform 0.15s ease;
+  transition: transform 0.15s ease, color 0.15s ease;
 }
-.detail-fav-circle-btn:hover {
+.detail-fav-circle-btn:hover,
+.detail-like-circle-btn:hover {
   background: transparent;
   color: #fff;
 }
 .detail-fav-circle-btn.favorited,
 .detail-fav-circle-btn.favorited:hover {
-  color: #ff2d55;
+  color: #ffc107;
 }
-.detail-fav-circle-btn svg {
+.detail-like-circle-btn.liked,
+.detail-like-circle-btn.liked:hover {
+  color: #ff3b30;
+}
+.detail-fav-circle-btn svg,
+.detail-like-circle-btn svg {
   width: 46px;
   height: 46px;
+}
+.detail-float-label {
+  color: #fff;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.65);
+  white-space: nowrap;
 }
 @media (max-width: 760px) {
   .detail-top-left {
@@ -4695,12 +4757,14 @@ html.platform-win .app-header.detail-corner-header .header-right::after {
     max-width: calc(100% - 70px);
   }
   .detail-back-btn,
-  .detail-fav-circle-btn {
+  .detail-fav-circle-btn,
+  .detail-like-circle-btn {
     width: 38px;
     height: 38px;
   }
   .detail-back-btn svg { width: 18px; height: 18px; }
-  .detail-fav-circle-btn svg { width: 36px; height: 36px; }
+  .detail-fav-circle-btn svg,
+  .detail-like-circle-btn svg { width: 36px; height: 36px; }
   .detail-title-pill {
     gap: 6px;
     padding: 6px 11px;
@@ -4713,10 +4777,12 @@ html.platform-win .app-header.detail-corner-header .header-right::after {
     right: 10px;
     padding: 7px 9px;
   }
-  .detail-fav-circle-btn {
+  .detail-float-actions {
     right: 10px;
     bottom: 10px;
+    gap: 12px;
   }
+  .detail-float-label { font-size: 11px; }
   .app-header.detail-corner-header.detail-sidebar-closed {
     display: none !important;
   }
@@ -5071,7 +5137,9 @@ html.platform-win .app-header.detail-corner-header .header-right::after {
 }
 .detail-top-left { transition: opacity 0.2s ease, visibility 0.2s ease; }
 .detail-sidebar-toggle { transition: opacity 0.2s ease, visibility 0.2s ease, color 0.2s ease, background 0.2s ease, border-color 0.2s ease; }
-.detail-fav-circle-btn { transition: opacity 0.2s ease, visibility 0.2s ease, transform 0.15s ease; }
+.detail-fav-circle-btn,
+.detail-like-circle-btn,
+.detail-float-actions { transition: opacity 0.2s ease, visibility 0.2s ease, transform 0.15s ease; }
 .player-container.is-fullscreen .detail-top-left { max-width: calc(100% - 28px); }
 
 

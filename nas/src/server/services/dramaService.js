@@ -197,7 +197,10 @@ class DramaService {
       intro: data.intro || '',
       tags: Array.isArray(data.tags) ? data.tags : [],
       episode_label: data.episode_label || '',
-      social_info: data.social_info || null,
+      social_info: data.social_info || (data.like_count != null ? {
+        like_count: String(data.like_count),
+        favorite_count: data.favorite_count != null ? String(data.favorite_count) : '',
+      } : null),
       celebrities: Array.isArray(data.celebrities) ? data.celebrities : [],
       episodes: data.episodes.map(ep => ({
         vid: String(ep.vid),

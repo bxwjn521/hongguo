@@ -1599,6 +1599,51 @@ app.post('/api/account/favorites/toggle', async (req, res) => {
 });
 
 /**
+ * 7.2 官方红果账号剧集点赞
+ */
+app.get('/api/account/likes', async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  try {
+    const token = accountToken(req);
+    if (!token) return res.status(401).json({ success: false, signedIn: false, error: '请先登录红果账号' });
+    const service = accountService.getAccountService(token);
+    const result = await service.likeSeriesIds();
+    if (result?.success === false) {
+      return res.status(400).json({ success: false, signedIn: result.signedIn !== false, error: result.error || '读取点赞失败，请稍后重试' });
+    }
+    const ids = Array.isArray(result?.series_ids) ? result.series_ids.map(String) : [];
+    res.json({
+      success: true,
+      signedIn: result?.signedIn !== false,
+      series_ids: ids,
+      results: ids.map(series_id => ({ series_id })),
+    });
+  } catch (err) {
+    sendAuthError(res, err);
+  }
+});
+
+app.post('/api/account/likes/toggle', async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  try {
+    const token = accountToken(req);
+    if (!token) return res.status(401).json({ success: false, signedIn: false, error: '请先登录红果账号' });
+    const seriesId = String(req.body?.seriesId ?? req.body?.series_id ?? '').trim();
+    if (!/^\d{1,30}$/.test(seriesId)) return res.status(400).json({ success: false, error: '短剧编号无效' });
+    const videoId = String(req.body?.videoId ?? req.body?.video_id ?? '').trim();
+    const liked = req.body?.liked !== false;
+    const service = accountService.getAccountService(token);
+    const result = await service.setSeriesLike({ seriesId, videoId: /^\d{1,30}$/.test(videoId) ? videoId : '', liked });
+    if (result?.success === false) {
+      return res.status(400).json({ success: false, error: result?.error || (liked ? '点赞失败' : '取消点赞失败') });
+    }
+    res.json({ success: true, is_liked: liked === true });
+  } catch (err) {
+    sendAuthError(res, err);
+  }
+});
+
+/**
  * 8. 剧星榜（演员排行榜）
  */
 app.get('/api/actors/ranking', async (req, res) => {

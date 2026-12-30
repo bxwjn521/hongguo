@@ -1058,16 +1058,29 @@ test('drama detail modal state opens on openDramaDetail and closes on Escape/clo
   assert.equal(state.showDramaDetailModal.value, false);
 });
 
-test('index.html includes sidebar drama header with fav heart icon button and drama detail modal with cast section', () => {
+test('index.html includes sidebar drama header with fav star icon button and drama detail modal with cast section', () => {
   const path = require('node:path');
   const html = fs.readFileSync(path.resolve(__dirname, '../../src/client/index.html'), 'utf-8');
-  assert.ok(html.includes('class="sidebar-fav-icon-btn"'), 'Heart icon button in top right must exist');
-  assert.ok(html.includes('class="fav-heart-icon"'), 'Heart icon must exist');
+  assert.ok(html.includes('class="sidebar-fav-icon-btn"'), 'Favorite star icon button in top right must exist');
+  assert.ok(html.includes('class="fav-star-icon"'), 'Star favorite icon must exist');
+  assert.ok(html.includes('class="detail-like-circle-btn"'), 'Like heart button must exist');
   assert.ok(html.includes('class="sidebar-intro-preview"'), 'Intro preview in sidebar header must exist');
   assert.ok(html.includes('class="drama-modal-overlay"'), 'Drama detail modal overlay must exist');
   assert.ok(html.includes('class="drama-modal"'), 'Drama modal dialog must exist');
   assert.ok(html.includes('class="drama-cast-section"'), 'Cast section in drama modal must exist');
   assert.ok(html.includes('openActorFromDrama'), 'Clicking cast card must trigger openActorFromDrama');
+});
+
+test('count formatting uses integer below 1000, 1-decimal k and 2-decimal 万', () => {
+  const state = client(async () => response({}));
+  assert.equal(state.formatCount(0), '0');
+  assert.equal(state.formatCount(999), '999');
+  assert.equal(state.formatCount(1000), '1.0k');
+  assert.equal(state.formatCount(1500), '1.5k');
+  assert.equal(state.formatCount(9999), '9.9k');
+  assert.equal(state.formatCount(10000), '1.00万');
+  assert.equal(state.formatCount(12345), '1.23万');
+  assert.equal(state.formatCount(4123000), '412.30万');
 });
 
 test('openActorFromDrama closes drama detail modal and opens actor detail', async () => {

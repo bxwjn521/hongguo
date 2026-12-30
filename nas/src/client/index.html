@@ -393,7 +393,7 @@
         <div v-else-if="currentDramas.length === 0" class="empty-state">
           <span class="empty-icon">📺</span>
           <h3>{{ currentTab === 'history' ? (account ? '暂无同步的观看历史' : '暂无观看历史') : currentTab === 'favorites' ? (account ? '暂无收藏短剧' : '请先登录') : currentTab === 'reservations' ? (account ? (reservationOnline ? '暂无已上线预约短剧' : '暂无未上线预约短剧') : '请先登录') : currentTab === 'rankings' ? (isCharacterRanking ? '该榜单暂无角色' : isActorRanking ? '该榜单暂无演员' : '该榜单暂无短剧') : currentTab === 'filters' ? '当前筛选条件下暂无短剧' : '暂无相关短剧内容' }}</h3>
-          <p>{{ currentTab === 'history' ? (account ? '手机端与网页端的观看记录会同步显示在这里' : '播放过的短剧会显示在这里') : currentTab === 'favorites' ? (account ? '在播放页点击心形收藏后，会同步显示在这里' : '登录红果账号后可查看收藏短剧') : currentTab === 'reservations' ? (account ? (reservationOnline ? '已上线的预约短剧会显示在这里' : '预约的待上线新剧会显示在这里') : '登录红果账号后可查看预约短剧') : currentTab === 'rankings' ? (isActorRanking ? '换个榜单试试吧' : '换个榜单或频道试试吧') : currentTab === 'filters' ? '换个筛选条件试试吧' : currentTab === 'search' ? '未找到相关短剧，换个搜索关键词试试吧' : '换个搜索关键词，或者切换分类标签试试吧' }}</p>
+          <p>{{ currentTab === 'history' ? (account ? '手机端与网页端的观看记录会同步显示在这里' : '播放过的短剧会显示在这里') : currentTab === 'favorites' ? (account ? '在播放页点击星形收藏后，会同步显示在这里' : '登录红果账号后可查看收藏短剧') : currentTab === 'reservations' ? (account ? (reservationOnline ? '已上线的预约短剧会显示在这里' : '预约的待上线新剧会显示在这里') : '登录红果账号后可查看预约短剧') : currentTab === 'rankings' ? (isActorRanking ? '换个榜单试试吧' : '换个榜单或频道试试吧') : currentTab === 'filters' ? '换个筛选条件试试吧' : currentTab === 'search' ? '未找到相关短剧，换个搜索关键词试试吧' : '换个搜索关键词，或者切换分类标签试试吧' }}</p>
           <button
             v-if="!account && (currentTab === 'favorites' || currentTab === 'reservations')"
             class="retry-btn"
@@ -609,20 +609,45 @@
                 <span class="sidebar-toggle-label">{{ sidebarOpen ? '隐藏侧边栏' : '显示侧边栏' }}</span>
               </button>
 
-              <button
+              <div
                 v-if="!isFullscreen && account"
-                type="button"
-                class="detail-fav-circle-btn"
-                :class="{ favorited: isFavorited, 'detail-chrome-hidden': !detailChromeVisible }"
-                @click="toggleFavCurrent"
-                :title="isFavorited ? '取消收藏' : '收藏此剧'"
-                :aria-label="isFavorited ? '取消收藏' : '收藏此剧'"
-                :aria-pressed="isFavorited"
+                class="detail-float-actions"
+                :class="{ 'detail-chrome-hidden': !detailChromeVisible }"
               >
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
-                  <path :fill="isFavorited ? 'currentColor' : 'none'" d="M12 21s-7.5-4.6-9.6-9.1C.7 8.1 2.9 4.5 6.5 4.5c2 0 3.6 1 4.5 2.4.9-1.4 2.5-2.4 4.5-2.4 3.6 0 5.8 3.6 4.1 7.4C19.5 16.4 12 21 12 21z"/>
-                </svg>
-              </button>
+                <div class="detail-float-action">
+                  <button
+                    type="button"
+                    class="detail-fav-circle-btn"
+                    :class="{ favorited: isFavorited }"
+                    @click="toggleFavCurrent"
+                    :title="isFavorited ? '取消收藏' : '收藏此剧'"
+                    :aria-label="isFavorited ? '取消收藏' : '收藏此剧'"
+                    :aria-pressed="isFavorited"
+                  >
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+                      <path :fill="isFavorited ? 'currentColor' : 'none'" d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/>
+                    </svg>
+                  </button>
+                  <span class="detail-float-label">{{ favoriteCount > 0 ? formatCount(favoriteCount) : '收藏' }}</span>
+                </div>
+                <div class="detail-float-action">
+                  <button
+                    type="button"
+                    class="detail-like-circle-btn"
+                    :class="{ liked: isLiked }"
+                    @click="toggleLikeCurrent"
+                    :disabled="likeBusy"
+                    :title="isLiked ? '取消点赞' : '点赞此剧'"
+                    :aria-label="isLiked ? '取消点赞' : '点赞此剧'"
+                    :aria-pressed="isLiked"
+                  >
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+                      <path :fill="isLiked ? 'currentColor' : 'none'" d="M12 21s-7.5-4.6-9.6-9.1C.7 8.1 2.9 4.5 6.5 4.5c2 0 3.6 1 4.5 2.4.9-1.4 2.5-2.4 4.5-2.4 3.6 0 5.8 3.6 4.1 7.4C19.5 16.4 12 21 12 21z"/>
+                    </svg>
+                  </button>
+                  <span class="detail-float-label">{{ likeCount > 0 ? formatCount(likeCount) : '点赞' }}</span>
+                </div>
+              </div>
             </template>
           </div>
 
@@ -735,7 +760,7 @@
         <aside v-show="sidebarOpen && !flowImmersive" id="episode-sidebar" class="theater-sidebar">
           <!-- 短剧信息头部卡片 (点击弹出剧情详细信息) -->
           <div class="sidebar-drama-header" :class="{ 'intro-expanded': sidebarIntroExpanded }" @click="toggleSidebarIntro" :title="sidebarIntroExpanded ? '点击收起简介' : '点击展开完整简介'" role="button" tabindex="0" @keydown.enter.prevent="toggleSidebarIntro">
-            <!-- 右上角收藏小红心按钮 (未点亮🤍 / 点亮❤️) -->
+            <!-- 右上角收藏五角星按钮 (空心 / 金色实心) -->
             <button 
               class="sidebar-fav-icon-btn" 
               :class="{ favorited: isFavorited }" 
@@ -743,7 +768,9 @@
               :title="isFavorited ? '已收藏此剧 (点击取消)' : '收藏此剧 (点击加入收藏)'"
               :aria-label="isFavorited ? '已收藏此剧' : '收藏此剧'"
             >
-              <span class="fav-heart-icon">{{ isFavorited ? '❤️' : '🤍' }}</span>
+              <svg class="fav-star-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+                <path :fill="isFavorited ? 'currentColor' : 'none'" d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/>
+              </svg>
             </button>
 
             <div class="sidebar-drama-top">
@@ -790,7 +817,7 @@
               :class="{ active: sidebarTab === 'comments' }"
               @click="openSidebarTab('comments')"
             >
-              <span>评论{{ commentsTotal ? ` (${commentsTotal})` : '' }}</span>
+              <span>评论{{ commentsTotal ? ` (${formatCount(commentsTotal)})` : '' }}</span>
             </button>
             <button 
               v-if="relatedSeasons.length > 1"
@@ -873,7 +900,7 @@
           <!-- 模式三: 本集评论面板 -->
           <div v-show="sidebarTab === 'comments'" class="sidebar-comments-panel">
             <div class="comments-panel-header">
-              <span class="panel-header-title">本集评论{{ commentsTotal ? ` (${commentsTotal})` : '' }}</span>
+              <span class="panel-header-title">本集评论{{ commentsTotal ? ` (${formatCount(commentsTotal)})` : '' }}</span>
               <button type="button" class="panel-expand-btn" @click="loadComments(true)" :disabled="commentsLoading">{{ commentsLoading ? '加载中...' : '刷新' }}</button>
             </div>
             <div v-if="commentsError" class="comments-error">{{ commentsError }} <button type="button" @click="loadComments(true)">重试</button></div>
@@ -907,8 +934,11 @@
                       </div>
                     </div>
                     <div class="comment-actions">
-                      <button type="button" class="comment-action-btn" :class="{ liked: c.liked }" @click="likeComment(c)">👍 {{ c.likes || 0 }}</button>
-                      <button type="button" class="comment-action-btn" @click="startReply(c)">回复{{ c.reply_count ? ` (${c.reply_count})` : '' }}</button>
+                      <button type="button" class="comment-action-btn comment-like-btn" :class="{ liked: c.liked }" @click="likeComment(c)">
+                        <svg class="comment-like-icon" viewBox="0 0 24 24" :fill="c.liked ? 'currentColor' : 'none'" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 21s-7.5-4.6-9.6-9.1C.7 8.1 2.9 4.5 6.5 4.5c2 0 3.6 1 4.5 2.4.9-1.4 2.5-2.4 4.5-2.4 3.6 0 5.8 3.6 4.1 7.4C19.5 16.4 12 21 12 21z"/></svg>
+                        <span>{{ c.likes > 0 ? formatCount(c.likes) : '点赞' }}</span>
+                      </button>
+                      <button type="button" class="comment-action-btn" @click="startReply(c)">回复{{ c.reply_count ? ` (${formatCount(c.reply_count)})` : '' }}</button>
                       <button v-if="c.reply_count > 0" type="button" class="comment-action-btn" @click="toggleReplies(c)">{{ commentReplyState(c).open ? '收起回复' : '查看回复' }}</button>
                       <button v-if="account && c.user_id && String(c.user_id) === String(account.id)" type="button" class="comment-action-btn danger" @click="deleteComment(c)">删除</button>
                     </div>
@@ -970,7 +1000,10 @@
                             </div>
                           </div>
                           <div class="comment-actions">
-                            <button type="button" class="comment-action-btn" @click="likeReply(r, c)">👍 {{ r.likes || 0 }}</button>
+                            <button type="button" class="comment-action-btn comment-like-btn" :class="{ liked: r.liked }" @click="likeReply(r, c)">
+                              <svg class="comment-like-icon" viewBox="0 0 24 24" :fill="r.liked ? 'currentColor' : 'none'" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 21s-7.5-4.6-9.6-9.1C.7 8.1 2.9 4.5 6.5 4.5c2 0 3.6 1 4.5 2.4.9-1.4 2.5-2.4 4.5-2.4 3.6 0 5.8 3.6 4.1 7.4C19.5 16.4 12 21 12 21z"/></svg>
+                              <span>{{ r.likes > 0 ? formatCount(r.likes) : '点赞' }}</span>
+                            </button>
                             <button v-if="account && r.user_id && String(r.user_id) === String(account.id)" type="button" class="comment-action-btn danger" @click="deleteReply(r, c)">删除</button>
                           </div>
                         </div>
@@ -1130,7 +1163,10 @@
                   </button>
                 </div>
                 <button class="drama-detail-fav-btn" :class="{ favorited: isFavorited }" @click="toggleFavCurrent">
-                  {{ isFavorited ? '❤️ 已在收藏夹' : '🤍 加入收藏' }}
+                  <svg class="drama-detail-fav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+                    <path :fill="isFavorited ? 'currentColor' : 'none'" d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/>
+                  </svg>
+                  {{ favoriteCount > 0 ? formatCount(favoriteCount) : '收藏' }}
                 </button>
               </div>
               <div class="drama-detail-stats">
@@ -1141,8 +1177,8 @@
                 <span v-if="activeSeries.social_info?.rating" class="detail-rating-tag">
                   ⭐ {{ activeSeries.social_info.rating }} 分
                 </span>
-                <span v-if="activeSeries.social_info?.like_count" class="detail-stat-dim">
-                  👍 {{ activeSeries.social_info.like_count }} 点赞
+                <span class="detail-stat-dim">
+                  ❤ {{ likeCount > 0 ? formatCount(likeCount) : '点赞' }}
                 </span>
               </div>
               <div v-if="activeSeries.tags && activeSeries.tags.length" class="drama-detail-tags">

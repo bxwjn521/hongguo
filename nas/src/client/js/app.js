@@ -219,6 +219,12 @@ const app = createApp({
     const activeEpisodes = ref([]);
     const activeEpisodeIndex = ref(1);
     const isFavorited = ref(false);
+    const isLiked = ref(false);
+    const likeBusy = ref(false);
+    const likeCount = ref(0);
+    const favoriteCount = ref(0);
+    let likeTouched = false;
+    let favoriteTouched = false;
     const isPlaying = ref(false);
     const isBuffering = ref(false);
     const loadingSeries = ref(false);
@@ -1313,6 +1319,55 @@ const app = createApp({
       }
     }
 
+    let accountLikesCache = { key: '', at: 0, items: null };
+    let accountLikesPrompt = null;
+
+    function invalidateAccountLikesCache() {
+      accountLikesCache = { key: '', at: 0, items: null };
+      accountLikesPrompt = null;
+    }
+
+    async function loadAccountLikes({ force = false } = {}) {
+      const key = currentAccountFavoritesKey();
+      if (!key) return [];
+      if (!force && accountLikesCache.key === key && Array.isArray(accountLikesCache.items) && Date.now() - accountLikesCache.at < 60000) {
+        return accountLikesCache.items;
+      }
+      if (!force && accountLikesPrompt && accountLikesPrompt.key === key) return accountLikesPrompt.promise;
+      const prompt = { key, promise: null };
+      prompt.promise = fetch('/api/account/likes', { headers: accountAuthHeaders(), cache: 'no-store' })
+        .then(async res => {
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok || data?.success === false) throw new Error(data?.error || '读取点赞失败');
+          const ids = Array.isArray(data.series_ids)
+            ? data.series_ids
+            : (Array.isArray(data.results) ? data.results.map(item => item?.series_id) : []);
+          const items = ids.map(String).filter(Boolean).map(series_id => ({ series_id }));
+          if (currentAccountFavoritesKey() === key) {
+            accountLikesCache = { key, at: Date.now(), items };
+          }
+          return items;
+        })
+        .finally(() => {
+          if (accountLikesPrompt === prompt) accountLikesPrompt = null;
+        });
+      accountLikesPrompt = prompt;
+      return prompt.promise;
+    }
+
+    function updateAccountLikesCache(seriesId, liked) {
+      const key = currentAccountFavoritesKey();
+      if (!key || accountLikesCache.key !== key || !Array.isArray(accountLikesCache.items)) return;
+      const id = String(seriesId);
+      if (liked) {
+        if (!accountLikesCache.items.some(item => String(item.series_id) === id)) {
+          accountLikesCache.items = [{ series_id: id }, ...accountLikesCache.items];
+        }
+      } else {
+        accountLikesCache.items = accountLikesCache.items.filter(item => String(item.series_id) !== id);
+      }
+    }
+
     const LOCAL_HISTORY_KEY = 'hongguo_web_history_v1';
     function readLocalHistory() {
       try {
@@ -1515,6 +1570,7 @@ const app = createApp({
       clearLegacyStoredAccountToken();
       account.value = data.account || { id: '', nickname: '红果用户' };
       invalidateAccountFavoritesCache();
+      invalidateAccountLikesCache();
       invalidateAccountHistoryCache();
       stopAccountPolling();
       resetLoginState();
@@ -1536,6 +1592,7 @@ const app = createApp({
           account.value = data.account;
           clearLegacyStoredAccountToken();
           invalidateAccountFavoritesCache();
+          invalidateAccountLikesCache();
           invalidateAccountHistoryCache();
           preloadAccountSyncData();
         } else {
@@ -1543,6 +1600,7 @@ const app = createApp({
           account.value = null;
           clearLegacyStoredAccountToken();
           invalidateAccountFavoritesCache();
+          invalidateAccountLikesCache();
           invalidateAccountHistoryCache();
         }
       } catch {}
@@ -1958,6 +2016,7 @@ const app = createApp({
       accountSessions.value = [];
       clearLegacyStoredAccountToken();
       invalidateAccountFavoritesCache();
+      invalidateAccountLikesCache();
       invalidateAccountHistoryCache();
       showAccountModal.value = false;
       showDeviceModal.value = false;
@@ -1996,11 +2055,17 @@ const app = createApp({
       accountSessions.value = [];
       clearLegacyStoredAccountToken();
       invalidateAccountFavoritesCache();
+      invalidateAccountLikesCache();
       invalidateAccountHistoryCache();
       accountBusy.value = false;
       showAccountModal.value = false;
       showDeviceModal.value = false;
       isFavorited.value = false;
+      isLiked.value = false;
+      likeCount.value = 0;
+      favoriteCount.value = 0;
+      likeTouched = false;
+      favoriteTouched = false;
       if (viewMode.value === 'catalog' && ['history', 'favorites', 'reservations'].includes(currentTab.value)) loadCatalog();
       notify('已清空本机登录信息');
     }
@@ -4979,7 +5044,10 @@ const app = createApp({
         const data = await res.json().catch(() => ({}));
         if (!res.ok || data?.success === false) throw new Error(data?.error || '取消收藏失败');
         updateAccountFavoritesCache(id, false);
-        if (String(activeSeries.value?.series_id || '') === id) isFavorited.value = false;
+        if (String(activeSeries.value?.series_id || '') === id) {
+          if (isFavorited.value) favoriteCount.value = Math.max(0, favoriteCount.value - 1);
+          isFavorited.value = false;
+        }
         catalogBuffer = catalogBuffer.filter(item => String(item?.series_id) !== id);
         syncPosterVisible();
         notify('已取消收藏');
@@ -5298,6 +5366,11 @@ const app = createApp({
       activeEpisodes.value = [];
       activeEpisodeIndex.value = Number(drama?.watched_index) || 1;
       isFavorited.value = false;
+      isLiked.value = false;
+      likeTouched = false;
+      favoriteTouched = false;
+      likeCount.value = Number(drama?.social_info?.like_count) || 0;
+      favoriteCount.value = Number(drama?.social_info?.favorite_count) || 0;
       relatedSeasons.value = [];
       seriesBaseTitle.value = '';
       sidebarTab.value = 'episodes';
@@ -5329,6 +5402,12 @@ const app = createApp({
           .then(items => {
             if (request !== theaterRequest || String(activeSeries.value?.series_id || '') !== favoriteSeriesId) return;
             isFavorited.value = items.some(item => String(item.series_id) === favoriteSeriesId);
+          })
+          .catch(() => {});
+        loadAccountLikes()
+          .then(items => {
+            if (request !== theaterRequest || String(activeSeries.value?.series_id || '') !== favoriteSeriesId || likeTouched) return;
+            isLiked.value = items.some(item => String(item.series_id) === favoriteSeriesId);
           })
           .catch(() => {});
       }
@@ -5430,6 +5509,8 @@ const app = createApp({
           detail.official_badge_color = drama.official_badge_color || '';
         }
         activeSeries.value = detail;
+        if (!likeTouched) likeCount.value = Number(detail?.social_info?.like_count) || 0;
+        if (!favoriteTouched) favoriteCount.value = Number(detail?.social_info?.favorite_count) || 0;
         fetchRelatedSeasons(detail);
         const watched = detail.saved_progress?.watched_indexes || [detail.saved_progress?.episode_index];
         watchedMap.value.set(detail.series_id, new Set(watched.filter(index => Number.isInteger(index) && index > 0)));
@@ -5764,8 +5845,10 @@ const app = createApp({
         return;
       }
       const seriesId = String(activeSeries.value.series_id || '');
+      favoriteTouched = true;
       try {
-        const target = !isFavorited.value;
+        const previous = isFavorited.value;
+        const target = !previous;
         const res = await fetch('/api/account/favorites/toggle', {
           method: 'POST',
           headers: accountAuthHeaders({ 'Content-Type': 'application/json' }),
@@ -5773,7 +5856,9 @@ const app = createApp({
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok || data?.success === false) throw new Error(data?.error || '收藏保存失败');
-        isFavorited.value = data.is_favorite !== false ? target : false;
+        const actual = data.is_favorite !== false ? target : false;
+        if (actual !== previous) favoriteCount.value = Math.max(0, favoriteCount.value + (actual ? 1 : -1));
+        isFavorited.value = actual;
         updateAccountFavoritesCache(seriesId, isFavorited.value);
       } catch (err) {
         console.error('收藏切换失败:', err);
@@ -5781,6 +5866,56 @@ const app = createApp({
       } finally {
         keepPlayerFocus();
       }
+    }
+
+    async function toggleLikeCurrent() {
+      if (!account.value) {
+        notify('请先登录红果账号');
+        return;
+      }
+      if (likeBusy.value) return;
+      const seriesId = String(activeSeries.value?.series_id || '');
+      if (!seriesId) return;
+      likeTouched = true;
+      const previous = isLiked.value;
+      const target = !previous;
+      const beforeCount = likeCount.value;
+      isLiked.value = target;
+      likeCount.value = Math.max(0, beforeCount + (target ? 1 : -1));
+      likeBusy.value = true;
+      try {
+        const res = await fetch('/api/account/likes/toggle', {
+          method: 'POST',
+          headers: accountAuthHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({ seriesId, liked: target }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || data?.success === false) throw new Error(data?.error || (target ? '点赞失败' : '取消点赞失败'));
+        const actual = data.is_liked !== false ? target : false;
+        if (actual !== target) {
+          isLiked.value = actual;
+          likeCount.value = Math.max(0, beforeCount + (actual ? 1 : -1));
+        }
+        updateAccountLikesCache(seriesId, actual);
+      } catch (err) {
+        isLiked.value = previous;
+        likeCount.value = beforeCount;
+        notify(err.message || '点赞失败，请稍后重试');
+      } finally {
+        likeBusy.value = false;
+        keepPlayerFocus();
+      }
+    }
+
+    function formatCount(value) {
+      const n = Math.max(0, Math.floor(Number(value) || 0));
+      if (n < 1000) return String(n);
+      if (n < 10000) {
+        const tenths = Math.floor(n / 100);
+        return `${Math.floor(tenths / 10)}.${tenths % 10}k`;
+      }
+      const hundredths = Math.floor(n / 100);
+      return `${Math.floor(hundredths / 100)}.${String(hundredths % 100).padStart(2, '0')}万`;
     }
 
     // ================= 播放器事件回调 =================
@@ -6776,6 +6911,12 @@ const app = createApp({
       activeEpisodes,
       activeEpisodeIndex,
       isFavorited,
+      isLiked,
+      likeBusy,
+      likeCount,
+      favoriteCount,
+      formatCount,
+      toggleLikeCurrent,
       isPlaying,
       isBuffering,
       loadingSeries,
