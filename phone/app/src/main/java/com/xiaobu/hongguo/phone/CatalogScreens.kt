@@ -1474,6 +1474,7 @@ fun DetailScreen(
     val d = detail
     val display = d?.series ?: series
     val history = LocalStore.historyFor(series.id)
+    val watchedThrough = history?.episodeIndex ?: -1
     val favorite = LocalStore.isFavorite(series.id)
     val reserved = LocalStore.isReserved(series.id)
 
@@ -1638,6 +1639,7 @@ fun DetailScreen(
         if (d != null) {
             items(d.episodes.size) { idx ->
                 val active = history?.episodeIndex == idx
+                val watched = !active && idx <= watchedThrough
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1649,7 +1651,7 @@ fun DetailScreen(
                 ) {
                     Text(
                         "${idx + 1}",
-                        color = if (active) Color(0xFF14161D) else TextMain,
+                        color = if (active) Color(0xFF14161D) else if (watched) Color(0xFF7D838D) else TextMain,
                         fontSize = 13.sp,
                         fontWeight = if (active) FontWeight.Bold else FontWeight.Normal
                     )
