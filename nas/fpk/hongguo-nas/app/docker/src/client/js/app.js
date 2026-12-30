@@ -1985,6 +1985,8 @@ const app = createApp({
 
     async function logoutAccount() {
       if (accountBusy.value) return;
+      if (typeof window !== 'undefined' && typeof window.confirm === 'function' &&
+          !window.confirm('确定退出当前红果账号吗？')) return;
       accountBusy.value = true;
       try {
         await fetch('/api/auth/logout', { method: 'POST', headers: accountAuthHeaders() });
