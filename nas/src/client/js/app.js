@@ -1380,7 +1380,7 @@ const app = createApp({
     async function loadAccountHistory({ force = false } = {}) {
       const key = currentAccountFavoritesKey();
       if (!key) return [];
-      if (!force && accountHistoryCache.key === key && Array.isArray(accountHistoryCache.items) && Date.now() - accountHistoryCache.at < 60000) {
+      if (!force && accountHistoryCache.key === key && Array.isArray(accountHistoryCache.items) && Date.now() - accountHistoryCache.at < 15000) {
         return accountHistoryCache.items;
       }
       if (accountHistoryPrompt && accountHistoryPrompt.key === key && accountHistoryPrompt.force === force) return accountHistoryPrompt.promise;
@@ -5355,15 +5355,20 @@ const app = createApp({
         const fallbackIndex = options.fallbackTarget === 'last' ? lastEpisodeIndex : firstEpisodeIndex;
         let targetIndex = fallbackIndex;
         let resumeSec = 0;
+        const savedProgress = drama.saved_progress;
         if (options.forceFirstEpisode) {
           targetIndex = firstEpisodeIndex;
           resumeSec = 0;
+        } else if (savedProgress && Number(savedProgress.episode_index) > 0 &&
+            Number(savedProgress.updated_at) > Number(accountHistoryEntry?.updated_at || 0)) {
+          targetIndex = Number(savedProgress.episode_index);
+          resumeSec = Number(savedProgress.position_sec) || 0;
         } else if (accountHistoryEntry && Number(accountHistoryEntry.episode_index) > 0) {
           targetIndex = Number(accountHistoryEntry.episode_index);
           resumeSec = Number(accountHistoryEntry.position_sec) || 0;
-        } else if (drama.saved_progress) {
-          targetIndex = Number(drama.saved_progress.episode_index) || fallbackIndex;
-          resumeSec = Number(drama.saved_progress.position_sec) || 0;
+        } else if (savedProgress) {
+          targetIndex = Number(savedProgress.episode_index) || fallbackIndex;
+          resumeSec = Number(savedProgress.position_sec) || 0;
         } else if (Number(drama.watched_index) > 0) {
           targetIndex = Number(drama.watched_index);
         }
@@ -5454,15 +5459,20 @@ const app = createApp({
         const fallbackIndex = options.fallbackTarget === 'last' ? lastEpisodeIndex : firstEpisodeIndex;
         let targetIndex = fallbackIndex;
         let resumeSec = 0;
+        const savedProgress = detail.saved_progress;
         if (options.forceFirstEpisode) {
           targetIndex = firstEpisodeIndex;
           resumeSec = 0;
+        } else if (savedProgress && Number(savedProgress.episode_index) > 0 &&
+            Number(savedProgress.updated_at) > Number(accountHistoryEntry?.updated_at || 0)) {
+          targetIndex = Number(savedProgress.episode_index);
+          resumeSec = Number(savedProgress.position_sec) || 0;
         } else if (accountHistoryEntry && Number(accountHistoryEntry.episode_index) > 0) {
           targetIndex = Number(accountHistoryEntry.episode_index);
           resumeSec = Number(accountHistoryEntry.position_sec) || 0;
-        } else if (detail.saved_progress) {
-          targetIndex = Number(detail.saved_progress.episode_index) || fallbackIndex;
-          resumeSec = Number(detail.saved_progress.position_sec) || 0;
+        } else if (savedProgress) {
+          targetIndex = Number(savedProgress.episode_index) || fallbackIndex;
+          resumeSec = Number(savedProgress.position_sec) || 0;
         }
 
         if (!activeEpisodes.value.some(ep => ep.vid_index === targetIndex)) {
@@ -6219,7 +6229,9 @@ const app = createApp({
           vid: progressPayload.vid,
           position_sec: progressPayload.position_sec,
           duration_sec: progressPayload.duration_sec,
-          watched_indexes: progressPayload.watched_indexes
+          episode_count: progressPayload.episode_count,
+          watched_indexes: progressPayload.watched_indexes,
+          cloud_synced: true
         })
       }).then(async response => {
         if (!response.ok) {

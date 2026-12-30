@@ -514,6 +514,138 @@ function sendAuthResponse(req, res, data) {
   res.json(data);
 }
 
+// ===== 跨端观看进度同步：TV/网页本地进度异步上报官方云端；剧集详情合并云端历史 =====
+const CLOUD_PROGRESS_SYNC_INTERVAL_MS = 12 * 1000;
+const CLOUD_HISTORY_CACHE_TTL_MS = 12 * 1000;
+const CLOUD_HISTORY_FETCH_TIMEOUT_MS = 2500;
+const cloudProgressSyncState = new Map();
+const cloudProgressHistoryCache = new Map();
+
+function normalizeCloudProgressPayload(body = {}) {
+  const seriesId = String(body.series_id || body.seriesId || '').trim();
+  const vid = String(body.vid || body.video_id || '').trim();
+  const index = Math.floor(Number(body.episode_index ?? body.episodeIndex) || 0);
+  const position = Number(body.position_sec ?? body.positionSec);
+  const duration = Number(body.duration_sec ?? body.durationSec);
+  if (!/^\d{6,30}$/.test(seriesId) || !/^\d{1,30}$/.test(vid) || index < 1
+      || !Number.isFinite(position) || position <= 0
+      || !Number.isFinite(duration) || duration <= 0 || position > duration + 1) return null;
+  const rawCount = Number(body.episode_count ?? body.episodeCount ?? body.total);
+  const watchedMax = Array.isArray(body.watched_indexes)
+    ? body.watched_indexes.reduce((max, value) => Math.max(max, Number(value) || 0), 0)
+    : 0;
+  const episodeCount = Math.max(index, Math.min(2000, Math.floor(Number.isFinite(rawCount) ? rawCount : 0) || watchedMax || index));
+  const episodes = Array.from({ length: episodeCount }, (_, i) => ({
+    vid_index: i + 1,
+    vid: i + 1 === index ? vid : '',
+  }));
+  return {
+    index, position, duration,
+    series: { series_id: seriesId, series_title: String(body.series_title || ''), episodes },
+  };
+}
+
+async function reportAccountProgressToCloud(token, body) {
+  const payload = normalizeCloudProgressPayload(body);
+  if (!payload) return { success: true, synced: false, skipped: true };
+  const service = accountService.getAccountService(token);
+  const status = await service.status();
+  if (!status?.signedIn || !status.account?.id) {
+    throw Object.assign(new Error('账号会话已失效，请重新登录'), { status: 401 });
+  }
+  let syncId = status.progress?.syncId || '';
+  if (!syncId) {
+    const enabled = service.setProgressSync(String(status.account.id), true);
+    syncId = enabled?.progress?.syncId || '';
+  }
+  if (!syncId) throw Object.assign(new Error('无法开启红果观看进度同步'), { status: 500 });
+  const result = await service.reportProgress(syncId, payload.series, payload.index, payload.position, payload.duration);
+  return { success: true, synced: true, progress: result?.progress || null };
+}
+
+// /api/progress 来自 TV 与网页端。TV 保存进度较频繁（约 5 秒一次），
+// 这里按“换集立即上报、同集 12 秒节流”异步同步到官方云端，使手机/平板端可见。
+function queueCloudProgressSync(token, updated, body = {}) {
+  if (!token || body?.cloud_synced === true) return;
+  const accountId = accountService.getAccountId(token);
+  if (!accountId) return;
+  const seriesId = String(updated?.series_id || body?.series_id || '').trim();
+  const vid = String(updated?.vid || body?.vid || '').trim();
+  const index = Number(updated?.episode_index) || 0;
+  const position = Number(updated?.position_sec) || 0;
+  const duration = Number(updated?.duration_sec) || 0;
+  if (!seriesId || !vid || index < 1 || position <= 0 || duration <= 0) return;
+  const key = `${accountId}:${seriesId}`;
+  const now = Date.now();
+  const state = cloudProgressSyncState.get(key) || { at: 0, index: 0, inFlight: false };
+  if (state.inFlight) return;
+  if (state.index === index && now - state.at < CLOUD_PROGRESS_SYNC_INTERVAL_MS) return;
+  state.at = now;
+  state.index = index;
+  state.inFlight = true;
+  cloudProgressSyncState.set(key, state);
+  reportAccountProgressToCloud(token, {
+    series_id: seriesId,
+    series_title: updated?.series_title || body?.series_title || '',
+    vid,
+    episode_index: index,
+    position_sec: position,
+    duration_sec: duration,
+    episode_count: body?.episode_count ?? body?.episodeCount,
+    watched_indexes: updated?.watched_indexes,
+  }).catch(error => {
+    state.at = 0;
+    logger.warn('Account', `后台同步观看进度失败: ${accountService.safeMessage(error, '账号操作失败')}`);
+  }).finally(() => {
+    state.inFlight = false;
+  });
+}
+
+function mapCloudHistoryRows(historyResult) {
+  const items = Array.isArray(historyResult?.results) ? historyResult.results : [];
+  return items.map(item => ({
+    series_id: String(item.series_id || ''),
+    episode_index: Number(item.vid_index) || 1,
+    vid: String(item.episode_id || ''),
+    position_sec: Number(item.currentTime) || 0,
+    duration_sec: Number(item.duration) || 0,
+    updated_at: Number(item.updatedAt) || 0,
+  })).filter(row => row.series_id);
+}
+
+async function getCloudHistoryProgress(token, seriesId) {
+  const accountId = accountService.getAccountId(token);
+  if (!accountId || !/^\d{1,30}$/.test(String(seriesId || ''))) return null;
+  let cache = cloudProgressHistoryCache.get(accountId);
+  if (!cache) {
+    cache = { at: 0, rows: [], inFlight: null };
+    cloudProgressHistoryCache.set(accountId, cache);
+  }
+  if (Date.now() - cache.at > CLOUD_HISTORY_CACHE_TTL_MS && !cache.inFlight) {
+    cache.inFlight = (async () => {
+      try {
+        const service = accountService.getAccountService(token);
+        const result = await service.history({ refresh: true });
+        if (result?.signedIn === false || result?.success === false) return;
+        cache.rows = mapCloudHistoryRows(result);
+        cache.at = Date.now();
+      } catch {
+        // 云端历史暂时不可用：短冷却后重试，同时保留已有缓存。
+        cache.at = Date.now() - CLOUD_HISTORY_CACHE_TTL_MS + 3000;
+      } finally {
+        cache.inFlight = null;
+      }
+    })();
+  }
+  if (cache.inFlight) {
+    await Promise.race([
+      cache.inFlight,
+      new Promise(resolve => setTimeout(resolve, CLOUD_HISTORY_FETCH_TIMEOUT_MS)),
+    ]);
+  }
+  return cache.rows.find(row => row.series_id === String(seriesId)) || null;
+}
+
 function requestDeviceMeta(req) {
   let deviceName = '';
   if (req.headers['x-device-name']) {
@@ -1028,12 +1160,33 @@ app.get('/api/series/:seriesId/related', async (req, res) => {
 });
 
 app.get('/api/series/:seriesId', async (req, res) => {
+  res.set('Cache-Control', 'no-store');
   try {
     const { seriesId } = req.params;
     const detail = await dramaService.getSeriesDetail(seriesId);
     // 注入当前账号或设备串号自己的本地观看历史及收藏状态
     const identity = requestIdentity(req);
-    const savedProgress = storeService.getSeriesProgress(seriesId, identity);
+    const token = accountToken(req);
+    const localProgress = storeService.getSeriesProgress(seriesId, identity);
+    let savedProgress = localProgress;
+    // 同一账号跨端续播：手机/平板直接更新官方云端历史，TV/网页通过 NAS 读取；
+    // 云端进度比 NAS 本地记录新时，用云端集数和位置作为 saved_progress。
+    if (token) {
+      const cloudProgress = await getCloudHistoryProgress(token, seriesId);
+      if (cloudProgress && Number(cloudProgress.updated_at) > Number(localProgress?.updated_at || 0)) {
+        savedProgress = {
+          ...(localProgress || {}),
+          series_id: String(seriesId),
+          series_title: localProgress?.series_title || detail.series_title || '',
+          cover: localProgress?.cover || detail.cover || '',
+          episode_index: Number(cloudProgress.episode_index) || 1,
+          vid: cloudProgress.vid || localProgress?.vid || '',
+          position_sec: Number(cloudProgress.position_sec) || 0,
+          duration_sec: Number(cloudProgress.duration_sec) || 0,
+          updated_at: Number(cloudProgress.updated_at) || 0,
+        };
+      }
+    }
     const isFav = storeService.isFavorite(seriesId, identity);
     res.json({
       ...detail,
@@ -1222,6 +1375,9 @@ app.post('/api/progress', async (req, res) => {
   try {
     const item = req.body;
     const updated = await storeService.updateProgress(item, requestIdentity(req));
+    // TV/网页端保存本地进度后，后台异步同步到官方云端账号历史（网页端已自行调用
+    // /api/account/progress 时会带 cloud_synced=true 跳过，避免重复上报）。
+    queueCloudProgressSync(accountToken(req), updated, item);
     res.json({ success: true, progress: updated });
   } catch (err) {
     sendApiError(res, err);
