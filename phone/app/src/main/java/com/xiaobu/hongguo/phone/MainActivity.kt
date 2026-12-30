@@ -127,6 +127,16 @@ private fun PhoneApp(debugScreen: String? = null) {
         onDispose { player.release() }
     }
 
+    // 播放期间禁止系统自动锁屏；暂停或停止播放后恢复系统自动锁屏行为。
+    LaunchedEffect(player.playing) {
+        val window = (context as? android.app.Activity)?.window ?: return@LaunchedEffect
+        if (player.playing) {
+            window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
+
     val lifecycleOwner = LocalLifecycleOwner.current
     var resumeOnForeground by remember { mutableStateOf(false) }
     DisposableEffect(lifecycleOwner, player) {
