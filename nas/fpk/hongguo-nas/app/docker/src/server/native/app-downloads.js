@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// 软件下载：从单仓库 Releases 中挑选 TV / 手机 / 平板三端各自的最新正式版，
-// 返回下载地址与对应二维码 SVG，供网页端设置菜单展示。
-// 兼容合并 Release（资产名带中文端标记）与早期分端 Release。
+// 软件下载：网页端下载信息以仓库根目录的 downloads.json 为准（静态文件读取，
+// 不受 GitHub API 限流影响）；读取失败时使用本地磁盘缓存，最后兜底回退到
+// Releases API / Atom 解析（兼容历史发布）。同时生成固定下载地址的二维码 SVG。
+const fs = require('node:fs');
+const path = require('node:path');
 const QRCode = require('./qrcode');
 const QRErrorCorrectLevel = require('./qrcode/QRErrorCorrectLevel');
 
@@ -11,6 +13,14 @@ const GITHUB_RELEASES_API = `https://api.github.com/repos/${REPO_SLUG}/releases?
 const RELEASES_ATOM_URL = `${REPO_URL}/releases.atom`;
 const RELEASE_PAGE_URL = `${REPO_URL}/releases`;
 const FETCH_TIMEOUT_MS = 10 * 1000;
+const DOWNLOADS_MANIFEST_PATH = 'downloads.json';
+const DOWNLOADS_MANIFEST_URLS = Object.freeze([
+  `https://raw.githubusercontent.com/${REPO_SLUG}/main/${DOWNLOADS_MANIFEST_PATH}`,
+  `https://cdn.jsdelivr.net/gh/${REPO_SLUG}@main/${DOWNLOADS_MANIFEST_PATH}`,
+  `https://fastly.jsdelivr.net/gh/${REPO_SLUG}@main/${DOWNLOADS_MANIFEST_PATH}`,
+]);
+const DATA_DIR = process.env.HONGGUO_DATA_DIR || path.join(__dirname, '../../data');
+const DEFAULT_CACHE_FILE = path.join(DATA_DIR, 'downloads-cache.json');
 
 const PLATFORMS = [
   { id: 'tv', label: 'TV端', manifestName: 'Hongguo-TV-update.json' },
@@ -206,7 +216,7 @@ function entryFromPlatformAsset(platform, picked) {
   };
 }
 
-async function fetchDownloadInfo(fetchImpl = fetch) {
+async function fetchDownloadInfoFromReleases(fetchImpl = fetch) {
   const releases = await fetchReleases(fetchImpl);
   const hasAssets = releases.some(release => isCandidateRelease(release) && Array.isArray(release.assets) && release.assets.length > 0);
   const platforms = [];
@@ -240,6 +250,109 @@ async function fetchDownloadInfo(fetchImpl = fetch) {
   };
 }
 
+function entryFromManifest(platform, rawPlatforms) {
+  const entry = rawPlatforms && typeof rawPlatforms === 'object' ? rawPlatforms[platform.id] : null;
+  if (!entry || typeof entry !== 'object') return unavailableEntry(platform);
+  const version = parseVersion(entry.version) || parseVersion(entry.tag);
+  const apkUrl = String(entry.apkUrl || '').trim();
+  const tag = String(entry.tag || '').trim();
+  if (!version || !apkUrl.startsWith('https://') || !tag) return unavailableEntry(platform);
+  return {
+    id: platform.id,
+    label: platform.label,
+    available: true,
+    version: version.text,
+    versionCode: Number(entry.versionCode) || 0,
+    tag,
+    apkName: String(entry.apkName || '').trim(),
+    downloadUrl: apkUrl,
+    releaseUrl: `${REPO_URL}/releases/tag/${encodeURIComponent(tag)}`,
+    publishedAt: typeof entry.publishedAt === 'string' && entry.publishedAt ? entry.publishedAt : null,
+    sha256: String(entry.sha256 || '').trim(),
+    notes: typeof entry.notes === 'string' ? entry.notes : '',
+  };
+}
+
+function manifestHasAnyPlatform(manifest) {
+  if (!manifest || typeof manifest !== 'object' || !manifest.platforms || typeof manifest.platforms !== 'object') return false;
+  return PLATFORMS.some(platform => {
+    const entry = manifest.platforms[platform.id];
+    if (!entry || typeof entry !== 'object') return false;
+    return Boolean(parseVersion(entry.version) && String(entry.apkUrl || '').trim().startsWith('https://') && String(entry.tag || '').trim());
+  });
+}
+
+function downloadInfoFromManifest(manifest, source = 'manifest') {
+  const rawPlatforms = manifest && typeof manifest === 'object' && manifest.platforms && typeof manifest.platforms === 'object'
+    ? manifest.platforms
+    : {};
+  return {
+    success: true,
+    source,
+    repo: REPO_URL,
+    releasesUrl: RELEASE_PAGE_URL,
+    updatedAt: typeof manifest?.updatedAt === 'string' ? manifest.updatedAt : null,
+    platforms: PLATFORMS.map(platform => entryFromManifest(platform, rawPlatforms)),
+  };
+}
+
+async function fetchDownloadsManifest(fetchImpl) {
+  let lastError = null;
+  for (const url of DOWNLOADS_MANIFEST_URLS) {
+    try {
+      const response = await fetchImpl(`${url}?t=${Date.now()}`, {
+        headers: { 'User-Agent': 'hongguo-player-downloads', Accept: 'application/json', 'Cache-Control': 'no-cache' },
+        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+      });
+      if (!response || !response.ok) throw new Error(`下载清单请求失败（HTTP ${response?.status || 0}）`);
+      const manifest = JSON.parse(await readResponseText(response));
+      if (!manifestHasAnyPlatform(manifest)) throw new Error('下载清单内容无效');
+      return manifest;
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  throw lastError || new Error('下载清单读取失败');
+}
+
+function readCachedManifest(cacheFile) {
+  try {
+    const manifest = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
+    return manifestHasAnyPlatform(manifest) ? manifest : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedManifest(cacheFile, manifest) {
+  try {
+    fs.mkdirSync(path.dirname(cacheFile), { recursive: true });
+    const temp = `${cacheFile}.${process.pid}.tmp`;
+    fs.writeFileSync(temp, JSON.stringify(manifest, null, 2) + '\n', 'utf8');
+    fs.renameSync(temp, cacheFile);
+  } catch {}
+}
+
+/**
+ * 获取三端最新下载信息：优先读取 downloads.json（raw + jsDelivr 镜像），
+ * 失败时使用本地缓存，最后兜底回退到旧的 GitHub Releases 解析逻辑。
+ */
+async function fetchDownloadInfo(fetchImpl = fetch, options = {}) {
+  if (typeof fetchImpl !== 'function') throw new Error('当前运行环境不支持 fetch');
+  const cacheFile = typeof options?.cacheFile === 'string' && options.cacheFile ? options.cacheFile : DEFAULT_CACHE_FILE;
+  try {
+    const manifest = await fetchDownloadsManifest(fetchImpl);
+    writeCachedManifest(cacheFile, manifest);
+    return downloadInfoFromManifest(manifest, 'manifest');
+  } catch (manifestError) {
+    const warning = String(manifestError?.message || manifestError || '下载清单读取失败');
+    const cached = readCachedManifest(cacheFile);
+    if (cached) return { ...downloadInfoFromManifest(cached, 'cache'), warning };
+    const legacy = await fetchDownloadInfoFromReleases(fetchImpl);
+    return { ...legacy, source: 'releases', warning };
+  }
+}
+
 function stableDownloadPath(platformId) {
   const id = String(platformId || '').trim().toLowerCase();
   if (!PLATFORMS.some(platform => platform.id === id)) return '';
@@ -270,12 +383,18 @@ module.exports = {
   GITHUB_RELEASES_API,
   RELEASES_ATOM_URL,
   RELEASE_PAGE_URL,
+  DOWNLOADS_MANIFEST_PATH,
+  DOWNLOADS_MANIFEST_URLS,
+  DEFAULT_CACHE_FILE,
   PLATFORMS,
   parseVersion,
   parseReleasesAtom,
   assetMatchesPlatform,
   pickLatestPlatformAsset,
   fetchReleases,
+  fetchDownloadsManifest,
+  downloadInfoFromManifest,
+  fetchDownloadInfoFromReleases,
   fetchDownloadInfo,
   stableDownloadPath,
   renderQrSvg,
