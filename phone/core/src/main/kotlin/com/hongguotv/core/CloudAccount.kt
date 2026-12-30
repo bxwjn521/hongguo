@@ -350,6 +350,74 @@ class CloudAccountClient(private val http: OkHttpClient) {
         )
     }
 
+    /** 读取当前账号点过赞的短剧编号（分页拉取，最多 20 页）。 */
+    fun likes(credentials: AccountCredentials): Set<String> {
+        val ids = linkedSetOf<String>()
+        var offset = 0
+        var pages = 0
+        while (pages < 20) {
+            val raw =
+                json(
+                    credentials,
+                    "/reading/ugc/action/mget/v",
+                    mapOf(
+                        "object_type_list" to "6,15,10",
+                        "action_type" to "3",
+                        "offset" to offset.toString(),
+                        "count" to "100",
+                    ),
+                    host = "api5-normal-lq.fqnovel.com",
+                )
+            val data = raw.optJSONObject("data") ?: break
+            val rows = data.optJSONArray("mixed_data_list") ?: JSONArray()
+            for (i in 0 until rows.length()) {
+                val video = rows.optJSONObject(i)?.optJSONObject("video_data") ?: continue
+                val detail = video.optJSONObject("video_detail") ?: JSONObject()
+                val sid =
+                    detail.str("series_id_str").ifBlank { video.str("series_id") }
+                        .ifBlank { detail.str("series_id") }
+                if (sid.matches(Regex("[0-9]{1,30}"))) ids.add(sid)
+            }
+            if (!data.optBoolean("has_more", false)) break
+            val next = data.optLong("next_offset", -1L)
+            if (next <= offset) break
+            offset = next.toInt()
+            pages++
+        }
+        return ids
+    }
+
+    /** 剧集点赞/取消点赞。 */
+    fun setSeriesLike(credentials: AccountCredentials, seriesId: String, liked: Boolean) {
+        require(seriesId.matches(Regex("[0-9]{1,30}"))) { "短剧编号无效" }
+        val body =
+            JSONObject()
+                .put("action_type", if (liked) 3 else 4)
+                .put("object_type", 6)
+                .put("object_id", seriesId)
+                .put("book_id", seriesId)
+                .put("video_id", seriesId)
+                .put("action_category", 0)
+                .put("action_reason_remark", "")
+                .put("has_aigc_content", false)
+                .put("modify_count", 1)
+                .put(
+                    "business_param",
+                    JSONObject().put(
+                        "shark_param",
+                        JSONObject()
+                            .put("enter_from", "ShortSeriesDetailActivity")
+                            .put("previous_page", "MainFragmentActivity")
+                            .put("page_list", "MainFragmentActivity,ShortSeriesDetailActivity"),
+                    ),
+                )
+        json(
+            credentials,
+            "/novel/articleapi/do_action/v1/",
+            body = body.toString().toByteArray(),
+        )
+    }
+
     /**
      * Protocol reference: charlie901208/HGTV feat/phone-login, accountReserves. Keep the two
      * upstream categories separate; an unpublished series is never playable. The upstream

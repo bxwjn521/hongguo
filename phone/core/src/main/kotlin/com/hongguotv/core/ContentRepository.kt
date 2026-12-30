@@ -89,7 +89,12 @@ data class Series(
     }
 }
 
-data class Detail(val series: Series, val episodes: List<String>)
+data class Detail(
+    val series: Series,
+    val episodes: List<String>,
+    val likeCount: Long = 0L,
+    val favoriteCount: Long = 0L,
+)
 
 data class RankGenderOption(val id: String, val label: String)
 
@@ -1327,21 +1332,33 @@ constructor(
 
     private fun fetchDetail(id: String, selected: Series = Series(id, "")): Detail {
         require(id.matches(Regex("[0-9]{1,30}")))
-        val o = try {
-            router("$site/detail?series_id=$id")
-                .optJSONObject("detail_page")
-                ?.optJSONObject("seriesDetail") ?: throw IOException("剧集详情暂不可用")
+        val page = try {
+            router("$site/detail?series_id=$id").optJSONObject("detail_page")
+                ?: throw IOException("剧集详情暂不可用")
         } catch (error: IOException) {
             if (!error.isBlockedPage()) throw error
             RequestScope.ensureActive()
             return Detail(selected, directoryEpisodes(id, selected.listedCount()))
         }
+        val o = page.optJSONObject("seriesDetail") ?: throw IOException("剧集详情暂不可用")
+        val social = page.optJSONObject("seriesSocialInfo") ?: o.optJSONObject("seriesSocialInfo")
+        val likeCount = jsonLong(social, "series_like_count").let { if (it > 0L) it else jsonLong(social, "like_count") }
+        val favoriteCount = jsonLong(social, "series_favorite_count").let { if (it > 0L) it else jsonLong(social, "favorite_count") }
         // Since 2026-11-27 the website can expose only three obfuscated preview IDs.
         // Keep its metadata, but obtain the complete ordered directory from the App API.
         val episodes = EpisodeDirectory.fromWeb(o)
             ?: directoryEpisodes(id, EpisodeDirectory.expectedCount(o))
         RequestScope.ensureActive()
-        return Detail(card(o).copy(id = id), episodes)
+        return Detail(card(o).copy(id = id), episodes, likeCount, favoriteCount)
+    }
+
+    private fun jsonLong(obj: JSONObject?, key: String): Long {
+        val value = obj?.opt(key) ?: return 0L
+        return when (value) {
+            is Number -> value.toLong()
+            is String -> value.toLongOrNull() ?: value.toDoubleOrNull()?.toLong() ?: 0L
+            else -> 0L
+        }.coerceAtLeast(0L)
     }
 
     private fun directoryEpisodes(id: String, expectedCount: Int): List<String> =

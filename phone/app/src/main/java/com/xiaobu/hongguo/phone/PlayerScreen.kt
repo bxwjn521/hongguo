@@ -122,6 +122,7 @@ import com.hongguotv.core.AppCommentPages
 import com.hongguotv.core.Detail
 import com.hongguotv.core.RelatedWork
 import com.hongguotv.core.Series
+import com.hongguotv.core.formatCount
 import com.hongguotv.core.TimedComments
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
@@ -345,6 +346,10 @@ fun PlayerScreen(
         }
     }
     var commentTotal by remember { mutableStateOf(0L) }
+    var likeCount by remember(series?.id) { mutableStateOf(0L) }
+    var favoriteCount by remember(series?.id) { mutableStateOf(0L) }
+    LaunchedEffect(series?.id, detail?.likeCount) { likeCount = detail?.likeCount ?: 0L }
+    LaunchedEffect(series?.id, detail?.favoriteCount) { favoriteCount = detail?.favoriteCount ?: 0L }
     var commentComposerActive by remember { mutableStateOf(false) }
     var commentCollapseTick by remember { mutableStateOf(0) }
     var commentEmojiOpen by remember { mutableStateOf(false) }
@@ -1406,20 +1411,40 @@ fun PlayerScreen(
                     ) { LockActionIcon(locked) }
                 }
                 FeedActionButton(
-                    if (commentTotal > 0) commentTotal.toString() else "评论",
+                    if (commentTotal > 0) formatCount(commentTotal) else "评论",
                     onClick = { panel = PlayerPanel.COMMENTS }
                 ) { CommentActionIcon() }
                 FeedActionButton(
-                    if (fav) "已收藏" else "收藏",
+                    if (favoriteCount > 0) formatCount(favoriteCount) else "收藏",
                     onClick = {
                         if (!AccountManager.signedIn) {
                             Toast.makeText(context, "请先登录", Toast.LENGTH_SHORT).show()
                         } else {
+                            val target = !fav
                             LocalStore.toggleFavorite(series)
-                            AccountManager.onFavoriteChanged(series, !fav)
+                            favoriteCount = (favoriteCount + if (target) 1L else -1L).coerceAtLeast(0L)
+                            AccountManager.onFavoriteChanged(series, target)
                         }
                     }
                 ) { FavoriteActionIcon(fav) }
+                val liked = series.id in AccountManager.likedIds
+                FeedActionButton(
+                    if (likeCount > 0) formatCount(likeCount) else "点赞",
+                    onClick = {
+                        if (!AccountManager.signedIn) {
+                            Toast.makeText(context, "请先登录", Toast.LENGTH_SHORT).show()
+                        } else {
+                            val target = !liked
+                            likeCount = (likeCount + if (target) 1L else -1L).coerceAtLeast(0L)
+                            AccountManager.toggleSeriesLike(series.id, target) { ok, msg ->
+                                if (!ok) {
+                                    likeCount = (likeCount + if (target) -1L else 1L).coerceAtLeast(0L)
+                                    Toast.makeText(context, msg ?: "点赞保存失败", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        }
+                    }
+                ) { LikeActionIcon(liked) }
             }
         }
 
@@ -1657,7 +1682,7 @@ fun PlayerScreen(
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        if (commentTotal > 0) "${commentTotal}条评论" else "评论",
+                        if (commentTotal > 0) "${formatCount(commentTotal)}条评论" else "评论",
                         color = Color.White,
                         fontSize = 17.sp,
                         fontWeight = FontWeight.Bold,
@@ -2260,7 +2285,7 @@ private fun PanelContent(
                         PlayerPanel.QUALITY -> "清晰度"
                         PlayerPanel.RELATED -> "相关剧集"
                         PlayerPanel.DANMAKU -> "弹幕"
-                        PlayerPanel.COMMENTS -> if (commentTotal > 0) "${commentTotal}条评论" else "评论"
+                        PlayerPanel.COMMENTS -> if (commentTotal > 0) "${formatCount(commentTotal)}条评论" else "评论"
                         else -> ""
                     },
                     color = Color.White,
@@ -3249,7 +3274,7 @@ private fun LandscapeCommentsSidebar(
     modifier: Modifier = Modifier
 ) {
     Column(modifier = modifier.landscapeSidebar(end = true)) {
-        LandscapeSidebarHeader(if (commentTotal > 0) "${commentTotal}条评论" else "评论")
+        LandscapeSidebarHeader(if (commentTotal > 0) "${formatCount(commentTotal)}条评论" else "评论")
         CommentPanel(
             player = player,
             modifier = Modifier

@@ -412,15 +412,7 @@ fun formatCommentDate(ms: Long): String {
     }.getOrDefault("")
 }
 
-fun formatLikeCount(count: Long): String {
-    if (count <= 999L) return count.toString()
-    fun compact(value: Double, suffix: String): String {
-        val truncated = kotlin.math.floor(value * 10.0) / 10.0
-        return String.format(java.util.Locale.US, "%.1f%s", truncated, suffix)
-    }
-    return if (count < 1_000_000L) compact(count / 1000.0, "K")
-    else compact(count / 1_000_000.0, "M")
-}
+fun formatLikeCount(count: Long): String = com.hongguotv.core.formatCount(count)
 
 private object CommentEmojiBitmapStore {
     private val cache = mutableMapOf<Int, Bitmap>()
@@ -1213,7 +1205,7 @@ fun CommentPanel(
                                         Spacer(Modifier.width(6.dp))
                                     }
                                     Box(
-                                        modifier = Modifier.width(58.dp),
+                                        modifier = Modifier.width(68.dp),
                                         contentAlignment = Alignment.CenterEnd
                                     ) {
                                         Row(
@@ -1223,16 +1215,14 @@ fun CommentPanel(
                                                 .clickable { toggleLike(row.id, row.liked, row.likes, 1, row.serviceId) }
                                                 .padding(horizontal = 4.dp, vertical = 2.dp)
                                         ) {
-                                            if (mainLikes > 0) {
-                                                Text(
-                                                    formatLikeCount(mainLikes),
-                                                    color = if (mainLiked) Color(0xFFFF3B30) else TextDim,
-                                                    fontSize = 13.sp,
-                                                    maxLines = 1,
-                                                    softWrap = false
-                                                )
-                                                Spacer(Modifier.width(3.dp))
-                                            }
+                                            Text(
+                                                if (mainLikes > 0) formatLikeCount(mainLikes) else "点赞",
+                                                color = if (mainLiked) Color(0xFFFF3B30) else TextDim,
+                                                fontSize = 13.sp,
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
+                                            Spacer(Modifier.width(3.dp))
                                             CommentLikeIcon(mainLiked, 18.dp)
                                         }
                                     }
@@ -1705,7 +1695,7 @@ private fun ReplyRow(
                 }
                 Spacer(Modifier.width(4.dp))
                 Box(
-                    modifier = Modifier.width(52.dp),
+                    modifier = Modifier.width(64.dp),
                     contentAlignment = Alignment.CenterEnd
                 ) {
                     Row(
@@ -1715,16 +1705,14 @@ private fun ReplyRow(
                             .clickable(onClick = onLike)
                             .padding(horizontal = 4.dp, vertical = 3.dp)
                     ) {
-                        if (likes > 0) {
-                            Text(
-                                formatLikeCount(likes),
-                                color = if (liked) Color(0xFFFF3B30) else TextDim,
-                                fontSize = 12.sp,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                            Spacer(Modifier.width(3.dp))
-                        }
+                        Text(
+                            if (likes > 0) formatLikeCount(likes) else "点赞",
+                            color = if (liked) Color(0xFFFF3B30) else TextDim,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                        Spacer(Modifier.width(3.dp))
                         CommentLikeIcon(liked, 15.dp)
                     }
                 }

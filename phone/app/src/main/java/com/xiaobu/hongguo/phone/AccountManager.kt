@@ -92,6 +92,8 @@ object AccountManager {
 
     var signedIn by mutableStateOf(false)
         private set
+    var likedIds by mutableStateOf<Set<String>>(emptySet())
+        private set
     var profile by mutableStateOf<CloudProfile?>(null)
         private set
     var statusMessage by mutableStateOf("")
@@ -150,6 +152,7 @@ object AccountManager {
         statusMessage = ""
         cachedCloudHistory = emptyList()
         cloudHistorySyncedAt = 0L
+        likedIds = emptySet()
         // 未登录期间积攒的本地历史在登录后直接删除，不与云端历史合并
         Handler(Looper.getMainLooper()).post { LocalStore.clearHistory() }
         runCatching { syncCloudToLocal(creds) }
@@ -169,9 +172,11 @@ object AccountManager {
                 cachedCloudHistory = hist
                 cloudHistorySyncedAt = android.os.SystemClock.elapsedRealtime()
             }
+            val likes = runCatching { cloud.likes(creds) }.getOrNull()
             // LocalStore 使用 Compose SnapshotStateList，必须在主线程合并，避免后台同步与首页读取并发导致
             // ConcurrentModificationException 闪退
             Handler(Looper.getMainLooper()).post {
+                if (likes != null && credentials == creds) likedIds = likes
                 LocalStore.mergeCloud(fav, res, hist)
             }
         } finally {
@@ -186,6 +191,7 @@ object AccountManager {
         statusMessage = ""
         cachedCloudHistory = emptyList()
         cloudHistorySyncedAt = 0L
+        likedIds = emptySet()
         store?.clear()
     }
 
@@ -217,6 +223,26 @@ object AccountManager {
     fun onFavoriteChanged(series: Series, add: Boolean) {
         val creds = credentials ?: return
         executor.execute { runCatching { cloud.setFavorite(creds, series.id, add) } }
+    }
+
+    fun toggleSeriesLike(seriesId: String, liked: Boolean, onDone: (Boolean, String?) -> Unit = { _, _ -> }) {
+        val creds = credentials
+        if (creds == null) {
+            onDone(false, "请先登录")
+            return
+        }
+        likedIds = if (liked) likedIds + seriesId else likedIds - seriesId
+        executor.execute {
+            val result = runCatching { cloud.setSeriesLike(creds, seriesId, liked) }
+            Handler(Looper.getMainLooper()).post {
+                if (result.isFailure) {
+                    if (credentials == creds) likedIds = if (liked) likedIds - seriesId else likedIds + seriesId
+                    onDone(false, result.exceptionOrNull()?.message ?: "点赞保存失败")
+                } else {
+                    onDone(true, null)
+                }
+            }
+        }
     }
 
     fun onReserve(series: Series, reserved: Boolean = true) {
