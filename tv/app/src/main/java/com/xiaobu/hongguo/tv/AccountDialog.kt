@@ -254,18 +254,62 @@ fun AccountInfoDialog(
 ) {
     val scope = rememberCoroutineScope()
     var loggingOut by remember { mutableStateOf(false) }
+    var showLogoutConfirm by remember { mutableStateOf(false) }
     val closeFocus = remember { FocusRequester() }
+    val confirmCancelFocus = remember { FocusRequester() }
+
+    fun performLogout() {
+        if (loggingOut) return
+        loggingOut = true
+        scope.launch {
+            runCatching { ApiClient.logoutAccount() }
+            loggingOut = false
+            onLogout()
+            onDismiss()
+        }
+    }
 
     LaunchedEffect(Unit) {
         delay(150)
         runCatching { closeFocus.requestFocus() }
     }
+    LaunchedEffect(showLogoutConfirm) {
+        if (showLogoutConfirm) {
+            delay(120)
+            runCatching { confirmCancelFocus.requestFocus() }
+        }
+    }
 
     Dialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!loggingOut) onDismiss() },
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
-        Column(
+        if (showLogoutConfirm) {
+            Column(
+                modifier = Modifier
+                    .width(420.dp)
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(CardBg)
+                    .border(1.dp, BorderColor, RoundedCornerShape(20.dp))
+                    .padding(24.dp)
+            ) {
+                Text("退出登录", color = TextMain, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(12.dp))
+                Text("确定退出当前红果账号吗？", color = TextSub, fontSize = 15.sp, lineHeight = 22.sp)
+                Spacer(Modifier.height(20.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    AccountDialogButton(
+                        label = "取消",
+                        focusRequester = confirmCancelFocus,
+                        onClick = { if (!loggingOut) showLogoutConfirm = false }
+                    )
+                    AccountDialogButton(
+                        label = if (loggingOut) "正在退出…" else "退出登录",
+                        onClick = { performLogout() }
+                    )
+                }
+            }
+        } else Column(
             modifier = Modifier
                 .width(480.dp)
                 .clip(RoundedCornerShape(20.dp))
@@ -330,18 +374,8 @@ fun AccountInfoDialog(
                     onClick = onDismiss
                 )
                 AccountDialogButton(
-                    label = if (loggingOut) "正在退出…" else "退出登录",
-                    onClick = {
-                        if (!loggingOut) {
-                            loggingOut = true
-                            scope.launch {
-                                runCatching { ApiClient.logoutAccount() }
-                                loggingOut = false
-                                onLogout()
-                                onDismiss()
-                            }
-                        }
-                    }
+                    label = "退出登录",
+                    onClick = { if (!loggingOut) showLogoutConfirm = true }
                 )
             }
         }
