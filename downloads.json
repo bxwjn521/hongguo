@@ -1,39 +1,39 @@
 {
   "schema": 1,
-  "updatedAt": "2026-12-30T08:20:42Z",
+  "updatedAt": "2026-12-30T08:31:15Z",
   "platforms": {
     "tv": {
       "label": "TV端",
-      "version": "0.3.6",
-      "versionCode": 9,
-      "tag": "tv-v0.3.6",
-      "apkName": "Hongguo-TV-v0.3.6.apk",
-      "apkUrl": "https://github.com/bxwjn521/hongguo/releases/download/tv-v0.3.6/Hongguo-TV-v0.3.6.apk",
-      "sha256": "3531ef66d425475a6324321c2ddebe792b361aaa6bd67dcdb8139b2879455028",
-      "notes": "红果 TV端 v0.3.6 更新内容：\n1. 播放进度上报补充总集数，TV 端观看进度会同步到账号云端历史。\n2. 同一账号在手机/平板看过某剧后，TV 端打开该剧直接定位到对应集数和位置。\n3. 包含 0.3.5 全部功能。",
-      "publishedAt": "2026-12-30T08:20:42Z"
+      "version": "0.3.7",
+      "versionCode": 10,
+      "tag": "tv-v0.3.7",
+      "apkName": "Hongguo-TV-v0.3.7.apk",
+      "apkUrl": "https://github.com/bxwjn521/hongguo/releases/download/tv-v0.3.7/Hongguo-TV-v0.3.7.apk",
+      "sha256": "4b6e91c01b90b641b89c0299e4bc2625bb68d097381e7c2a66b74c515513e3f3",
+      "notes": "红果 TV端 v0.3.7 更新内容：\n1. 选集已播放的集数灰显，未播放集数正常显示；灰显仅样式，仍可正常点击播放。\n2. 包含 0.3.6 全部功能：跨端观看历史续播等。",
+      "publishedAt": "2026-12-30T08:31:15Z"
     },
     "phone": {
       "label": "手机端",
-      "version": "0.1.6",
-      "versionCode": 7,
-      "tag": "phone-v0.1.6",
-      "apkName": "Hongguo-Phone-v0.1.6.apk",
-      "apkUrl": "https://github.com/bxwjn521/hongguo/releases/download/phone-v0.1.6/Hongguo-Phone-v0.1.6.apk",
-      "sha256": "8f6190d2e6232581c5357a107d33c8468e22c3749cb832cd05c2bed10937d430",
-      "notes": "红果 手机端 v0.1.6 更新内容：\n1. 同一账号跨端续播：打开剧集前刷新云端观看历史，TV/平板/网页看过的集数会直接定位并续播。\n2. 合并云端历史时只在新于本机记录时才覆盖，避免旧云端进度覆盖本机新进度。\n3. 包含 0.1.5 全部功能：播放期间禁止自动锁屏等。",
-      "publishedAt": "2026-12-30T08:20:42Z"
+      "version": "0.1.7",
+      "versionCode": 8,
+      "tag": "phone-v0.1.7",
+      "apkName": "Hongguo-Phone-v0.1.7.apk",
+      "apkUrl": "https://github.com/bxwjn521/hongguo/releases/download/phone-v0.1.7/Hongguo-Phone-v0.1.7.apk",
+      "sha256": "f759972111023e8e6b0af1b25a23c5b9543e6348be38484f55bdc7f813719cd8",
+      "notes": "红果 手机端 v0.1.7 更新内容：\n1. 选集已播放的集数灰显，未播放集数正常显示；灰显仅样式，仍可正常点击播放。\n2. 包含 0.1.6 全部功能：跨端观看历史续播等。",
+      "publishedAt": "2026-12-30T08:31:15Z"
     },
     "tablet": {
       "label": "平板端",
-      "version": "0.1.6",
-      "versionCode": 7,
-      "tag": "tablet-v0.1.6",
-      "apkName": "Hongguo-Tablet-v0.1.6.apk",
-      "apkUrl": "https://github.com/bxwjn521/hongguo/releases/download/tablet-v0.1.6/Hongguo-Tablet-v0.1.6.apk",
-      "sha256": "afaf3a8f7eacb99cc0b2135f3688febbf33bff255afc98ae03e146428fdae6ef",
-      "notes": "红果 平板端 v0.1.6 更新内容：\n1. 同一账号跨端续播：打开剧集前刷新云端观看历史，TV/手机/网页看过的集数会直接定位并续播。\n2. 合并云端历史时只在新于本机记录时才覆盖，避免旧云端进度覆盖本机新进度。\n3. 包含 0.1.5 全部功能：播放期间禁止自动锁屏等。",
-      "publishedAt": "2026-12-30T08:20:42Z"
+      "version": "0.1.7",
+      "versionCode": 8,
+      "tag": "tablet-v0.1.7",
+      "apkName": "Hongguo-Tablet-v0.1.7.apk",
+      "apkUrl": "https://github.com/bxwjn521/hongguo/releases/download/tablet-v0.1.7/Hongguo-Tablet-v0.1.7.apk",
+      "sha256": "467c06e73a714c793545867a3867e4727a73f059299475450f9a9b6352cc97f7",
+      "notes": "红果 平板端 v0.1.7 更新内容：\n1. 选集已播放的集数灰显，未播放集数正常显示；灰显仅样式，仍可正常点击播放。\n2. 包含 0.1.6 全部功能：跨端观看历史续播等。",
+      "publishedAt": "2026-12-30T08:31:15Z"
     }
   }
 }
