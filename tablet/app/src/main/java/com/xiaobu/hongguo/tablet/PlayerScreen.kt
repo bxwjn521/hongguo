@@ -1284,7 +1284,7 @@ fun PlayerScreen(
         }
 
         // 拖动进度时只保留画布、进度条、游标和缩略图（本地缓存直接从本地视频取帧）
-        if (dragging && (currentThumbs != null || seekThumb != null || localPreviewFile != null)) {
+        if (panel == PlayerPanel.NONE && dragging && (currentThumbs != null || seekThumb != null || localPreviewFile != null)) {
             val maxValue = if (player.durationMs > 0L) player.durationMs.toFloat() else 1f
             val currentValue = dragValue.coerceIn(0f, maxValue)
             val aspect = currentThumbs?.let {
@@ -1334,7 +1334,7 @@ fun PlayerScreen(
             }
         }
 
-        if ((!chromeHidden || dragging) && (panel == PlayerPanel.NONE || dragging)) {
+        if ((!chromeHidden || dragging) && panel == PlayerPanel.NONE) {
             val maxValue = if (player.durationMs > 0L) player.durationMs.toFloat() else 1f
             val currentValue = if (dragging) dragValue else player.positionMs.toFloat().coerceIn(0f, maxValue)
             val fraction = if (maxValue > 0f) (currentValue / maxValue).coerceIn(0f, 1f) else 0f
@@ -1826,6 +1826,141 @@ fun PlayerScreen(
                     },
                 contentAlignment = Alignment.Center
             ) { CollapseIcon() }
+        }
+
+        // 评论/选集/相关等弹窗导致画布缩放或收窄时，进度条固定显示在画布下方
+        val panelProgressVisible = !collapsed && (
+            if (landscapeMode) {
+                !landscapeHidden && (panel == PlayerPanel.EPISODES || panel == PlayerPanel.COMMENTS || panel == PlayerPanel.RELATED)
+            } else {
+                portraitPanelOpen
+            }
+        )
+        if (panelProgressVisible) {
+            val od = LocalDensity.current
+            val rw = if (rootWidth > 1) rootWidth.toFloat() else 1f
+            val rh = if (rootHeight > 1) rootHeight.toFloat() else 1f
+            val overlayAspect = player.currentVideoRatio() ?: (9f / 16f)
+            val sideReserve = landscapeSidebarWidth() + 10.dp
+            val overlayLeftReserve = if (landscapeMode && panel == PlayerPanel.RELATED) with(od) { sideReserve.toPx() } else 0f
+            val overlayRightReserve = if (landscapeMode && (panel == PlayerPanel.EPISODES || panel == PlayerPanel.COMMENTS)) with(od) { sideReserve.toPx() } else 0f
+            val overlayBottomReserve = if (!landscapeMode && portraitPanelOpen) {
+                if (activePanelHeightPx > 0) activePanelHeightPx.toFloat()
+                else with(od) { (cfgNow.screenHeightDp * 0.55f).dp.toPx() }
+            } else 0f
+            val overlayCanvasW = (rw - overlayLeftReserve - overlayRightReserve).coerceAtLeast(1f)
+            val overlayCanvasH = (rh - overlayBottomReserve).coerceAtLeast(1f)
+            val overlayContainerAspect = overlayCanvasW / overlayCanvasH
+            val overlayDispW = if (overlayAspect >= overlayContainerAspect) overlayCanvasW else overlayCanvasH * overlayAspect
+            val overlayDispH = if (overlayAspect >= overlayContainerAspect) overlayCanvasW / overlayAspect else overlayCanvasH
+            val overlayShiftFraction = when {
+                horizontalTopPanel -> -0.10f
+                landscapeMode -> 0f
+                else -> 0.12f
+            }
+            val overlayShiftY = when {
+                overlayAspect > 1.05f -> -overlayCanvasH * overlayShiftFraction
+                overlayCanvasW <= overlayCanvasH -> -8f
+                else -> 0f
+            }
+            val overlayVideoLeft = overlayLeftReserve + (overlayCanvasW - overlayDispW) / 2f
+            val overlayVideoTop = (overlayCanvasH - overlayDispH) / 2f + overlayShiftY
+            val overlayScale = if (portraitPanelOpen && !horizontalVideo) commentScale else 1f
+            val overlayTransY = if (portraitPanelOpen && !horizontalVideo) commentTransY else 0f
+            val overlayCenterX = rw / 2f
+            val overlayCenterY = rh / 2f
+            val finalLeft = overlayCenterX + (overlayVideoLeft - overlayCenterX) * overlayScale
+            val finalRight = overlayCenterX + (overlayVideoLeft + overlayDispW - overlayCenterX) * overlayScale
+            val finalBottom = overlayCenterY + (overlayVideoTop + overlayDispH - overlayCenterY) * overlayScale + overlayTransY
+            val minBarWidth = with(od) { 120.dp.toPx() }
+            val barWidth = (finalRight - finalLeft).coerceAtLeast(minBarWidth).coerceAtMost(rw)
+            val barLeft = finalLeft.coerceIn(0f, (rw - barWidth).coerceAtLeast(0f))
+            val barHalfH = with(od) { 16.dp.toPx() }
+            val barGap = with(od) { 12.dp.toPx() }
+            val maxTop = (rh - overlayBottomReserve - with(od) { 44.dp.toPx() }).coerceAtLeast(0f)
+            val barTop = (finalBottom + barGap - barHalfH).coerceIn(0f, maxTop)
+            PanelVideoProgressBar(
+                player = player,
+                dragging = dragging,
+                dragValue = dragValue,
+                onDraggingChange = { dragging = it },
+                onDragValueChange = { dragValue = it },
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .offset(x = with(od) { barLeft.toDp() }, y = with(od) { barTop.toDp() })
+                    .width(with(od) { barWidth.toDp() })
+                    .zIndex(6f)
+            )
+        }
+    }
+}
+
+
+@Composable
+private fun PanelVideoProgressBar(
+    player: PhonePlayer,
+    dragging: Boolean,
+    dragValue: Float,
+    onDraggingChange: (Boolean) -> Unit,
+    onDragValueChange: (Float) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val maxValue = if (player.durationMs > 0L) player.durationMs.toFloat() else 1f
+    val currentValue = if (dragging) dragValue else player.positionMs.toFloat().coerceIn(0f, maxValue)
+    val fraction = if (maxValue > 0f) (currentValue / maxValue).coerceIn(0f, 1f) else 0f
+    Box(
+        modifier = modifier
+            .height(32.dp)
+            .pointerInput(player.currentVid) {
+                val widthPx = size.width.coerceAtLeast(1)
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val max = player.durationMs.coerceAtLeast(1L).toFloat()
+                    var localValue = (down.position.x / widthPx * max).coerceIn(0f, max)
+                    down.consume()
+                    onDraggingChange(true)
+                    onDragValueChange(localValue)
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        change.consume()
+                        localValue = (change.position.x / widthPx * max).coerceIn(0f, max)
+                        onDragValueChange(localValue)
+                        if (!change.pressed) break
+                    }
+                    onDraggingChange(false)
+                    player.seekTo(localValue.toLong())
+                }
+            }
+    ) {
+        Canvas(Modifier.fillMaxSize()) {
+            val barH = if (dragging) 10.dp.toPx() else 3.dp.toPx()
+            val top = (size.height - barH) / 2f
+            val radius = CornerRadius(barH / 2f, barH / 2f)
+            drawRoundRect(
+                color = Color(0x55FFFFFF),
+                topLeft = Offset(0f, top),
+                size = Size(size.width, barH),
+                cornerRadius = radius
+            )
+            val progressW = size.width * fraction
+            if (progressW > 0f) {
+                drawRoundRect(
+                    color = Color.White,
+                    topLeft = Offset(0f, top),
+                    size = Size(progressW, barH),
+                    cornerRadius = radius
+                )
+            }
+            val cx = progressW.coerceIn(0f, size.width)
+            val cy = top + barH / 2f
+            if (dragging) {
+                drawCircle(Color(0x44FFFFFF), radius = 12.dp.toPx(), center = Offset(cx, cy))
+                drawCircle(Color.White, radius = 7.dp.toPx(), center = Offset(cx, cy))
+            } else {
+                drawCircle(Color(0x33000000), radius = 6.dp.toPx(), center = Offset(cx, cy))
+                drawCircle(Color.White, radius = 4.5.dp.toPx(), center = Offset(cx, cy))
+            }
         }
     }
 }
