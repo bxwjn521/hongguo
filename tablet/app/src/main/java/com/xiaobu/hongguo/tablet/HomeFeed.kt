@@ -316,6 +316,10 @@ fun HomeFeedScreen(
     var commentCollapseTick by remember { mutableStateOf(0) }
     var commentEmojiOpen by remember { mutableStateOf(false) }
     var commentPanelHeightPx by remember { mutableIntStateOf(0) }
+    var homeRootWidthPx by remember { mutableIntStateOf(0) }
+    var homeRootHeightPx by remember { mutableIntStateOf(0) }
+    var panelBarDragging by remember { mutableStateOf(false) }
+    var panelBarDragValue by remember { mutableFloatStateOf(0f) }
     var tabsBottomPx by remember { mutableStateOf(0f) }
     val commentCounts = remember { mutableStateMapOf<String, Long>() }
     val scope = rememberCoroutineScope()
@@ -366,6 +370,10 @@ fun HomeFeedScreen(
         modifier = modifier
             .fillMaxSize()
             .background(Color.Black)
+            .onSizeChanged {
+                homeRootWidthPx = it.width
+                homeRootHeightPx = it.height
+            }
     ) {
         Box(
             modifier = Modifier
@@ -593,6 +601,53 @@ fun HomeFeedScreen(
             }
             }
         }
+        }
+
+        // 主页竖屏打开评论时，画布缩放/收窄后进度条固定显示在画布下方
+        if (commentsOpen && !landscapePane && homeRootWidthPx > 0 && homeRootHeightPx > 0) {
+            val od = LocalDensity.current
+            val rw = homeRootWidthPx.toFloat()
+            val rh = homeRootHeightPx.toFloat()
+            val canvasW = rw
+            val canvasH = (rh - if (homeHorizontalVideo) homePanelPx else 0f).coerceAtLeast(1f)
+            val containerAspect = canvasW / canvasH
+            val videoAspect = homeAspect
+            val forceFillX = videoAspect >= 1.666f
+            val cropLoss = 1f - containerAspect / videoAspect
+            val threshold = if (videoAspect < 1f) 0.30f else 0.17f
+            val fillHeight = !forceFillX && videoAspect >= containerAspect && cropLoss <= threshold
+            val dispH = if (fillHeight) canvasH else minOf(canvasH, canvasW / videoAspect)
+            val dispW = if (fillHeight) canvasW else dispH * videoAspect
+            val shiftFraction = if (homeHorizontalVideo) -0.10f else 0f
+            val shiftY = if (videoAspect > 1.05f) -canvasH * shiftFraction else 0f
+            val videoLeft = (canvasW - dispW) / 2f
+            val videoTop = (canvasH - dispH) / 2f + shiftY
+            val scale = if (homeHorizontalVideo) 1f else feedScale
+            val transY = if (homeHorizontalVideo) 0f else feedTransY
+            val centerX = rw / 2f
+            val centerY = rh / 2f
+            val finalLeft = centerX + (videoLeft - centerX) * scale
+            val finalRight = centerX + (videoLeft + dispW - centerX) * scale
+            val finalBottom = centerY + (videoTop + dispH - centerY) * scale + transY
+            val minBarWidth = with(od) { 120.dp.toPx() }
+            val barWidth = (finalRight - finalLeft).coerceAtLeast(minBarWidth).coerceAtMost(rw)
+            val barLeft = finalLeft.coerceIn(0f, (rw - barWidth).coerceAtLeast(0f))
+            val barHalfH = with(od) { 16.dp.toPx() }
+            val barGap = with(od) { 12.dp.toPx() }
+            val maxTop = (rh - homePanelPx - with(od) { 44.dp.toPx() }).coerceAtLeast(0f)
+            val barTop = (finalBottom + barGap - barHalfH).coerceIn(0f, maxTop)
+            PanelVideoProgressBar(
+                player = player,
+                dragging = panelBarDragging,
+                dragValue = panelBarDragValue,
+                onDraggingChange = { panelBarDragging = it },
+                onDragValueChange = { panelBarDragValue = it },
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .offset(x = with(od) { barLeft.toDp() }, y = with(od) { barTop.toDp() })
+                    .width(with(od) { barWidth.toDp() })
+                    .zIndex(6f)
+            )
         }
 
         if (!commentsOpen) {

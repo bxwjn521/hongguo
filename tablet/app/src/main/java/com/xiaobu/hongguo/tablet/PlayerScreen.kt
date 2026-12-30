@@ -1922,7 +1922,7 @@ fun PlayerScreen(
 
 
 @Composable
-private fun PanelVideoProgressBar(
+internal fun PanelVideoProgressBar(
     player: PhonePlayer,
     dragging: Boolean,
     dragValue: Float,
