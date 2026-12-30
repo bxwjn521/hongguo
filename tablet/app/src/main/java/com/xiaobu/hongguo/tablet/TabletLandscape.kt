@@ -255,6 +255,10 @@ private fun LandscapeHomeInfoPanel(
     val selectedIndex = if (series != null && player.currentSeries?.id == series.id && detail != null) {
         player.currentEpisodeIndex.coerceIn(0, (detail.episodes.size - 1).coerceAtLeast(0))
     } else historyIndex
+    val watchedThrough = maxOf(
+        historyIndex ?: -1,
+        if (series != null && player.currentSeries?.id == series.id) player.currentEpisodeIndex else -1
+    )
 
     Column(
         modifier = Modifier
@@ -403,6 +407,7 @@ private fun LandscapeHomeInfoPanel(
             ) {
                 detail.episodes.forEachIndexed { idx, _ ->
                     val active = series.id == player.currentSeries?.id && idx == player.currentEpisodeIndex
+                    val watched = !active && idx <= watchedThrough
                     Box(
                         modifier = Modifier
                             .widthIn(min = 48.dp)
@@ -415,7 +420,7 @@ private fun LandscapeHomeInfoPanel(
                     ) {
                         Text(
                             "${idx + 1}",
-                            color = if (active) Color(0xFFE8A87C) else Color.White,
+                            color = if (active) Color(0xFFE8A87C) else if (watched) Color(0xFF7D838D) else Color.White,
                             fontSize = 13.sp,
                             fontWeight = if (active) FontWeight.Bold else FontWeight.Normal
                         )
