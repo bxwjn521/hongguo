@@ -1,6 +1,5 @@
 package com.xiaobu.hongguo.phone
 
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.runtime.mutableIntStateOf
@@ -145,9 +144,6 @@ internal data class DanmakuItem(val id: String, val text: String, val timeMs: Lo
 fun PlayerScreen(
     player: PhonePlayer,
     onBack: () -> Unit,
-    onSwipeBackDrag: (Float) -> Unit = {},
-    onSwipeBackEnd: (Float, Float) -> Unit = { _, _ -> onBack() },
-    onSwipeBackCancel: () -> Unit = {},
 ) {
     LaunchedEffect(Unit) {
         player.playContext = PlayContext.PLAYER
@@ -470,44 +466,6 @@ fun PlayerScreen(
                         if (pressed != prevPressed) interactionTick++
                     }
                 }
-            }
-            .pointerInput(panel, danmakuComposing, rotateMode, locked, landscapeMode) {
-                if (panel != PlayerPanel.NONE || danmakuComposing) return@pointerInput
-                if (landscapeMode && locked) return@pointerInput
-                var totalX = 0f
-                var startTime = 0L
-                var landscapeGesture = false
-                val landscapeNow = rotateMode != 0
-                val screenWidth = size.width.coerceAtLeast(1)
-                detectHorizontalDragGestures(
-                    onDragStart = {
-                        totalX = 0f
-                        startTime = android.os.SystemClock.uptimeMillis()
-                        landscapeGesture = landscapeNow
-                    },
-                    onHorizontalDrag = { change, dragAmount ->
-                        if (dragAmount > 0f) totalX += dragAmount
-                        else if (totalX > 0f) totalX = (totalX + dragAmount).coerceAtLeast(0f)
-                        if (totalX > 0f) {
-                            change.consume()
-                            if (!landscapeGesture) onSwipeBackDrag(totalX)
-                        }
-                    },
-                    onDragEnd = {
-                        val dt = (android.os.SystemClock.uptimeMillis() - startTime).coerceAtLeast(1L)
-                        val velocity = totalX / dt * 1000f
-                        if (landscapeGesture) {
-                            if (totalX > 0f && (totalX >= screenWidth * 0.22f || velocity >= 2000f)) {
-                                exitLandscape()
-                            }
-                        } else if (totalX > 0f) {
-                            onSwipeBackEnd(totalX, velocity)
-                        } else {
-                            onSwipeBackCancel()
-                        }
-                    },
-                    onDragCancel = { if (!landscapeGesture) onSwipeBackCancel() }
-                )
             }
             .pointerInput(panel, rotateMode, landscapePopup, locked, landscapeMode) {
                 if (panel != PlayerPanel.NONE || landscapePopup != LandscapePopup.NONE) return@pointerInput
