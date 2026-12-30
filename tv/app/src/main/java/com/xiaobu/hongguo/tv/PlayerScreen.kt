@@ -3684,7 +3684,7 @@ private fun PlayerRelatedCard(
             AsyncImage(
                 model = item.cover,
                 contentDescription = item.title,
-                contentScale = ContentScale.Crop,
+                contentScale = ContentScale.Fit,
                 modifier = Modifier
                     .width(58.dp)
                     .height(78.dp)

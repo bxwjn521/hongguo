@@ -707,6 +707,16 @@ object ApiClient {
         return PersonPage(people, json.optBoolean("hasMore", false))
     }
 
+    suspend fun getPersonWorks(person: RankPerson): List<Drama> {
+        val path = if (person.kind == "character") {
+            "/api/characters/${encodeUrl(person.actorId)}/works"
+        } else {
+            "/api/actors/${encodeUrl(person.actorId)}/works?count=40&offset=0"
+        }
+        val json = getJson(path, timeoutSeconds = 30)
+        return parseDramaArray(json.optJSONArray("works"))
+    }
+
     suspend fun getFilterPage(genre: String = "short_play", page: Int = 1): FilterPage =
         getFilterPage(mapOf("genre" to listOf(genre)), page)
 

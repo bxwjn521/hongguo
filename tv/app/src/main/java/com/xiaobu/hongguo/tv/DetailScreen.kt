@@ -120,7 +120,7 @@ fun DetailScreen(
                             AsyncImage(
                                 model = data.cover.ifBlank { initial.cover },
                                 contentDescription = data.title,
-                                contentScale = ContentScale.Crop,
+                                contentScale = ContentScale.Fit,
                                 modifier = Modifier.fillMaxSize()
                             )
                             data.badge?.takeIf { it.isNotBlank() }?.let { badge ->

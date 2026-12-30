@@ -415,7 +415,6 @@ fun HomeScreen(
                         )
                         HomeTab.RANK -> RankingsTabContent(
                             onPosterPlay = { drama, info -> onPosterPlayState(info); playDrama(drama) },
-                            onSearchName = { name -> openSearch(name) },
                             restoreInfo = activePosterRestore,
                             onLoadingChanged = { contentLoading = it },
                             searchReturnTick = searchReturnTick,
@@ -1300,7 +1299,7 @@ fun PosterCard(
             AsyncImage(
                 model = drama.cover,
                 contentDescription = drama.title,
-                contentScale = ContentScale.Crop,
+                contentScale = ContentScale.Fit,
                 modifier = Modifier.fillMaxSize()
             )
             drama.badge?.takeIf { it.isNotBlank() }?.let { badge ->
@@ -1673,7 +1672,6 @@ private fun personFocusKey(person: RankPerson): String = "${person.kind}:${perso
 @Composable
 private fun RankingsTabContent(
     onPosterPlay: (Drama, PosterReturnInfo) -> Unit,
-    onSearchName: (String) -> Unit,
     restoreInfo: PosterReturnInfo? = null,
     onLoadingChanged: (Boolean) -> Unit = {},
     searchReturnTick: Int,
@@ -1848,11 +1846,7 @@ private fun RankingsTabContent(
                             onLoadingChanged = { gridLoading = it },
                             onPersonClick = { person ->
                                 pendingFocusKey = personFocusKey(person)
-                                if (person.kind == "character" || currentGroup.id == "character") {
-                                    onSearchName(person.name)
-                                } else {
-                                    selectedPerson = person
-                                }
+                                selectedPerson = person
                             }
                         )
                     } else {
@@ -1903,6 +1897,16 @@ private fun RankingsTabContent(
                 pendingFocusKey = personFocusKey(person)
                 dialogRestoreTick++
                 selectedPerson = null
+            },
+            onOpenWork = { drama ->
+                selectedPerson = null
+                val info = PosterReturnInfo(
+                    rankGroup = currentGroup?.id ?: group,
+                    rankBoard = currentBoard?.id ?: board,
+                    rankGender = gender,
+                    seriesId = drama.seriesId
+                )
+                onPosterPlay(drama, info)
             }
         )
     }
@@ -2121,44 +2125,187 @@ private fun PersonCard(person: RankPerson, modifier: Modifier = Modifier, onClic
 }
 
 @Composable
-private fun PersonInfoDialog(person: RankPerson, onDismiss: () -> Unit) {
+private fun PersonInfoDialog(
+    person: RankPerson,
+    onDismiss: () -> Unit,
+    onOpenWork: (Drama) -> Unit
+) {
+    var works by remember(person.actorId, person.kind) { mutableStateOf<List<Drama>>(emptyList()) }
+    var worksLoading by remember(person.actorId, person.kind) { mutableStateOf(true) }
+    var worksError by remember(person.actorId, person.kind) { mutableStateOf<String?>(null) }
+    val workFocus = remember(person.actorId, person.kind) { mutableMapOf<String, FocusRequester>() }
+    LaunchedEffect(person.actorId, person.kind) {
+        worksLoading = true
+        worksError = null
+        runCatching { ApiClient.getPersonWorks(person) }
+            .onSuccess { works = it }
+            .onFailure { worksError = it.message ?: "加载参演剧集失败" }
+        worksLoading = false
+    }
+    LaunchedEffect(works) {
+        val firstId = works.firstOrNull()?.seriesId ?: return@LaunchedEffect
+        kotlinx.coroutines.delay(100)
+        runCatching { workFocus[firstId]?.requestFocus() }
+    }
     Dialog(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
-                .width(560.dp)
+                .width(880.dp)
+                .height(640.dp)
                 .clip(RoundedCornerShape(24.dp))
                 .background(CardBg)
                 .border(1.dp, BorderColor, RoundedCornerShape(24.dp))
-                .padding(28.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
+                .padding(24.dp)
         ) {
-            AsyncImage(
-                model = person.avatar,
-                contentDescription = person.name,
-                contentScale = ContentScale.Crop,
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Top
+            ) {
+                AsyncImage(
+                    model = person.avatar,
+                    contentDescription = person.name,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .size(104.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(AppBgSoft)
+                        .border(2.dp, Color(0x44FFFFFF), RoundedCornerShape(999.dp))
+                )
+                Spacer(Modifier.width(18.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            person.name,
+                            color = TextMain,
+                            fontSize = 24.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            "TOP ${person.rank}" + if (person.score.isNotBlank()) " · ${person.score}" else "",
+                            color = Color(0xFFFFB3C0),
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    if (person.subTitles.isNotEmpty()) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(person.subTitles.joinToString(" · "), color = TextSub, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
+                    if (person.intro.isNotBlank()) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            person.intro,
+                            color = TextSub,
+                            fontSize = 14.sp,
+                            lineHeight = 20.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(16.dp))
+            Text("参演剧集", color = TextMain, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(10.dp))
+            Box(
                 modifier = Modifier
-                    .size(112.dp)
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(AppBgSoft)
-                    .border(2.dp, Color(0x44FFFFFF), RoundedCornerShape(999.dp))
-            )
-            Spacer(Modifier.height(12.dp))
-            Text(person.name, color = TextMain, fontSize = 24.sp, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(4.dp))
-            Text("TOP ${person.rank} · ${person.score}", color = Color(0xFFFFB3C0), fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-            if (person.subTitles.isNotEmpty()) {
-                Spacer(Modifier.height(8.dp))
-                Text(person.subTitles.joinToString(" · "), color = TextSub, fontSize = 13.sp)
+                    .fillMaxWidth()
+                    .weight(1f)
+            ) {
+                when {
+                    worksLoading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(color = Accent)
+                    }
+                    works.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text(worksError ?: "暂无参演作品", color = TextSub, fontSize = 16.sp)
+                    }
+                    else -> LazyVerticalGrid(
+                        columns = GridCells.Fixed(4),
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(bottom = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        itemsIndexed(works, key = { _, drama -> drama.seriesId }) { _, drama ->
+                            val focusRequester = workFocus.getOrPut(drama.seriesId) { FocusRequester() }
+                            PersonWorkCard(
+                                drama = drama,
+                                modifier = Modifier.focusRequester(focusRequester),
+                                onClick = { onOpenWork(drama) }
+                            )
+                        }
+                    }
+                }
             }
-            if (person.intro.isNotBlank()) {
-                Spacer(Modifier.height(12.dp))
-                Text(person.intro, color = TextSub, fontSize = 15.sp, lineHeight = 22.sp)
-            }
-            Spacer(Modifier.height(20.dp))
+            Spacer(Modifier.height(14.dp))
             Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
                 DialogButton(label = "关闭", primary = true, onClick = onDismiss)
             }
         }
+    }
+}
+
+@Composable
+private fun PersonWorkCard(drama: Drama, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .graphicsLayer {
+                val s = if (focused) 1.05f else 1f
+                scaleX = s; scaleY = s
+            }
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (focused) CardBgHover else AppBgSoft)
+            .border(
+                width = if (focused) 2.5.dp else 1.dp,
+                color = if (focused) Color.White else BorderColor,
+                shape = RoundedCornerShape(12.dp)
+            )
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                onClick = onClick
+            )
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(3f / 4f)
+                .background(Color(0xFF12141A))
+        ) {
+            AsyncImage(
+                model = drama.cover,
+                contentDescription = drama.title,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxSize()
+            )
+            if (drama.episodeCount > 0) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(6.dp)
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(Color(0xB3000000))
+                        .padding(horizontal = 6.dp, vertical = 3.dp)
+                ) {
+                    Text("全 ${drama.episodeCount} 集", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+        Text(
+            drama.title,
+            color = TextMain,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp)
+        )
     }
 }
 
