@@ -745,13 +745,14 @@ fun PlayerScreen(
                     }
                 }
             }
-            // 覆盖整个画布区域（含画面外空白）的统一切集手势：短距离/快滑即可触发，松手后才切集
-            if (panel == PlayerPanel.NONE && d.episodes.size > 1) {
+            // 覆盖整个画布区域（含画面外空白）的统一切集手势：短距离/快滑即可触发，松手后才切集。
+            // 横屏锁定状态下禁用上下滑切集，只能靠自动连播推进。
+            if (panel == PlayerPanel.NONE && d.episodes.size > 1 && !(landscapeMode && locked)) {
                 val swipeThresholdPx = minOf(videoDispH * 0.10f, with(LocalDensity.current) { 72.dp.toPx() })
                 Box(
                     modifier = Modifier
                         .matchParentSize()
-                        .pointerInput(pagerState, panel, d.episodes.size, videoDispH, swipeThresholdPx) {
+                        .pointerInput(pagerState, panel, d.episodes.size, videoDispH, swipeThresholdPx, landscapeMode, locked) {
                             awaitEachGesture {
                                 val down = awaitFirstDown(requireUnconsumed = false)
                                 val startPage = pagerState.currentPage
