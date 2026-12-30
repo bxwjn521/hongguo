@@ -336,6 +336,12 @@ fun PlayerScreen(
 
     var currentDetail by remember { mutableStateOf(detail) }
     var currentEpisodeIndex by remember { mutableIntStateOf(initialEpisodeIndex) }
+    var watchedThroughEpisode by remember(currentDetail.seriesId) {
+        mutableIntStateOf(maxOf(detail.savedEpisodeIndex, initialEpisodeIndex))
+    }
+    LaunchedEffect(currentEpisodeIndex) {
+        if (currentEpisodeIndex > watchedThroughEpisode) watchedThroughEpisode = currentEpisodeIndex
+    }
     val episode = currentDetail.episodes.firstOrNull { it.index == currentEpisodeIndex }
         ?: currentDetail.episodes.firstOrNull()
 
@@ -2216,6 +2222,7 @@ fun PlayerScreen(
                                             EpisodeButton(
                                                 label = "${ep.index}",
                                                 selected = ep.index == currentEpisodeIndex,
+                                                watched = ep.index <= maxOf(watchedThroughEpisode, currentDetail.savedEpisodeIndex, currentEpisodeIndex),
                                                 modifier = Modifier
                                                     .weight(1f)
                                                     .fillMaxHeight()
@@ -2414,6 +2421,7 @@ private fun PlayerFavoriteButton(
 private fun EpisodeButton(
     label: String,
     selected: Boolean,
+    watched: Boolean = false,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     fontSize: Int = 16,
@@ -2468,7 +2476,7 @@ private fun EpisodeButton(
     ) {
         Text(
             text = label,
-            color = if (selected) Color(0xFF14161D) else Color.White,
+            color = if (selected) Color(0xFF14161D) else if (watched) Color(0xFF7D838D) else Color.White,
             fontSize = (fontSize * scale).sp,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
             maxLines = 1,

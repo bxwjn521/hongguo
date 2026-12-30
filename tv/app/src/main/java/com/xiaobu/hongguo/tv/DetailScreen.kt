@@ -221,6 +221,7 @@ fun DetailScreen(
                                     EpisodeButton(
                                         index = ep.index,
                                         selected = ep.index == selectedEpisode,
+                                        watched = ep.index <= data.savedEpisodeIndex,
                                         onClick = { onPlay(data, ep.index) }
                                     )
                                 }
@@ -288,7 +289,7 @@ private fun PlayActionButton(label: String, modifier: Modifier = Modifier, onCli
 }
 
 @Composable
-private fun EpisodeButton(index: Int, selected: Boolean, onClick: () -> Unit) {
+private fun EpisodeButton(index: Int, selected: Boolean, watched: Boolean = false, onClick: () -> Unit) {
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
     Box(
@@ -322,7 +323,7 @@ private fun EpisodeButton(index: Int, selected: Boolean, onClick: () -> Unit) {
             ),
         contentAlignment = Alignment.Center
     ) {
-        Text(index.toString(), color = Color.White, fontSize = 14.sp, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium)
+        Text(index.toString(), color = if (!selected && watched) Color(0xFF7D838D) else Color.White, fontSize = 14.sp, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium)
     }
 }
 
