@@ -12,8 +12,17 @@ fun formatCount(count: Long): String {
     if (value < 1000L) return value.toString()
     if (value < 10000L) {
         val tenths = value / 100L
-        return "${tenths / 10L}.${tenths % 10L}k"
+        val whole = tenths / 10L
+        val frac = tenths % 10L
+        return if (frac == 0L) "${whole}k" else "${whole}.${frac}k"
     }
     val hundredths = value / 100L
-    return "${hundredths / 100L}.${(hundredths % 100L).toString().padStart(2, '0')}万"
+    val whole = hundredths / 100L
+    val frac = hundredths % 100L
+    val fracText = when {
+        frac == 0L -> ""
+        frac % 10L == 0L -> ".${frac / 10L}"
+        else -> ".${frac.toString().padStart(2, '0')}"
+    }
+    return "${whole}${fracText}万"
 }
