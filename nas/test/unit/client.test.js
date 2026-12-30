@@ -1075,12 +1075,14 @@ test('count formatting uses integer below 1000, 1-decimal k and 2-decimal 万', 
   const state = client(async () => response({}));
   assert.equal(state.formatCount(0), '0');
   assert.equal(state.formatCount(999), '999');
-  assert.equal(state.formatCount(1000), '1.0k');
+  assert.equal(state.formatCount(1000), '1k');
   assert.equal(state.formatCount(1500), '1.5k');
   assert.equal(state.formatCount(9999), '9.9k');
-  assert.equal(state.formatCount(10000), '1.00万');
+  assert.equal(state.formatCount(10000), '1万');
   assert.equal(state.formatCount(12345), '1.23万');
-  assert.equal(state.formatCount(4123000), '412.30万');
+  assert.equal(state.formatCount(4123000), '412.3万');
+  assert.equal(state.formatCount(11000), '1.1万');
+  assert.equal(state.formatCount(10500), '1.05万');
 });
 
 test('openActorFromDrama closes drama detail modal and opens actor detail', async () => {

@@ -5912,10 +5912,15 @@ const app = createApp({
       if (n < 1000) return String(n);
       if (n < 10000) {
         const tenths = Math.floor(n / 100);
-        return `${Math.floor(tenths / 10)}.${tenths % 10}k`;
+        const whole = Math.floor(tenths / 10);
+        const frac = tenths % 10;
+        return frac === 0 ? `${whole}k` : `${whole}.${frac}k`;
       }
       const hundredths = Math.floor(n / 100);
-      return `${Math.floor(hundredths / 100)}.${String(hundredths % 100).padStart(2, '0')}万`;
+      const whole = Math.floor(hundredths / 100);
+      const frac = hundredths % 100;
+      const fracText = frac === 0 ? '' : (frac % 10 === 0 ? `.${Math.floor(frac / 10)}` : `.${String(frac).padStart(2, '0')}`);
+      return `${whole}${fracText}万`;
     }
 
     // ================= 播放器事件回调 =================
