@@ -808,6 +808,7 @@ object ApiClient {
             .put("vid", vid)
             .put("position_sec", positionSec.coerceAtLeast(0.0))
             .put("duration_sec", durationSec.coerceAtLeast(0.0))
+            .put("episode_count", episodeCount.coerceAtLeast(0))
             .toString()
         val request = Request.Builder()
             .url("$baseUrl/api/progress")
