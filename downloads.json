@@ -1,39 +1,39 @@
 {
   "schema": 1,
-  "updatedAt": "2026-12-30T08:05:22Z",
+  "updatedAt": "2026-12-30T08:20:42Z",
   "platforms": {
     "tv": {
       "label": "TV端",
-      "version": "0.3.5",
-      "versionCode": 8,
-      "tag": "tv-v0.3.5",
-      "apkName": "Hongguo-TV-v0.3.5.apk",
-      "apkUrl": "https://github.com/bxwjn521/hongguo/releases/download/tv-v0.3.5/Hongguo-TV-v0.3.5.apk",
-      "sha256": "4c1cf3aac86b0864821160c9dfeb52d777b6bd468996c9b20068c759e144cffd",
-      "notes": "红果 TV端 v0.3.5 更新内容：\n1. 登录后不再合并未登录期间的历史，并同步清理无账号本地历史。\n2. 检查更新兼容合并 Release 与清晰端名资产。\n3. 包含近期播放页、设置页等功能修复。",
-      "publishedAt": "2026-12-29T22:50:54Z"
+      "version": "0.3.6",
+      "versionCode": 9,
+      "tag": "tv-v0.3.6",
+      "apkName": "Hongguo-TV-v0.3.6.apk",
+      "apkUrl": "https://github.com/bxwjn521/hongguo/releases/download/tv-v0.3.6/Hongguo-TV-v0.3.6.apk",
+      "sha256": "3531ef66d425475a6324321c2ddebe792b361aaa6bd67dcdb8139b2879455028",
+      "notes": "红果 TV端 v0.3.6 更新内容：\n1. 播放进度上报补充总集数，TV 端观看进度会同步到账号云端历史。\n2. 同一账号在手机/平板看过某剧后，TV 端打开该剧直接定位到对应集数和位置。\n3. 包含 0.3.5 全部功能。",
+      "publishedAt": "2026-12-30T08:20:42Z"
     },
     "phone": {
       "label": "手机端",
-      "version": "0.1.5",
-      "versionCode": 6,
-      "tag": "phone-v0.1.5",
-      "apkName": "Hongguo-Phone-v0.1.5.apk",
-      "apkUrl": "https://github.com/bxwjn521/hongguo/releases/download/phone-v0.1.5/Hongguo-Phone-v0.1.5.apk",
-      "sha256": "3cdba2f11d70d45ac731207e7cd138ce91b75c0b270c1dd3bc68700af4273a87",
-      "notes": "红果 手机端 v0.1.5 更新内容：\n1. 播放期间禁止系统自动锁屏（含播放页与首页自动播放），暂停/停止播放后恢复系统默认。\n2. 包含 0.1.4 全部功能：横屏锁定保留长按3倍速与上下滑调倍速等。",
-      "publishedAt": "2026-12-30T07:59:10Z"
+      "version": "0.1.6",
+      "versionCode": 7,
+      "tag": "phone-v0.1.6",
+      "apkName": "Hongguo-Phone-v0.1.6.apk",
+      "apkUrl": "https://github.com/bxwjn521/hongguo/releases/download/phone-v0.1.6/Hongguo-Phone-v0.1.6.apk",
+      "sha256": "8f6190d2e6232581c5357a107d33c8468e22c3749cb832cd05c2bed10937d430",
+      "notes": "红果 手机端 v0.1.6 更新内容：\n1. 同一账号跨端续播：打开剧集前刷新云端观看历史，TV/平板/网页看过的集数会直接定位并续播。\n2. 合并云端历史时只在新于本机记录时才覆盖，避免旧云端进度覆盖本机新进度。\n3. 包含 0.1.5 全部功能：播放期间禁止自动锁屏等。",
+      "publishedAt": "2026-12-30T08:20:42Z"
     },
     "tablet": {
       "label": "平板端",
-      "version": "0.1.5",
-      "versionCode": 6,
-      "tag": "tablet-v0.1.5",
-      "apkName": "Hongguo-Tablet-v0.1.5.apk",
-      "apkUrl": "https://github.com/bxwjn521/hongguo/releases/download/tablet-v0.1.5/Hongguo-Tablet-v0.1.5.apk",
-      "sha256": "750bca7ae1cc037beacd7913ef527e92e8b5611b12955248a19bb415b5e7872b",
-      "notes": "红果 平板端 v0.1.5 更新内容：\n1. 播放期间禁止系统自动锁屏（含播放页与首页自动播放），暂停/停止播放后恢复系统默认。\n2. 包含 0.1.4 全部功能：横屏锁定保留长按3倍速与上下滑调倍速等。",
-      "publishedAt": "2026-12-30T07:59:13Z"
+      "version": "0.1.6",
+      "versionCode": 7,
+      "tag": "tablet-v0.1.6",
+      "apkName": "Hongguo-Tablet-v0.1.6.apk",
+      "apkUrl": "https://github.com/bxwjn521/hongguo/releases/download/tablet-v0.1.6/Hongguo-Tablet-v0.1.6.apk",
+      "sha256": "afaf3a8f7eacb99cc0b2135f3688febbf33bff255afc98ae03e146428fdae6ef",
+      "notes": "红果 平板端 v0.1.6 更新内容：\n1. 同一账号跨端续播：打开剧集前刷新云端观看历史，TV/手机/网页看过的集数会直接定位并续播。\n2. 合并云端历史时只在新于本机记录时才覆盖，避免旧云端进度覆盖本机新进度。\n3. 包含 0.1.5 全部功能：播放期间禁止自动锁屏等。",
+      "publishedAt": "2026-12-30T08:20:42Z"
     }
   }
 }
