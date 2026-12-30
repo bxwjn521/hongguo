@@ -808,7 +808,8 @@ fun PlayerScreen(
         }
         }
 
-        if (fastForwarding && !chromeHidden) {
+        // 长按 3 倍速提示不受横屏自动隐藏控制，长按期间始终显示。
+        if (fastForwarding) {
             Column(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
@@ -824,9 +825,8 @@ fun PlayerScreen(
             }
         }
 
-        if (player.danmakuEnabled && danmakuItems.isNotEmpty() && !player.loading && player.error == null &&
-            !(landscapeMode && landscapeHidden)
-        ) {
+        // 弹幕是否显示只由弹幕设置和加载状态决定，不随横屏控制元素自动隐藏。
+        if (player.danmakuEnabled && danmakuItems.isNotEmpty() && !player.loading && player.error == null) {
             DanmakuOverlay(player, danmakuItems)
         }
 
