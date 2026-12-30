@@ -1,17 +1,17 @@
 {
   "schema": 1,
-  "updatedAt": "2026-12-30T08:31:15Z",
+  "updatedAt": "2026-12-30T09:43:16Z",
   "platforms": {
     "tv": {
       "label": "TV端",
-      "version": "0.3.7",
-      "versionCode": 10,
-      "tag": "tv-v0.3.7",
-      "apkName": "Hongguo-TV-v0.3.7.apk",
-      "apkUrl": "https://github.com/bxwjn521/hongguo/releases/download/tv-v0.3.7/Hongguo-TV-v0.3.7.apk",
-      "sha256": "4b6e91c01b90b641b89c0299e4bc2625bb68d097381e7c2a66b74c515513e3f3",
-      "notes": "红果 TV端 v0.3.7 更新内容：\n1. 选集已播放的集数灰显，未播放集数正常显示；灰显仅样式，仍可正常点击播放。\n2. 包含 0.3.6 全部功能：跨端观看历史续播等。",
-      "publishedAt": "2026-12-30T08:31:15Z"
+      "version": "0.3.8",
+      "versionCode": 11,
+      "tag": "tv-v0.3.8",
+      "apkName": "Hongguo-TV-v0.3.8.apk",
+      "apkUrl": "https://github.com/bxwjn521/hongguo/releases/download/tv-v0.3.8/Hongguo-TV-v0.3.8.apk",
+      "sha256": "1d97097c74a0f48e005526101833398fd1bc3f4e2cef0ed8b3b0db37df909431",
+      "notes": "红果 TV端 v0.3.8 更新内容：\n1. 所有剧集海报改为完整显示不裁剪。\n2. 角色榜与演员榜点击后显示详情与参演剧集，不再跳转搜索；点击参演作品直接播放。\n3. 包含 0.3.7 全部功能：选集已播放灰显等。",
+      "publishedAt": "2026-12-30T09:43:16Z"
     },
     "phone": {
       "label": "手机端",
