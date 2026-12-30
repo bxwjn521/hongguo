@@ -77,6 +77,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -124,9 +125,11 @@ import com.hongguotv.core.RelatedWork
 import com.hongguotv.core.Series
 import com.hongguotv.core.TimedComments
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -1922,6 +1925,28 @@ private fun CollapseIcon() {
 }
 
 @Composable
+private fun holdRepeatClickModifier(onClick: () -> Unit): Modifier {
+    val latestClick = rememberUpdatedState(onClick)
+    return Modifier.pointerInput(Unit) {
+        detectTapGestures(
+            onPress = {
+                latestClick.value()
+                coroutineScope {
+                    val repeatJob = launch {
+                        delay(350)
+                        while (isActive) {
+                            latestClick.value()
+                            delay(100)
+                        }
+                    }
+                    try { tryAwaitRelease() } finally { repeatJob.cancel() }
+                }
+            }
+        )
+    }
+}
+
+@Composable
 private fun DanmakuAdjustRow(
     label: String,
     value: String,
@@ -1941,7 +1966,7 @@ private fun DanmakuAdjustRow(
                 .height(36.dp)
                 .clip(RoundedCornerShape(10.dp))
                 .background(CardBg)
-                .clickable(onClick = onLeft),
+                .then(holdRepeatClickModifier(onLeft)),
             contentAlignment = Alignment.Center
         ) { Text(leftLabel, color = Color.White, fontSize = 13.sp) }
         Text(
@@ -1957,7 +1982,7 @@ private fun DanmakuAdjustRow(
                 .height(36.dp)
                 .clip(RoundedCornerShape(10.dp))
                 .background(CardBg)
-                .clickable(onClick = onRight),
+                .then(holdRepeatClickModifier(onRight)),
             contentAlignment = Alignment.Center
         ) { Text(rightLabel, color = Color.White, fontSize = 13.sp) }
     }
