@@ -92,6 +92,7 @@ import androidx.compose.ui.text.style.BaselineShift
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
@@ -348,6 +349,13 @@ fun PlayerScreen(
     var favoriteIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var favoriteBusy by remember { mutableStateOf(false) }
     var favoriteTouched by remember { mutableStateOf(false) }
+    var likedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var likeBusy by remember { mutableStateOf(false) }
+    var likeTouched by remember { mutableStateOf(false) }
+    var likeCount by remember { mutableStateOf(0L) }
+    var favoriteCount by remember { mutableStateOf(0L) }
+    LaunchedEffect(currentDetail.seriesId, currentDetail.likeCount) { likeCount = currentDetail.likeCount }
+    LaunchedEffect(currentDetail.seriesId, currentDetail.favoriteCount) { favoriteCount = currentDetail.favoriteCount }
 
     var controlsVisible by remember { mutableStateOf(false) }
     var interactionTick by remember { mutableIntStateOf(0) }
@@ -434,6 +442,7 @@ fun PlayerScreen(
     val playPauseFocus = remember { FocusRequester() }
     val nextFocus = remember { FocusRequester() }
     val favoriteFocus = remember { FocusRequester() }
+    val likeFocus = remember { FocusRequester() }
     val episodeFocus = remember { FocusRequester() }
     val speedFocus = remember { FocusRequester() }
     val qualityFocus = remember { FocusRequester() }
@@ -443,7 +452,7 @@ fun PlayerScreen(
     val relatedFocus = remember { FocusRequester() }
     var focusedControlIndex by remember { mutableIntStateOf(0) }
     val controlFocusLoop = listOf(
-        playPauseFocus, prevFocus, nextFocus, favoriteFocus, settingsFocus,
+        playPauseFocus, prevFocus, nextFocus, favoriteFocus, likeFocus, settingsFocus,
         episodeFocus, speedFocus, qualityFocus, danmakuFocus, commentsFocus, relatedFocus
     )
     val episodeSlotFocus = remember { List(200) { FocusRequester() } }
@@ -757,8 +766,10 @@ fun PlayerScreen(
         }
         favoriteTouched = true
         val target = seriesId !in favoriteIds
+        val beforeCount = favoriteCount
         // 先立即更新界面，再后台提交服务端；失败则回滚
         favoriteIds = if (target) favoriteIds + seriesId else favoriteIds - seriesId
+        favoriteCount = (favoriteCount + if (target) 1L else -1L).coerceAtLeast(0L)
         episodeSwitchHint = ""
         osdText = if (target) "已收藏" else "已取消收藏"
         favoriteBusy = true
@@ -766,11 +777,49 @@ fun PlayerScreen(
             val result = runCatching { ApiClient.toggleAccountFavorite(seriesId, target) }
             favoriteBusy = false
             result.onSuccess { actual ->
-                favoriteIds = if (actual) favoriteIds + seriesId else favoriteIds - seriesId
+                if (actual != target) {
+                    favoriteIds = if (actual) favoriteIds + seriesId else favoriteIds - seriesId
+                    favoriteCount = (beforeCount + if (actual) 1L else -1L).coerceAtLeast(0L)
+                }
             }.onFailure { err ->
                 favoriteIds = if (target) favoriteIds - seriesId else favoriteIds + seriesId
+                favoriteCount = beforeCount
                 episodeSwitchHint = ""
                 osdText = err.message ?: "收藏保存失败"
+            }
+        }
+    }
+
+    fun toggleLikeCurrent() {
+        if (likeBusy) return
+        val seriesId = currentDetail.seriesId
+        if (seriesId.isBlank()) return
+        if (!signedIn) {
+            episodeSwitchHint = ""
+            osdText = "请先登录红果账号"
+            return
+        }
+        likeTouched = true
+        val target = seriesId !in likedIds
+        val beforeCount = likeCount
+        likedIds = if (target) likedIds + seriesId else likedIds - seriesId
+        likeCount = (likeCount + if (target) 1L else -1L).coerceAtLeast(0L)
+        episodeSwitchHint = ""
+        osdText = if (target) "已点赞" else "已取消点赞"
+        likeBusy = true
+        scope.launch {
+            val result = runCatching { ApiClient.toggleAccountLike(seriesId, target) }
+            likeBusy = false
+            result.onSuccess { actual ->
+                if (actual != target) {
+                    likedIds = if (actual) likedIds + seriesId else likedIds - seriesId
+                    likeCount = (beforeCount + if (actual) 1L else -1L).coerceAtLeast(0L)
+                }
+            }.onFailure { err ->
+                likedIds = if (target) likedIds - seriesId else likedIds + seriesId
+                likeCount = beforeCount
+                episodeSwitchHint = ""
+                osdText = err.message ?: "点赞保存失败"
             }
         }
     }
@@ -1018,13 +1067,19 @@ fun PlayerScreen(
 
     LaunchedEffect(signedIn) {
         favoriteTouched = false
+        likeTouched = false
         if (!signedIn) {
             favoriteIds = emptySet()
+            likedIds = emptySet()
             return@LaunchedEffect
         }
         val list = runCatching { ApiClient.getAccountFavorites() }.getOrNull()
         if (list != null && !favoriteTouched) {
             favoriteIds = list.map { it.seriesId }.toSet()
+        }
+        val likes = runCatching { ApiClient.getAccountLikes() }.getOrNull()
+        if (likes != null && !likeTouched) {
+            likedIds = likes
         }
     }
 
@@ -1640,11 +1695,22 @@ fun PlayerScreen(
                         Spacer(Modifier.width(controlGap))
                         PlayerFavoriteButton(
                             favorited = currentDetail.seriesId in favoriteIds,
+                            count = favoriteCount,
                             modifier = Modifier
                                 .focusRequester(favoriteFocus)
                                 .onFocusChanged { if (it.isFocused) focusedControlIndex = 3 },
                             compact = compactControls,
                             onClick = { toggleFavoriteCurrent() }
+                        )
+                        Spacer(Modifier.width(controlGap))
+                        PlayerLikeButton(
+                            liked = currentDetail.seriesId in likedIds,
+                            count = likeCount,
+                            modifier = Modifier
+                                .focusRequester(likeFocus)
+                                .onFocusChanged { if (it.isFocused) focusedControlIndex = 4 },
+                            compact = compactControls,
+                            onClick = { toggleLikeCurrent() }
                         )
                         Spacer(Modifier.width(controlGap))
                         PlayerControlButton(
@@ -1654,7 +1720,7 @@ fun PlayerScreen(
                                     settingsAnchorX = (coords.positionInRoot().x + coords.size.width / 2f).roundToInt()
                                 }
                                 .focusRequester(settingsFocus)
-                                .onFocusChanged { if (it.isFocused) focusedControlIndex = 4 },
+                                .onFocusChanged { if (it.isFocused) focusedControlIndex = 5 },
                             selected = settingsPanelOpen,
                             fontSize = controlFontSize,
                             horizontalPadding = controlHPad,
@@ -1674,7 +1740,7 @@ fun PlayerScreen(
                             label = "选集",
                             modifier = Modifier
                                 .focusRequester(episodeFocus)
-                                .onFocusChanged { if (it.isFocused) focusedControlIndex = 5 },
+                                .onFocusChanged { if (it.isFocused) focusedControlIndex = 6 },
                             selected = sidebarMode == PlayerSidebar.EPISODES,
                             fontSize = controlFontSize,
                             horizontalPadding = controlHPad,
@@ -1689,7 +1755,7 @@ fun PlayerScreen(
                                     speedAnchorX = (coords.positionInRoot().x + coords.size.width / 2f).roundToInt()
                                 }
                                 .focusRequester(speedFocus)
-                                .onFocusChanged { if (it.isFocused) focusedControlIndex = 6 },
+                                .onFocusChanged { if (it.isFocused) focusedControlIndex = 7 },
                             selected = speedMenuOpen,
                             fontSize = controlFontSize,
                             horizontalPadding = controlHPad,
@@ -1712,7 +1778,7 @@ fun PlayerScreen(
                                     qualityAnchorX = (coords.positionInRoot().x + coords.size.width / 2f).roundToInt()
                                 }
                                 .focusRequester(qualityFocus)
-                                .onFocusChanged { if (it.isFocused) focusedControlIndex = 7 },
+                                .onFocusChanged { if (it.isFocused) focusedControlIndex = 8 },
                             selected = qualityMenuOpen,
                             fontSize = controlFontSize,
                             horizontalPadding = controlHPad,
@@ -1735,7 +1801,7 @@ fun PlayerScreen(
                                     danmakuAnchorX = (coords.positionInRoot().x + coords.size.width / 2f).roundToInt()
                                 }
                                 .focusRequester(danmakuFocus)
-                                .onFocusChanged { if (it.isFocused) focusedControlIndex = 8 },
+                                .onFocusChanged { if (it.isFocused) focusedControlIndex = 9 },
                             selected = danmakuPanelOpen,
                             fontSize = controlFontSize,
                             horizontalPadding = controlHPad,
@@ -1755,7 +1821,7 @@ fun PlayerScreen(
                             label = "评论",
                             modifier = Modifier
                                 .focusRequester(commentsFocus)
-                                .onFocusChanged { if (it.isFocused) focusedControlIndex = 9 },
+                                .onFocusChanged { if (it.isFocused) focusedControlIndex = 10 },
                             selected = sidebarMode == PlayerSidebar.COMMENTS,
                             fontSize = controlFontSize,
                             horizontalPadding = controlHPad,
@@ -1767,7 +1833,7 @@ fun PlayerScreen(
                             label = "相关剧集",
                             modifier = Modifier
                                 .focusRequester(relatedFocus)
-                                .onFocusChanged { if (it.isFocused) focusedControlIndex = 10 },
+                                .onFocusChanged { if (it.isFocused) focusedControlIndex = 11 },
                             selected = sidebarMode == PlayerSidebar.RELATED,
                             fontSize = controlFontSize,
                             horizontalPadding = controlHPad,
@@ -2354,6 +2420,7 @@ private fun PlayerPlayPauseButton(
 @Composable
 private fun PlayerFavoriteButton(
     favorited: Boolean,
+    count: Long,
     modifier: Modifier = Modifier,
     compact: Boolean = false,
     onClick: () -> Unit
@@ -2363,57 +2430,150 @@ private fun PlayerFavoriteButton(
     val scale = playerUiScale()
     val buttonSize = ((if (compact) 36f else 40f) * scale).dp
     val iconSize = ((if (compact) 18f else 22f) * scale).dp
-    Box(
-        modifier = modifier
-            .graphicsLayer {
-                val s = if (focused) 1.05f else 1f
-                scaleX = s
-                scaleY = s
-            }
-            .size(buttonSize)
-            .clip(CircleShape)
-            .background(if (focused) CardBgHover else Color(0xCC1B1D27))
-            .border(
-                width = if (focused) (2.5f * scale).dp else 1.dp,
-                color = if (focused) Color.White else Color(0x44FFFFFF),
-                shape = CircleShape
-            )
-            .clickable(
-                interactionSource = interaction,
-                indication = null,
-                onClick = onClick
-            ),
-        contentAlignment = Alignment.Center
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy((2f * scale).dp)
     ) {
-        Canvas(modifier = Modifier.size(iconSize)) {
-            val w = size.width
-            val h = size.height
-            val sx = w / 24f
-            val sy = h / 24f
-            val heart = Path().apply {
-                moveTo(12f * sx, 21f * sy)
-                cubicTo(9.5f * sx, 18.8f * sy, 2.2f * sx, 13.2f * sy, 2.2f * sx, 8.2f * sy)
-                cubicTo(2.2f * sx, 5.2f * sy, 4.5f * sx, 3.0f * sy, 7.4f * sx, 3.0f * sy)
-                cubicTo(9.2f * sx, 3.0f * sy, 11.0f * sx, 4.0f * sy, 12f * sx, 5.7f * sy)
-                cubicTo(13.0f * sx, 4.0f * sy, 14.8f * sx, 3.0f * sy, 16.6f * sx, 3.0f * sy)
-                cubicTo(19.5f * sx, 3.0f * sy, 21.8f * sx, 5.2f * sy, 21.8f * sx, 8.2f * sy)
-                cubicTo(21.8f * sx, 13.2f * sy, 14.5f * sx, 18.8f * sy, 12f * sx, 21f * sy)
-                close()
-            }
-            if (favorited) {
-                drawPath(heart, Color(0xFFFF2D55))
-            } else {
-                drawPath(
-                    path = heart,
-                    color = Color.White,
-                    style = Stroke(
-                        width = 1.9f * (w / 24f),
-                        cap = StrokeCap.Round,
-                        join = StrokeJoin.Round
-                    )
+        Box(
+            modifier = modifier
+                .graphicsLayer {
+                    val s = if (focused) 1.05f else 1f
+                    scaleX = s
+                    scaleY = s
+                }
+                .size(buttonSize)
+                .clip(CircleShape)
+                .background(if (focused) CardBgHover else Color(0xCC1B1D27))
+                .border(
+                    width = if (focused) (2.5f * scale).dp else 1.dp,
+                    color = if (focused) Color.White else Color(0x44FFFFFF),
+                    shape = CircleShape
                 )
+                .clickable(
+                    interactionSource = interaction,
+                    indication = null,
+                    onClick = onClick
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            Canvas(modifier = Modifier.size(iconSize)) {
+                val w = size.width
+                val h = size.height
+                val sx = w / 24f
+                val sy = h / 24f
+                val star = Path().apply {
+                    for (i in 0 until 10) {
+                        val angle = Math.toRadians(-90.0 + i * 36.0)
+                        val radius = if (i % 2 == 0) 10.2 else 4.4
+                        val x = (12.0 + radius * kotlin.math.cos(angle)) * sx
+                        val y = (12.6 + radius * kotlin.math.sin(angle)) * sy
+                        if (i == 0) moveTo(x.toFloat(), y.toFloat()) else lineTo(x.toFloat(), y.toFloat())
+                    }
+                    close()
+                }
+                if (favorited) {
+                    drawPath(star, Color(0xFFFFC107))
+                } else {
+                    drawPath(
+                        path = star,
+                        color = Color.White,
+                        style = Stroke(
+                            width = 1.9f * sx,
+                            cap = StrokeCap.Round,
+                            join = StrokeJoin.Round
+                        )
+                    )
+                }
             }
         }
+        Text(
+            if (count > 0L) formatCount(count) else "收藏",
+            color = if (favorited) Color(0xFFFFC107) else Color.White,
+            fontSize = ((if (compact) 10f else 12f) * scale).sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            softWrap = false
+        )
+    }
+}
+
+@Composable
+private fun PlayerLikeButton(
+    liked: Boolean,
+    count: Long,
+    modifier: Modifier = Modifier,
+    compact: Boolean = false,
+    onClick: () -> Unit
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+    val scale = playerUiScale()
+    val buttonSize = ((if (compact) 36f else 40f) * scale).dp
+    val iconSize = ((if (compact) 18f else 22f) * scale).dp
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy((2f * scale).dp)
+    ) {
+        Box(
+            modifier = modifier
+                .graphicsLayer {
+                    val s = if (focused) 1.05f else 1f
+                    scaleX = s
+                    scaleY = s
+                }
+                .size(buttonSize)
+                .clip(CircleShape)
+                .background(if (focused) CardBgHover else Color(0xCC1B1D27))
+                .border(
+                    width = if (focused) (2.5f * scale).dp else 1.dp,
+                    color = if (focused) Color.White else Color(0x44FFFFFF),
+                    shape = CircleShape
+                )
+                .clickable(
+                    interactionSource = interaction,
+                    indication = null,
+                    onClick = onClick
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            Canvas(modifier = Modifier.size(iconSize)) {
+                val w = size.width
+                val h = size.height
+                val sx = w / 24f
+                val sy = h / 24f
+                val heart = Path().apply {
+                    moveTo(12f * sx, 21f * sy)
+                    cubicTo(9.5f * sx, 18.8f * sy, 2.2f * sx, 13.2f * sy, 2.2f * sx, 8.2f * sy)
+                    cubicTo(2.2f * sx, 5.2f * sy, 4.5f * sx, 3.0f * sy, 7.4f * sx, 3.0f * sy)
+                    cubicTo(9.2f * sx, 3.0f * sy, 11.0f * sx, 4.0f * sy, 12f * sx, 5.7f * sy)
+                    cubicTo(13.0f * sx, 4.0f * sy, 14.8f * sx, 3.0f * sy, 16.6f * sx, 3.0f * sy)
+                    cubicTo(19.5f * sx, 3.0f * sy, 21.8f * sx, 5.2f * sy, 21.8f * sx, 8.2f * sy)
+                    cubicTo(21.8f * sx, 13.2f * sy, 14.5f * sx, 18.8f * sy, 12f * sx, 21f * sy)
+                    close()
+                }
+                if (liked) {
+                    drawPath(heart, Color(0xFFFF3B30))
+                } else {
+                    drawPath(
+                        path = heart,
+                        color = Color.White,
+                        style = Stroke(
+                            width = 1.9f * sx,
+                            cap = StrokeCap.Round,
+                            join = StrokeJoin.Round
+                        )
+                    )
+                }
+            }
+        }
+        Text(
+            if (count > 0L) formatCount(count) else "点赞",
+            color = if (liked) Color(0xFFFF3B30) else Color.White,
+            fontSize = ((if (compact) 10f else 12f) * scale).sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            softWrap = false
+        )
     }
 }
 
@@ -3154,7 +3314,7 @@ private fun PlayerCommentsSidebar(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = if (total > 0) "评论 ($total)" else "评论",
+                text = if (total > 0) "评论 (${formatCount(total.toLong())})" else "评论",
                 color = Color.White,
                 fontSize = 24.sp,
                 fontWeight = FontWeight.Bold
@@ -3351,6 +3511,27 @@ private fun CommentPreviewReplies(previews: List<CommentItem>) {
 }
 
 @Composable
+private fun CommentLikeHeart(liked: Boolean, iconSize: Dp = 16.dp) {
+    Canvas(Modifier.size(iconSize)) {
+        val w = size.width
+        val h = size.height
+        val heart = Path().apply {
+            moveTo(w * 0.50f, h * 0.86f)
+            cubicTo(w * 0.10f, h * 0.58f, w * 0.06f, h * 0.34f, w * 0.22f, h * 0.20f)
+            cubicTo(w * 0.34f, h * 0.10f, w * 0.46f, h * 0.16f, w * 0.50f, h * 0.28f)
+            cubicTo(w * 0.54f, h * 0.16f, w * 0.66f, h * 0.10f, w * 0.78f, h * 0.20f)
+            cubicTo(w * 0.94f, h * 0.34f, w * 0.90f, h * 0.58f, w * 0.50f, h * 0.86f)
+            close()
+        }
+        if (liked) {
+            drawPath(heart, Color(0xFFFF3B30))
+        } else {
+            drawPath(heart, Color(0xFFB8B8BE), style = Stroke(width = w * 0.075f, join = StrokeJoin.Round))
+        }
+    }
+}
+
+@Composable
 private fun PlayerCommentCard(
     comment: CommentItem,
     replyState: ReplyState?,
@@ -3401,8 +3582,13 @@ private fun PlayerCommentCard(
                 Text(comment.author, color = TextMain, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
                 if (comment.isAiBot) CommentAiBadge()
                 Text(formatCommentDate(comment.createdAt), color = TextDim, fontSize = 15.sp)
-                if (comment.likes > 0) {
-                    Text("赞 ${comment.likes}", color = TextDim, fontSize = 15.sp)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    CommentLikeHeart(comment.liked, 16.dp)
+                    Text(
+                        if (comment.likes > 0) formatCount(comment.likes.toLong()) else "点赞",
+                        color = if (comment.liked) Color(0xFFFF3B30) else TextDim,
+                        fontSize = 15.sp
+                    )
                 }
             }
             if (comment.content.isNotBlank()) {

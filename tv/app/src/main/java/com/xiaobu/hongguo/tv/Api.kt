@@ -44,8 +44,28 @@ data class SeriesDetail(
     val badgeColor: String? = null,
     val episodes: List<Episode>,
     val savedEpisodeIndex: Int = 0,
-    val savedPositionSec: Double = 0.0
+    val savedPositionSec: Double = 0.0,
+    val likeCount: Long = 0L,
+    val favoriteCount: Long = 0L
 )
+
+/** 统一的数量显示格式：<1000 整数，1000～9999 保留 1 位小数的 k，>=10000 保留 2 位小数的 万。 */
+fun formatCount(count: Long): String {
+    val value = count.coerceAtLeast(0L)
+    if (value < 1000L) return value.toString()
+    if (value < 10000L) {
+        val tenths = value / 100L
+        return "${tenths / 10L}.${tenths % 10L}k"
+    }
+    val hundredths = value / 100L
+    return "${hundredths / 100L}.${(hundredths % 100L).toString().padStart(2, '0')}万"
+}
+
+private fun optLongFlexible(value: Any?): Long = when (value) {
+    is Number -> value.toLong()
+    is String -> value.toLongOrNull() ?: value.toDoubleOrNull()?.toLong() ?: 0L
+    else -> 0L
+}.coerceAtLeast(0L)
 
 data class CatalogPage(
     val results: List<Drama>,
@@ -127,6 +147,7 @@ data class CommentItem(
     val replyCount: Int,
     val replyToUser: String = "",
     val isAiBot: Boolean = false,
+    val liked: Boolean = false,
     val previewReplies: List<CommentItem> = emptyList()
 )
 
@@ -257,6 +278,7 @@ object ApiClient {
             replyCount = obj.optInt("reply_count", 0),
             replyToUser = obj.optString("reply_to_user"),
             isAiBot = obj.optBoolean("is_ai_bot", false) || obj.optBoolean("isAiBot", false),
+            liked = obj.optBoolean("liked", false),
             previewReplies = previews
         )
     }
@@ -523,6 +545,38 @@ object ApiClient {
         return json.optBoolean("is_favorite", favorite)
     }
 
+    suspend fun getAccountLikes(): Set<String> {
+        val json = getJson("/api/account/likes", timeoutSeconds = 30)
+        val ids = linkedSetOf<String>()
+        val arr = json.optJSONArray("series_ids")
+        if (arr != null) {
+            for (i in 0 until arr.length()) {
+                val id = arr.optString(i).trim()
+                if (id.isNotBlank()) ids.add(id)
+            }
+        }
+        val rows = json.optJSONArray("results")
+        if (rows != null) {
+            for (i in 0 until rows.length()) {
+                val id = rows.optJSONObject(i)?.optString("series_id")?.trim().orEmpty()
+                if (id.isNotBlank()) ids.add(id)
+            }
+        }
+        return ids
+    }
+
+    suspend fun toggleAccountLike(seriesId: String, liked: Boolean): Boolean {
+        val json = postJson(
+            "/api/account/likes/toggle",
+            JSONObject().put("seriesId", seriesId).put("liked", liked),
+            timeoutSeconds = 20
+        )
+        if (json.optBoolean("success", true) == false) {
+            throw ApiException(json.optString("error").ifBlank { if (liked) "点赞保存失败" else "取消点赞失败" })
+        }
+        return json.optBoolean("is_liked", liked)
+    }
+
     suspend fun getReservations(online: Boolean): List<Drama> {
         val json = getJson("/api/reservations?page=1&online=${if (online) 1 else 0}", timeoutSeconds = 30)
         return parseDramaArray(json.optJSONArray("results"))
@@ -760,6 +814,9 @@ object ApiClient {
         }
         episodes.sortBy { it.index }
         val progress = json.optJSONObject("saved_progress")
+        val social = json.optJSONObject("social_info")
+        val likeCount = optLongFlexible(social?.opt("like_count") ?: json.opt("like_count"))
+        val favoriteCount = optLongFlexible(social?.opt("favorite_count") ?: json.opt("favorite_count"))
         return SeriesDetail(
             seriesId = json.optString("series_id").ifBlank { seriesId },
             title = json.optString("series_title").ifBlank { initial?.title.orEmpty() },
@@ -771,7 +828,9 @@ object ApiClient {
             badgeColor = optNullableString(json, "official_badge_color") ?: initial?.badgeColor,
             episodes = episodes,
             savedEpisodeIndex = progress?.optInt("episode_index", 0) ?: 0,
-            savedPositionSec = progress?.optDouble("position_sec", 0.0) ?: 0.0
+            savedPositionSec = progress?.optDouble("position_sec", 0.0) ?: 0.0,
+            likeCount = likeCount,
+            favoriteCount = favoriteCount
         )
     }
 
