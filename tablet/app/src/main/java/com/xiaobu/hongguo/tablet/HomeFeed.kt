@@ -510,6 +510,7 @@ fun HomeFeedScreen(
                     if (player.currentSeries?.id == series.id && player.currentVid.isNotBlank()) {
                         return@collectLatest
                     }
+                    kotlinx.coroutines.withTimeoutOrNull(1500L) { AccountManager.refreshCloudHistory() }
                     val hist = LocalStore.historyFor(series.id)
                     val cached = player.cachedDetail(series.id)
                     if (cached != null) {

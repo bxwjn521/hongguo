@@ -219,6 +219,7 @@ private fun LandscapeHomeInfoPanel(
     var loadedDetail by remember(series?.id) { mutableStateOf<Detail?>(null) }
     LaunchedEffect(series?.id, currentDetail?.episodes?.size) {
         val s = series ?: return@LaunchedEffect
+        kotlinx.coroutines.withTimeoutOrNull(1500L) { AccountManager.refreshCloudHistory() }
         val known = currentDetail
         if (known != null && known.episodes.size > 1) {
             loadedDetail = known

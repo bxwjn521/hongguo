@@ -1456,6 +1456,7 @@ fun DetailScreen(
             detail = d
             player.rememberDetail(d.series, d)
             LocalStore.touchSeries(d.series)
+            kotlinx.coroutines.withTimeoutOrNull(2500L) { AccountManager.refreshCloudHistory() }
             val resumeIdx = LocalStore.historyFor(series.id)?.episodeIndex?.coerceIn(0, (d.episodes.size - 1).coerceAtLeast(0)) ?: 0
             if (d.episodes.isNotEmpty()) player.prefetchEpisode(d.series, d, resumeIdx)
             val relatedRows = runCatching {

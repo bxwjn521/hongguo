@@ -198,14 +198,32 @@ object LocalStore {
             val idx = reservations.indexOfFirst { it.series.id == s.id }
             if (idx >= 0) reservations[idx] = reservations[idx].copy(series = s) else reservations.add(0, SavedDrama(s, now))
         }
-        for (h in historyIn.sortedBy { it.updatedAt }) {
+        mergeCloudHistoryInternal(historyIn)
+        save()
+    }
+
+    /** 合并云端历史（只在新于本机记录时覆盖）；用于跨端续播前刷新最新进度。 */
+    fun mergeCloudHistory(historyIn: List<com.hongguotv.core.CloudProgress>) {
+        mergeCloudHistoryInternal(historyIn)
+        save()
+    }
+
+    private fun mergeCloudHistoryInternal(historyIn: List<com.hongguotv.core.CloudProgress>) {
+        if (historyIn.isEmpty()) return
+        for (h in historyIn) {
             val idx = history.indexOfFirst { it.series.id == h.series.id }
+            // 云端记录只有比本机更新时才覆盖，避免用旧云端进度盖掉尚未上传的新进度
+            if (idx >= 0 && history[idx].addedAt >= h.updatedAt) continue
             if (idx >= 0) history.removeAt(idx)
             val cleanSeries = if (h.series.officialBadge.isNotBlank()) h.series.copy(officialBadge = "") else h.series
-            history.add(0, SavedDrama(cleanSeries, h.updatedAt, h.episodeIndex, h.position))
+            history.add(SavedDrama(cleanSeries, h.updatedAt, h.episodeIndex, h.position))
         }
         while (history.size > 1000) history.removeAt(history.lastIndex)
-        save()
+        val sorted = history.sortedByDescending { it.addedAt }
+        if (sorted.indices.any { sorted[it] != history[it] }) {
+            history.clear()
+            history.addAll(sorted)
+        }
     }
 
     fun addSearchHistory(keyword: String) {
