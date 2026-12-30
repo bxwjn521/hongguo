@@ -5379,6 +5379,7 @@ const app = createApp({
         activeEpisodes.value = presetEpisodes;
         loadingSeries.value = false;
         activeEpisodeIndex.value = targetIndex;
+        markWatchedThrough(targetIndex);
         const groups = episodeGroups.value;
         currentGroup.value = groups.find(g => targetIndex >= g.start && targetIndex <= g.end) || groups[0] || { start: 1, end: 30 };
         pendingResumeSec = resumeSec;
@@ -5439,6 +5440,7 @@ const app = createApp({
         if (fastStarted) {
           // 只补齐详情元数据；不打断当前已经开始的播放/已切换的集数
           const currentIndex = activeEpisodeIndex.value;
+          markWatchedThrough(currentIndex);
           const detailedEpisodes = normalizedEpisodes(detail.episodes);
           if (detailedEpisodes.some(ep => ep.vid_index === currentIndex)) activeEpisodes.value = detailedEpisodes;
           loadComments();
@@ -5480,6 +5482,7 @@ const app = createApp({
           resumeSec = 0;
         }
         activeEpisodeIndex.value = targetIndex;
+        markWatchedThrough(targetIndex);
         showEpisodeOsd();
         resetStallWatchdog();
         loadDanmaku();
@@ -5789,7 +5792,7 @@ const app = createApp({
       loadComments();
       startDanmakuAnimation();
       danmakuEngine?.play?.();
-      markWatched(activeEpisodeIndex.value);
+      markWatchedThrough(activeEpisodeIndex.value);
       if (navigator.mediaSession) navigator.mediaSession.playbackState = 'playing';
       isBuffering.value = false;
       notePlaybackProgress();
@@ -6195,6 +6198,19 @@ const app = createApp({
         watchedMap.value.set(sid, new Set());
       }
       watchedMap.value.get(sid).add(index);
+    }
+
+    // 已播放到第 index 集后，1..index 集在选集中灰显（仍可点击播放）
+    function markWatchedThrough(index) {
+      if (!activeSeries.value) return;
+      const max = Number(index) || 0;
+      if (max <= 0) return;
+      const sid = activeSeries.value.series_id;
+      const next = new Set(watchedMap.value.get(sid) || []);
+      for (let i = 1; i <= max; i++) next.add(i);
+      const map = new Map(watchedMap.value);
+      map.set(sid, next);
+      watchedMap.value = map;
     }
 
     function isEpisodeWatched(index) {
