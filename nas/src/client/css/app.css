@@ -3350,6 +3350,7 @@ html.platform-win .header-right::after {
 .danmaku-panel-header { margin-bottom: 16px; }
 .danmaku-panel-row { margin-top: 12px; font-size: 12px; white-space: nowrap; }
 .danmaku-switch, .danmaku-row-options button { border: 1px solid var(--border-color); border-radius: 5px; padding: 4px 8px; background: #282b36; color: var(--text-dim); cursor: pointer; }
+.danmaku-row-options button { touch-action: manipulation; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
 .danmaku-switch.active, .danmaku-row-options button.active {
   color: #ffffff;
   border-color: #ffffff;

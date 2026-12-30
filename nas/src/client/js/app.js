@@ -808,6 +808,29 @@ const app = createApp({
       danmakuOpacity.value = percent / 100;
       savePreferences({ danmakuOpacity: danmakuOpacity.value });
     }
+    // 弹幕设置按钮长按连续调整：按下立即生效，350ms 后每 100ms 重复一次。
+    const DANMAKU_HOLD_DELAY_MS = 350;
+    const DANMAKU_HOLD_INTERVAL_MS = 100;
+    let danmakuHoldDelayTimer = null;
+    let danmakuHoldIntervalTimer = null;
+    function stopDanmakuHold() {
+      if (danmakuHoldDelayTimer) { clearTimeout(danmakuHoldDelayTimer); danmakuHoldDelayTimer = null; }
+      if (danmakuHoldIntervalTimer) { clearInterval(danmakuHoldIntervalTimer); danmakuHoldIntervalTimer = null; }
+    }
+    function startDanmakuHold(action) {
+      stopDanmakuHold();
+      if (typeof action !== 'function') return;
+      action();
+      danmakuHoldDelayTimer = setTimeout(() => {
+        danmakuHoldDelayTimer = null;
+        danmakuHoldIntervalTimer = setInterval(action, DANMAKU_HOLD_INTERVAL_MS);
+      }, DANMAKU_HOLD_DELAY_MS);
+    }
+    function handleDanmakuStepClick(event, action) {
+      // 指针单击/长按已在 pointerdown 中处理，这里只补充键盘触发的 click（detail 为 0）。
+      if (event && Number(event.detail) > 0) return;
+      if (typeof action === 'function') action();
+    }
     watch(danmakuScrollSeconds, () => {
       if (danmakuEngine && danmakuLayer.value?.offsetWidth) danmakuEngine.speed = danmakuSpeedForWidth(danmakuLayer.value.offsetWidth);
     });
@@ -6587,6 +6610,9 @@ const app = createApp({
       if (AUTO_FLOW_TABS.includes(currentTab.value)) startAutoFlow(currentTab.value);
       else loadCatalog();
       window.addEventListener('keydown', handleKeyDown);
+      window.addEventListener('pointerup', stopDanmakuHold, true);
+      window.addEventListener('pointercancel', stopDanmakuHold, true);
+      window.addEventListener('blur', stopDanmakuHold);
       window.addEventListener('pointerup', handleGlobalMouseBack, true);
       window.addEventListener('mouseup', handleGlobalMouseBack, true);
       window.addEventListener('auxclick', handleGlobalMouseBack, true);
@@ -6660,6 +6686,10 @@ const app = createApp({
       clearInterval(stallCheckTimer);
       stopDanmakuAnimation();
       window.removeEventListener('keydown', handleKeyDown);
+      stopDanmakuHold();
+      window.removeEventListener('pointerup', stopDanmakuHold, true);
+      window.removeEventListener('pointercancel', stopDanmakuHold, true);
+      window.removeEventListener('blur', stopDanmakuHold);
       window.removeEventListener('pointerup', handleGlobalMouseBack, true);
       window.removeEventListener('mouseup', handleGlobalMouseBack, true);
       window.removeEventListener('auxclick', handleGlobalMouseBack, true);
@@ -6690,7 +6720,7 @@ const app = createApp({
     });
 
     return {
-      savePreferences, danmakuEnabled, showDanmakuSettings, danmakuRows, danmakuOpacity, danmakuOpacityPercent, danmakuScrollSeconds, danmakuFontSize, danmakuLineHeight, danmakuLayerHeight, updateDanmakuScrollSeconds, updateDanmakuFontSize, updateDanmakuRows, updateDanmakuOpacityPercent, danmakuLikesPriority, prioritizeDanmakuItems, danmakuItems, handleDanmakuHoverStart, handleDanmakuHoverEnd, buildCommentDanmakuItems, commentTextToDanmakuText, estimateDanmakuWidth, calculateRequiredGap, danmakuStatus, danmakuLayer, danmakuColor, toggleDanmaku, loadDanmaku,
+      savePreferences, danmakuEnabled, showDanmakuSettings, danmakuRows, danmakuOpacity, danmakuOpacityPercent, danmakuScrollSeconds, danmakuFontSize, danmakuLineHeight, danmakuLayerHeight, updateDanmakuScrollSeconds, updateDanmakuFontSize, updateDanmakuRows, updateDanmakuOpacityPercent, startDanmakuHold, stopDanmakuHold, handleDanmakuStepClick, danmakuLikesPriority, prioritizeDanmakuItems, danmakuItems, handleDanmakuHoverStart, handleDanmakuHoverEnd, buildCommentDanmakuItems, commentTextToDanmakuText, estimateDanmakuWidth, calculateRequiredGap, danmakuStatus, danmakuLayer, danmakuColor, toggleDanmaku, loadDanmaku,
       showClock, showNetSpeed, showHomeIntro, showHomeEpisodeInfo, showAccount, clockText, netSpeedBps, toggleDisplaySetting,
       toastText, osdMessage, episodeOsd, showEpisodeOsd, canSaveFrames, sidebarOpen, isScrubbing, previewTime, previewPercent, showPreview,
       isFullscreen, isControlsHidden, resetControlsTimer, clearControlsTimer, setControlsHidden, handleWindowMouseMove,
