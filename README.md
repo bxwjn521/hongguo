@@ -69,3 +69,18 @@ gradle :app:assembleDebug
 - 平板端：后续使用 `tablet-vX.Y.Z`。
 
 NAS 更新清单 `latest.json` 与 `latest.json.sig` 作为对应 `nas-vX.Y.Z` Release 的资产上传；TV 更新清单 `latest.json` 作为对应 `tv-vX.Y.Z` Release 的资产上传。
+
+### 网页端下载清单 `downloads.json`
+
+仓库根目录的 `downloads.json` 维护 TV / 手机 / 平板三端最新安装包信息（版本号、tag、apkUrl、sha256、更新说明、发布时间），NAS 网页端“软件下载”直接读取该文件生成固定下载地址与二维码，不依赖 GitHub Releases API。
+
+每次发布三端新安装包后，同步更新对应端条目并推送：
+
+```bash
+python3 nas/tools/update_downloads.py \
+  --platform phone --version 0.1.5 --tag phone-v0.1.5 --version-code 6 \
+  --apk /path/to/Hongguo-Phone-v0.1.5.apk \
+  --notes "更新说明" --publish
+```
+
+`--platform` 可选 `tv` / `phone` / `tablet`；脚本会读取远端最新的 `downloads.json` 作为基础，只更新指定端，保留其他端条目。
