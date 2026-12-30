@@ -24,6 +24,10 @@ import java.security.KeyStore
 import java.util.concurrent.Executors
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 
 private class LocalAccountStore(context: Context) {
@@ -80,6 +84,11 @@ object AccountManager {
     private var currentLogin: PhoneLogin? = null
     @Volatile
     private var credentials: AccountCredentials? = null
+    private val cloudHistoryMutex = Mutex()
+    @Volatile
+    private var cachedCloudHistory: List<CloudProgress> = emptyList()
+    @Volatile
+    private var cloudHistorySyncedAt = 0L
 
     var signedIn by mutableStateOf(false)
         private set
@@ -139,6 +148,8 @@ object AccountManager {
         signedIn = true
         profile = p
         statusMessage = ""
+        cachedCloudHistory = emptyList()
+        cloudHistorySyncedAt = 0L
         // 未登录期间积攒的本地历史在登录后直接删除，不与云端历史合并
         Handler(Looper.getMainLooper()).post { LocalStore.clearHistory() }
         runCatching { syncCloudToLocal(creds) }
@@ -152,7 +163,12 @@ object AccountManager {
             val fav = runCatching { cloud.favorites(creds) }.getOrNull().orEmpty().map { it.series }
             val res = runCatching { cloud.reservations(creds, false) }.getOrNull().orEmpty().map { it.series } +
                 runCatching { cloud.reservations(creds, true) }.getOrNull().orEmpty().map { it.series }
-            val hist = runCatching { cloud.history(creds) }.getOrNull().orEmpty()
+            val histResult = runCatching { cloud.history(creds) }
+            val hist = histResult.getOrNull().orEmpty()
+            if (histResult.isSuccess) {
+                cachedCloudHistory = hist
+                cloudHistorySyncedAt = android.os.SystemClock.elapsedRealtime()
+            }
             // LocalStore 使用 Compose SnapshotStateList，必须在主线程合并，避免后台同步与首页读取并发导致
             // ConcurrentModificationException 闪退
             Handler(Looper.getMainLooper()).post {
@@ -168,7 +184,34 @@ object AccountManager {
         profile = null
         signedIn = false
         statusMessage = ""
+        cachedCloudHistory = emptyList()
+        cloudHistorySyncedAt = 0L
         store?.clear()
+    }
+
+    /**
+     * 拉取云端观看历史并合并到本机（只在新于本机记录时覆盖），返回云端历史列表。
+     * 用于同一账号跨端续播：其它端更新云端进度后，本机打开剧集能直接定位到对应集数。
+     */
+    suspend fun refreshCloudHistory(force: Boolean = false): List<CloudProgress> {
+        credentials ?: return emptyList()
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (!force && cloudHistorySyncedAt != 0L && now - cloudHistorySyncedAt < 10_000L) return cachedCloudHistory
+        return cloudHistoryMutex.withLock {
+            val active = credentials ?: return@withLock emptyList()
+            val now2 = android.os.SystemClock.elapsedRealtime()
+            if (!force && cloudHistorySyncedAt != 0L && now2 - cloudHistorySyncedAt < 10_000L) return@withLock cachedCloudHistory
+            val hist = withContext(Dispatchers.IO) {
+                runCatching { cloud.history(active) }.getOrNull()
+            } ?: return@withLock cachedCloudHistory
+            if (credentials != active) return@withLock cachedCloudHistory
+            withContext(Dispatchers.Main) {
+                LocalStore.mergeCloudHistory(hist)
+            }
+            cachedCloudHistory = hist
+            cloudHistorySyncedAt = android.os.SystemClock.elapsedRealtime()
+            hist
+        }
     }
 
     fun onFavoriteChanged(series: Series, add: Boolean) {

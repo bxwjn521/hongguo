@@ -64,6 +64,7 @@ import com.hongguotv.core.PlaybackDeviceSession
 import com.hongguotv.core.Series
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import android.widget.Toast
@@ -149,6 +150,9 @@ private fun PhoneApp(debugScreen: String? = null) {
                     if (resumeOnForeground) {
                         resumeOnForeground = false
                         player.resumeFromBackground()
+                    }
+                    scope.launch {
+                        kotlinx.coroutines.withTimeoutOrNull(2500L) { AccountManager.refreshCloudHistory() }
                     }
                 }
                 else -> Unit
@@ -394,11 +398,15 @@ private fun PhoneApp(debugScreen: String? = null) {
         val entry = screen
         if (fromSearch) showSearch = false
         scope.launch {
+            val cloudRefresh = async {
+                kotlinx.coroutines.withTimeoutOrNull(2500L) { AccountManager.refreshCloudHistory() }
+            }
             val detail = DownloadManager.cachedDetail(series.id)
                 ?: player.cachedDetail(series.id)
                 ?: runCatching {
                     withContext(Dispatchers.IO) { repository.detail(series) }
                 }.getOrNull()
+            cloudRefresh.await()
             openingPlayer = false
             if (detail == null || detail.episodes.isEmpty()) {
                 Toast.makeText(context, "剧集加载失败，请稍后重试", Toast.LENGTH_SHORT).show()

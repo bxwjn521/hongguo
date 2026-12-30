@@ -1764,6 +1764,7 @@ fun PlayerScreen(
                                     player.rememberDetail(target, detail)
                                     player.setPlayQueue({ emptyList() }, target.id)
                                     player.playContext = PlayContext.PLAYER
+                                    kotlinx.coroutines.withTimeoutOrNull(2000L) { AccountManager.refreshCloudHistory() }
                                     val hist = LocalStore.historyFor(target.id)
                                     val idx = hist?.episodeIndex
                                         ?.coerceIn(0, (detail.episodes.size - 1).coerceAtLeast(0)) ?: 0
@@ -2417,6 +2418,7 @@ private fun PanelContent(
                                                 // 手动选择相关剧集后按单剧处理，播完不自动顺着相关剧集/同IP连播
                                                 player.setPlayQueue({ emptyList() }, target.id)
                                                 player.playContext = PlayContext.PLAYER
+                                                kotlinx.coroutines.withTimeoutOrNull(2000L) { AccountManager.refreshCloudHistory() }
                                                 val hist = LocalStore.historyFor(target.id)
                                                 val idx = hist?.episodeIndex
                                                     ?.coerceIn(0, (detail.episodes.size - 1).coerceAtLeast(0)) ?: 0
