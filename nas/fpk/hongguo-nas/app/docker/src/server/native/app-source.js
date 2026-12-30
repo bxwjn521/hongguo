@@ -482,10 +482,12 @@ function signedSearchRequest({ keyword, page = 1, cursor = null, identity, tabTy
 const metadataDevice = { ...DEVICE, version_code: '73532', version_name: '7.3.5.32', manifest_version_code: '73532',
     update_version_code: '73532', pv_player: '73532', iid: localId(), device_id: localId() };
 function signedMetadataRequest(apiPath, values = {}, payload = null, options = {}) {
-    if (!['/reading/distribution/category/landpage/v/', '/reading/bookapi/bookmall/cell/change/v',
+    const supportedPath = ['/reading/distribution/category/landpage/v/', '/reading/bookapi/bookmall/cell/change/v',
         '/reading/bookapi/bookmall/tab/v1/', '/reading/bookapi/bookmall/cell/change/v1/',
         '/novel/player/album_detail/v1/', '/reading/bookapi/plan/v',
-        '/reading/user/celebrity/homepage/v1/', '/reading/user/celebrity/works/v1/'].includes(apiPath)) {
+        '/reading/user/celebrity/homepage/v1/', '/reading/user/celebrity/works/v1/'].includes(apiPath)
+        || /^\/novel\/commentapi\/user\/profile\/\d{5,30}\/v1\/$/.test(apiPath);
+    if (!supportedPath) {
         throw new Error('不支持的 App 目录接口');
     }
     const host = String(options?.host || 'api5-normal-sinfonlineb.fqnovel.com');

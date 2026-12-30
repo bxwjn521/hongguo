@@ -261,6 +261,13 @@ class DramaService {
   }
 
   /**
+   * 获取角色榜虚拟角色的参演短剧作品
+   */
+  async getCharacterWorks(characterId) {
+    return hgActor.fetchCharacterWorks(characterId);
+  }
+
+  /**
    * 搜索联想词（遥控器输入选词）
    */
   async suggest(keyword) {

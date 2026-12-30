@@ -12,7 +12,8 @@ const {
   clearWorksCache,
   fetchActorRankings,
   fetchActorDetail,
-  fetchActorWorks
+  fetchActorWorks,
+  fetchCharacterWorks
 } = require('../../src/server/native/hongguo-actor');
 const dramaService = require('../../src/server/services/dramaService');
 const { startServer } = require('../../src/server/index');
@@ -593,4 +594,31 @@ test('actor REST API endpoints return JSON and handle invalid parameters', async
   } finally {
     server.close();
   }
+});
+
+test('fetchCharacterWorks parses character profile出演短剧 list', async () => {
+  const result = await fetchCharacterWorks('1215418799502275', {
+    request: async () => ({
+      code: 0,
+      data: {
+        data_list: [
+          {
+            video: {
+              video_id: '7717682679008742424',
+              common: { title: '公路求生榜一第四季', cover: '', intro: '剧情简介' },
+              expand: { episode_cnt: 191, sub_title_list: [{ text: '奇幻' }, { text: '191集' }] }
+            }
+          },
+          { video: { video_id: 'bad', common: { title: '忽略' } } }
+        ]
+      }
+    })
+  });
+  assert.equal(result.success, true);
+  assert.equal(result.character_id, '1215418799502275');
+  assert.equal(result.works.length, 1);
+  assert.equal(result.works[0].series_id, '7717682679008742424');
+  assert.equal(result.works[0].series_title, '公路求生榜一第四季');
+  assert.equal(result.works[0].episode_count, 191);
+  assert.equal(result.works[0].description, '剧情简介');
 });

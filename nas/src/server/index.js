@@ -1639,6 +1639,19 @@ app.get('/api/actors/:actorId/works', async (req, res) => {
 });
 
 /**
+ * 10.1 角色榜虚拟角色的参演短剧作品列表
+ */
+app.get('/api/characters/:characterId/works', async (req, res) => {
+  try {
+    const { characterId } = req.params;
+    const data = await dramaService.getCharacterWorks(characterId);
+    res.json(data);
+  } catch (err) {
+    sendApiError(res, err);
+  }
+});
+
+/**
  * 11. 前端播放器核心事件/报错上报日志接口
  */
 app.post('/api/client-log', (req, res) => {

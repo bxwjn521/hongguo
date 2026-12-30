@@ -273,6 +273,65 @@ function parseWorksPayload(payload, cleanId, { reqOffset = 0, reqCount = 20 } = 
 }
 
 /**
+ * 获取角色榜虚拟角色的参演短剧：读取角色主页“出演短剧”列表。
+ */
+async function fetchCharacterWorks(characterId, { count = 50, request = defaultRequest } = {}) {
+  const cleanId = String(characterId || '').trim();
+  if (!/^\d{5,30}$/.test(cleanId)) {
+    throw actorError('无效的角色 ID', 'CHARACTER_ID_INVALID', 400);
+  }
+  const reqCount = Math.max(1, Math.min(50, parseInt(count, 10) || 50));
+  const signed = signedMetadataRequest(`/novel/commentapi/user/profile/${cleanId}/v1/`, {
+    tab_type: '0',
+    sub_tab_type: '0',
+    profile_user_type: '1',
+    count: String(reqCount),
+    cursor: '0',
+    sort: '0',
+    is_video_tab_comment: '1'
+  }, null, { host: 'api5-normal-lq.fqnovel.com' });
+  const payload = await request(signed, Date.now() + TIMEOUT_MS);
+  if (!payload || Number(payload.code) !== 0) {
+    throw actorError(payload?.message || '获取角色作品失败', 'ACTOR_UPSTREAM_ERROR', 502);
+  }
+  const rows = Array.isArray(payload.data?.data_list) ? payload.data.data_list : [];
+  const works = [];
+  const seen = new Set();
+  for (const item of rows) {
+    const video = item?.video;
+    const common = video?.common;
+    if (!video || !common) continue;
+    const seriesId = String(video.video_id || '').trim();
+    const title = cleanTitle(common.title || '');
+    if (!/^\d{6,30}$/.test(seriesId) || !title || seen.has(seriesId)) continue;
+    seen.add(seriesId);
+    const expand = video.expand || {};
+    const tags = (Array.isArray(expand.sub_title_list) ? expand.sub_title_list : [])
+      .map(entry => cleanTitle(entry?.text || ''))
+      .filter(Boolean);
+    const episodeCount = Number(expand.episode_cnt) || extractEpisodeCount(tags.find(t => /\d+\s*集/.test(t)) || '');
+    works.push({
+      series_id: seriesId,
+      series_title: title,
+      cover: catalogCover(common.cover || ''),
+      episode_count: episodeCount,
+      sub_title: tags.filter(tag => !tag.includes('集')).join(' · '),
+      description: cleanTitle(common.intro || ''),
+      source: 'hongguo'
+    });
+  }
+  return {
+    success: true,
+    character_id: cleanId,
+    works,
+    total_count: works.length,
+    has_more: false,
+    offset: 0,
+    count: reqCount
+  };
+}
+
+/**
  * 获取剧星榜（演员排行榜）
  * 严格按照分页会话链条递增推进，过期自动从第 1 页顺序重构游标，杜绝乱序与跳页标号错误。
  * @param {Object} [options]
@@ -599,6 +658,7 @@ module.exports = {
   fetchActorRankings,
   fetchActorDetail,
   fetchActorWorks,
+  fetchCharacterWorks,
   parseRankingPayload,
   parseDetailPayload,
   parseWorksPayload,
