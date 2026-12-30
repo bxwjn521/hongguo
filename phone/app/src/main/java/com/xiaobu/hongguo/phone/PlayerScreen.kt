@@ -533,10 +533,11 @@ fun PlayerScreen(
                         if (early == 0) {
                             lockedChromeVisible = !lockedChromeVisible
                             interactionTick++
+                            return@awaitEachGesture
                         }
-                        return@awaitEachGesture
-                    }
-                    if (early == 0) {
+                        // 锁定状态：保留长按 3 倍速快进与上下滑锁定/解锁倍速，禁用手势切集和拖动进度条。
+                        if (early != null) return@awaitEachGesture
+                    } else if (early == 0) {
                         if (rotateMode == 0) {
                             player.togglePlay()
                             return@awaitEachGesture
@@ -603,7 +604,7 @@ fun PlayerScreen(
                                 Toast.makeText(context, "已恢复 1.0 倍速", Toast.LENGTH_SHORT).show()
                             }
                         }
-                        if (!scrubbing && !verticalLocked &&
+                        if (!scrubbing && !verticalLocked && !(landscapeMode && locked) &&
                             kotlin.math.abs(dxNow) > viewConfiguration.touchSlop
                         ) {
                             scrubbing = true
