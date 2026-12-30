@@ -348,54 +348,6 @@ private fun PhoneApp(debugScreen: String? = null) {
         }
     }
 
-    fun startPlayerDrag(dx: Float) {
-        if (screen !is PhoneScreen.Player || showSearch) {
-            playerDragX = 0f
-            return
-        }
-        cancelDragAnim()
-        playerDragX = dx.coerceIn(0f, widthPx)
-    }
-
-    fun endPlayerDrag(totalDx: Float, velocity: Float) {
-        if (screen !is PhoneScreen.Player) return
-        val cur = playerDragX
-        val shouldExit = cur > 0f && (cur >= widthPx * 0.22f || velocity >= 2000f)
-        cancelDragAnim()
-        if (shouldExit) {
-            dragAnimJob = scope.launch {
-                animate(cur, widthPx, animationSpec = tween(180, easing = FastOutSlowInEasing)) { v, _ ->
-                    playerDragX = v
-                }
-                playerDragX = 0f
-                exitPlayer()
-            }
-        } else {
-            dragAnimJob = scope.launch {
-                animate(cur, 0f, animationSpec = tween(180, easing = FastOutSlowInEasing)) { v, _ ->
-                    playerDragX = v
-                }
-                playerDragX = 0f
-                player.playContext = PlayContext.PLAYER
-                player.homeUpcomingProvider = null
-            }
-        }
-    }
-
-    fun cancelPlayerDrag() {
-        val cur = playerDragX
-        if (cur == 0f) return
-        cancelDragAnim()
-        dragAnimJob = scope.launch {
-            animate(cur, 0f, animationSpec = tween(180, easing = FastOutSlowInEasing)) { v, _ ->
-                playerDragX = v
-            }
-            playerDragX = 0f
-            player.playContext = PlayContext.PLAYER
-            player.homeUpcomingProvider = null
-        }
-    }
-
     fun openPlayerAnimated(series: Series, detail: Detail, index: Int) {
         manualOrientation = null
         homeCommentsFor = null
@@ -622,10 +574,7 @@ private fun PhoneApp(debugScreen: String? = null) {
                     manualBaseRotation = activity?.windowManager?.defaultDisplay?.rotation ?: 0
                     manualOrientation = target
                     runCatching { activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LOCKED }
-                },
-                onSwipeBackDrag = { startPlayerDrag(it) },
-                onSwipeBackEnd = { dx, v -> endPlayerDrag(dx, v) },
-                onSwipeBackCancel = { cancelPlayerDrag() }
+                }
             )
             }
         }
@@ -641,9 +590,6 @@ private fun PhoneApp(debugScreen: String? = null) {
                     tabletLandscape = landscapeLayout,
                     manualOrientation = false,
                     onBack = {},
-                    onSwipeBackDrag = {},
-                    onSwipeBackEnd = { _, _ -> },
-                    onSwipeBackCancel = {}
                 )
             }
         }
@@ -779,9 +725,6 @@ private fun PlayerEntry(
     manualOrientation: Boolean = false,
     onBack: () -> Unit,
     onSwitchOrientation: (Int) -> Unit = {},
-    onSwipeBackDrag: (Float) -> Unit = {},
-    onSwipeBackEnd: (Float, Float) -> Unit = { _, _ -> onBack() },
-    onSwipeBackCancel: () -> Unit = {},
 ) {
     LaunchedEffect(screen) {
         if (player.currentSeries?.id != screen.series.id || player.currentVid != screen.detail.episodes.getOrNull(screen.episodeIndex)) {
@@ -794,9 +737,6 @@ private fun PlayerEntry(
     PlayerScreen(
         player = player,
         onBack = onBack,
-        onSwipeBackDrag = onSwipeBackDrag,
-        onSwipeBackEnd = onSwipeBackEnd,
-        onSwipeBackCancel = onSwipeBackCancel,
         tabletLandscape = tabletLandscape,
         manualOrientation = manualOrientation,
         onSwitchOrientation = onSwitchOrientation
