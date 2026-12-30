@@ -96,6 +96,7 @@ import com.hongguotv.core.RankingMeta
 import com.hongguotv.core.RankPersonItem
 import com.hongguotv.core.RankSnapshot
 import com.hongguotv.core.Series
+import com.hongguotv.core.formatCount
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -1481,6 +1482,7 @@ fun DetailScreen(
     onOpenSeries: (Series) -> Unit,
     onPlay: (Series, Detail, Int) -> Unit,
 ) {
+    val context = LocalContext.current
     var detail by remember { mutableStateOf<Detail?>(null) }
     var related by remember { mutableStateOf<List<RelatedWork>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
@@ -1517,6 +1519,11 @@ fun DetailScreen(
     val watchedThrough = history?.episodeIndex ?: -1
     val favorite = LocalStore.isFavorite(series.id)
     val reserved = LocalStore.isReserved(series.id)
+    var likeCount by remember(series.id) { mutableStateOf(0L) }
+    var favoriteCount by remember(series.id) { mutableStateOf(0L) }
+    LaunchedEffect(series.id, d?.likeCount) { likeCount = d?.likeCount ?: 0L }
+    LaunchedEffect(series.id, d?.favoriteCount) { favoriteCount = d?.favoriteCount ?: 0L }
+    val liked = series.id in AccountManager.likedIds
 
     LazyVerticalGrid(
         columns = GridCells.Fixed(adaptiveGridColumns(portrait = 5, landscape = 8)),
@@ -1576,10 +1583,40 @@ fun DetailScreen(
                         }
                         Spacer(Modifier.height(10.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            PillButton(if (favorite) "已收藏" else "收藏") {
+                            PillButton(
+                                text = if (favoriteCount > 0) formatCount(favoriteCount) else "收藏",
+                                leading = { FavoriteActionIcon(favorite, 18.dp) },
+                            ) {
                                 val was = LocalStore.isFavorite(display.id)
+                                val target = !was
                                 LocalStore.toggleFavorite(display)
-                                AccountManager.onFavoriteChanged(display, !was)
+                                favoriteCount = (favoriteCount + if (target) 1L else -1L).coerceAtLeast(0L)
+                                AccountManager.onFavoriteChanged(display, target)
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(CardBg)
+                                    .clickable {
+                                        if (!AccountManager.signedIn) {
+                                            android.widget.Toast.makeText(context, "请先登录", android.widget.Toast.LENGTH_SHORT).show()
+                                        } else {
+                                            val target = !liked
+                                            likeCount = (likeCount + if (target) 1L else -1L).coerceAtLeast(0L)
+                                            AccountManager.toggleSeriesLike(display.id, target) { ok, msg ->
+                                                if (!ok) {
+                                                    likeCount = (likeCount + if (target) -1L else 1L).coerceAtLeast(0L)
+                                                    android.widget.Toast.makeText(context, msg ?: "点赞保存失败", android.widget.Toast.LENGTH_SHORT).show()
+                                                }
+                                            }
+                                        }
+                                    }
+                                    .padding(horizontal = 16.dp, vertical = 9.dp)
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    LikeActionIcon(liked, 18.dp)
+                                    Text(if (likeCount > 0) formatCount(likeCount) else "点赞", color = TextMain, fontSize = 14.sp)
+                                }
                             }
                             Box(
                                 modifier = Modifier

@@ -49,6 +49,7 @@ import coil.compose.AsyncImage
 import com.hongguotv.core.AppCommentPages
 import com.hongguotv.core.Detail
 import com.hongguotv.core.Series
+import com.hongguotv.core.formatCount
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -171,7 +172,7 @@ private fun LandscapeHomeCommentsPanel(
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
             Text(
-                if (total > 0) "${total}条评论" else "评论",
+                if (total > 0) "${formatCount(total)}条评论" else "评论",
                 color = TextMain,
                 fontSize = 18.sp,
                 fontWeight = FontWeight.Bold,
@@ -235,6 +236,10 @@ private fun LandscapeHomeInfoPanel(
         if (fetched != null && fetched.episodes.isNotEmpty()) loadedDetail = fetched
     }
     val detail = loadedDetail?.takeIf { it.series.id == series?.id } ?: currentDetail
+    var likeCount by remember(series?.id) { mutableStateOf(0L) }
+    var favoriteCount by remember(series?.id) { mutableStateOf(0L) }
+    LaunchedEffect(series?.id, detail?.likeCount) { likeCount = detail?.likeCount ?: 0L }
+    LaunchedEffect(series?.id, detail?.favoriteCount) { favoriteCount = detail?.favoriteCount ?: 0L }
     var commentTotal by remember(series?.id) { mutableStateOf(0L) }
     LaunchedEffect(series?.id, detail?.episodes?.firstOrNull()) {
         val target = series ?: return@LaunchedEffect
@@ -352,7 +357,7 @@ private fun LandscapeHomeInfoPanel(
                             .padding(horizontal = 16.dp, vertical = 9.dp)
                     ) {
                         Text(
-                            if (commentTotal > 0) "评论 $commentTotal" else "评论",
+                            if (commentTotal > 0) "评论 ${formatCount(commentTotal)}" else "评论",
                             color = TextMain,
                             fontSize = 13.sp
                         )
@@ -365,13 +370,52 @@ private fun LandscapeHomeInfoPanel(
                                 if (!AccountManager.signedIn) {
                                     Toast.makeText(context, "请先登录", Toast.LENGTH_SHORT).show()
                                 } else {
+                                    val target = !fav
                                     LocalStore.toggleFavorite(series)
-                                    AccountManager.onFavoriteChanged(series, !fav)
+                                    favoriteCount = (favoriteCount + if (target) 1L else -1L).coerceAtLeast(0L)
+                                    AccountManager.onFavoriteChanged(series, target)
                                 }
                             }
                             .padding(horizontal = 16.dp, vertical = 9.dp)
                     ) {
-                        Text(if (fav) "已收藏" else "收藏", color = TextMain, fontSize = 13.sp)
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            FavoriteActionIcon(fav, 18.dp)
+                            Text(
+                                if (favoriteCount > 0) formatCount(favoriteCount) else "收藏",
+                                color = if (fav) Color(0xFFFFC107) else TextMain,
+                                fontSize = 13.sp
+                            )
+                        }
+                    }
+                    val liked = series.id in AccountManager.likedIds
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(CardBg)
+                            .clickable {
+                                if (!AccountManager.signedIn) {
+                                    Toast.makeText(context, "请先登录", Toast.LENGTH_SHORT).show()
+                                } else {
+                                    val target = !liked
+                                    likeCount = (likeCount + if (target) 1L else -1L).coerceAtLeast(0L)
+                                    AccountManager.toggleSeriesLike(series.id, target) { ok, msg ->
+                                        if (!ok) {
+                                            likeCount = (likeCount + if (target) -1L else 1L).coerceAtLeast(0L)
+                                            Toast.makeText(context, msg ?: "点赞保存失败", Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
+                                }
+                            }
+                            .padding(horizontal = 16.dp, vertical = 9.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            LikeActionIcon(liked, 18.dp)
+                            Text(
+                                if (likeCount > 0) formatCount(likeCount) else "点赞",
+                                color = if (liked) Color(0xFFFF3B30) else TextMain,
+                                fontSize = 13.sp
+                            )
+                        }
                     }
                 }
             }

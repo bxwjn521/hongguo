@@ -7,6 +7,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -86,6 +87,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.zIndex
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.hongguotv.core.AppCommentPages
@@ -98,6 +100,7 @@ import com.hongguotv.core.RecommendationCursor
 import com.hongguotv.core.RecommendationFeed
 import com.hongguotv.core.Series
 import com.hongguotv.core.TrialHint
+import com.hongguotv.core.formatCount
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -698,7 +701,7 @@ fun HomeFeedScreen(
                         }
                     }
                     Text(
-                        if (commentTotal > 0) "${commentTotal}条评论" else "评论",
+                        if (commentTotal > 0) "${formatCount(commentTotal)}条评论" else "评论",
                         color = Color.White,
                         fontSize = 16.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -1060,10 +1063,16 @@ private fun FeedPageOverlay(
                 )
             }
         }
+        val overlayDetail = player.currentDetail?.takeIf { it.series.id == series.id } ?: player.cachedDetail(series.id)
+        var likeCount by remember(series.id) { mutableStateOf(0L) }
+        var favoriteCount by remember(series.id) { mutableStateOf(0L) }
+        LaunchedEffect(series.id, overlayDetail?.likeCount) { likeCount = overlayDetail?.likeCount ?: 0L }
+        LaunchedEffect(series.id, overlayDetail?.favoriteCount) { favoriteCount = overlayDetail?.favoriteCount ?: 0L }
         if (showOverlay) {
-            // 竖屏右下角竖排操作按钮：观看 / 评论 / 收藏；横屏已移到右侧详情页
+            // 竖屏右下角竖排操作按钮：观看 / 评论 / 收藏 / 点赞；横屏已移到右侧详情页
             if (!landscapePane) {
                 val fav = LocalStore.isFavorite(series.id)
+                val liked = series.id in AccountManager.likedIds
                 Column(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
@@ -1073,15 +1082,31 @@ private fun FeedPageOverlay(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     FeedActionButton("观看", onClick = onOpenPlay) { PlayActionIcon() }
-                    FeedActionButton(if (commentCount > 0) commentCount.toString() else "评论", onClick = onOpenComments) { CommentActionIcon() }
-                    FeedActionButton(if (fav) "已收藏" else "收藏", onClick = {
+                    FeedActionButton(if (commentCount > 0) formatCount(commentCount) else "评论", onClick = onOpenComments) { CommentActionIcon() }
+                    FeedActionButton(if (favoriteCount > 0) formatCount(favoriteCount) else "收藏", onClick = {
                         if (!AccountManager.signedIn) {
                             Toast.makeText(context, "请先登录", Toast.LENGTH_SHORT).show()
                         } else {
+                            val target = !fav
                             LocalStore.toggleFavorite(series)
-                            AccountManager.onFavoriteChanged(series, !fav)
+                            favoriteCount = (favoriteCount + if (target) 1L else -1L).coerceAtLeast(0L)
+                            AccountManager.onFavoriteChanged(series, target)
                         }
                     }) { FavoriteActionIcon(fav) }
+                    FeedActionButton(if (likeCount > 0) formatCount(likeCount) else "点赞", onClick = {
+                        if (!AccountManager.signedIn) {
+                            Toast.makeText(context, "请先登录", Toast.LENGTH_SHORT).show()
+                        } else {
+                            val target = !liked
+                            likeCount = (likeCount + if (target) 1L else -1L).coerceAtLeast(0L)
+                            AccountManager.toggleSeriesLike(series.id, target) { ok, msg ->
+                                if (!ok) {
+                                    likeCount = (likeCount + if (target) -1L else 1L).coerceAtLeast(0L)
+                                    Toast.makeText(context, msg ?: "点赞保存失败", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        }
+                    }) { LikeActionIcon(liked) }
                 }
             }
             // 底部信息与操作（横屏首页画布不显示，信息由右侧面板展示）
@@ -1471,29 +1496,67 @@ internal fun CommentActionIcon() {
     }
 }
 
+internal fun starOutlinePath(w: Float, h: Float): Path {
+    val cx = w * 0.5f
+    val cy = h * 0.5f
+    val outer = minOf(w, h) * 0.48f
+    val inner = outer * 0.42f
+    return Path().apply {
+        for (i in 0 until 10) {
+            val angle = (-90.0 + i * 36.0) * Math.PI / 180.0
+            val radius = if (i % 2 == 0) outer else inner
+            val x = cx + (radius * Math.cos(angle)).toFloat()
+            val y = cy + (radius * Math.sin(angle)).toFloat()
+            if (i == 0) moveTo(x, y) else lineTo(x, y)
+        }
+        close()
+    }
+}
+
+internal fun heartOutlinePath(w: Float, h: Float): Path = Path().apply {
+    moveTo(w * 0.50f, h * 0.86f)
+    cubicTo(w * 0.10f, h * 0.58f, w * 0.06f, h * 0.34f, w * 0.22f, h * 0.20f)
+    cubicTo(w * 0.34f, h * 0.10f, w * 0.46f, h * 0.16f, w * 0.50f, h * 0.28f)
+    cubicTo(w * 0.54f, h * 0.16f, w * 0.66f, h * 0.10f, w * 0.78f, h * 0.20f)
+    cubicTo(w * 0.94f, h * 0.34f, w * 0.90f, h * 0.58f, w * 0.50f, h * 0.86f)
+    close()
+}
+
 @Composable
-internal fun FavoriteActionIcon(filled: Boolean) {
-    Canvas(Modifier.size(34.dp)) {
+internal fun FavoriteActionIcon(filled: Boolean, iconSize: Dp = 34.dp) {
+    Canvas(Modifier.size(iconSize)) {
         val w = size.width
         val h = size.height
-        val p = Path().apply {
-            moveTo(w * 0.50f, h * 0.84f)
-            cubicTo(w * 0.10f, h * 0.56f, w * 0.08f, h * 0.26f, w * 0.30f, h * 0.18f)
-            cubicTo(w * 0.42f, h * 0.13f, w * 0.50f, h * 0.20f, w * 0.50f, h * 0.28f)
-            cubicTo(w * 0.50f, h * 0.20f, w * 0.58f, h * 0.13f, w * 0.70f, h * 0.18f)
-            cubicTo(w * 0.92f, h * 0.26f, w * 0.90f, h * 0.56f, w * 0.50f, h * 0.84f)
-            close()
-        }
+        val p = starOutlinePath(w, h)
         if (filled) {
-            drawPath(p, Color(0xFFFF3B30))
+            drawPath(p, Color(0xFFFFC107))
         } else {
-            drawPath(p, Color.White, style = Stroke(width = w * 0.075f))
+            drawPath(p, Color.White, style = Stroke(width = w * 0.075f, join = StrokeJoin.Round))
         }
     }
 }
 
 @Composable
-fun PillButton(text: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
+internal fun LikeActionIcon(filled: Boolean, iconSize: Dp = 34.dp) {
+    Canvas(Modifier.size(iconSize)) {
+        val w = size.width
+        val h = size.height
+        val p = heartOutlinePath(w, h)
+        if (filled) {
+            drawPath(p, Color(0xFFFF3B30))
+        } else {
+            drawPath(p, Color.White, style = Stroke(width = w * 0.075f, join = StrokeJoin.Round))
+        }
+    }
+}
+
+@Composable
+fun PillButton(
+    text: String,
+    modifier: Modifier = Modifier,
+    leading: (@Composable () -> Unit)? = null,
+    onClick: () -> Unit,
+) {
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(999.dp))
@@ -1502,7 +1565,10 @@ fun PillButton(text: String, modifier: Modifier = Modifier, onClick: () -> Unit)
             .padding(horizontal = 20.dp, vertical = 9.dp),
         contentAlignment = Alignment.Center
     ) {
-        Text(text, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            if (leading != null) leading()
+            Text(text, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+        }
     }
 }
 
