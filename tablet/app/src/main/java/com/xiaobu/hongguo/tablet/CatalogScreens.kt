@@ -733,6 +733,7 @@ fun MineScreen(player: PhonePlayer, onOpenDetail: (Series, List<Series>) -> Unit
         selectedFavorites = emptySet()
     }
     var showLogin by remember { mutableStateOf(false) }
+    var showLogoutConfirm by remember { mutableStateOf(false) }
     val context = LocalContext.current
     var scannedContent by remember { mutableStateOf<String?>(null) }
     var scanLoading by remember { mutableStateOf(false) }
@@ -875,7 +876,7 @@ fun MineScreen(player: PhonePlayer, onOpenDetail: (Series, List<Series>) -> Unit
                     modifier = Modifier
                         .clip(RoundedCornerShape(999.dp))
                         .background(CardBg)
-                        .clickable { AccountManager.logout() }
+                        .clickable { showLogoutConfirm = true }
                         .padding(horizontal = 12.dp, vertical = 6.dp)
                 )
             }
@@ -906,6 +907,45 @@ fun MineScreen(player: PhonePlayer, onOpenDetail: (Series, List<Series>) -> Unit
                 onDismiss = { scanInfo = null },
                 onConfirmed = { scanInfo = null }
             )
+        }
+        if (showLogoutConfirm) {
+            androidx.compose.ui.window.Dialog(onDismissRequest = { showLogoutConfirm = false }) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(CardBg)
+                        .padding(20.dp)
+                ) {
+                    Text("退出登录", color = TextMain, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(10.dp))
+                    Text("确定退出当前红果账号吗？", color = TextSub, fontSize = 14.sp)
+                    Spacer(Modifier.height(18.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(42.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(AppBgSoft)
+                                .clickable { showLogoutConfirm = false },
+                            contentAlignment = Alignment.Center
+                        ) { Text("取消", color = TextMain, fontSize = 14.sp) }
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(42.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Accent)
+                                .clickable {
+                                    showLogoutConfirm = false
+                                    AccountManager.logout()
+                                },
+                            contentAlignment = Alignment.Center
+                        ) { Text("退出登录", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold) }
+                    }
+                }
+            }
         }
         ChipRow(labels.mapIndexed { i, l -> l to (i == tab) }) { i ->
             val target = when (i) {
