@@ -3,6 +3,9 @@ package com.xiaobu.hongguo.phone
 import android.content.Context
 import android.content.SharedPreferences
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import com.hongguotv.core.Series
 import org.json.JSONArray
 import org.json.JSONObject
@@ -26,6 +29,8 @@ object LocalStore {
     private var pendingFavorites: List<SavedDrama> = emptyList()
     private var pendingReservations: List<SavedDrama> = emptyList()
     private var pendingHistory: List<SavedDrama> = emptyList()
+    private var pendingWatched: String = "{}"
+    private var watchedData by mutableStateOf<Map<String, Map<String, Set<Int>>>>(emptyMap())
     private var pendingDeletedHistory: Set<String> = emptySet()
     private val deletedHistoryIds = mutableSetOf<String>()
 
@@ -47,6 +52,7 @@ object LocalStore {
             if (entry.series.officialBadge.isNotBlank()) entry.copy(series = entry.series.copy(officialBadge = "")) else entry
         }
         history.addAll(cleanedHistory)
+        watchedData = parseWatched(p.getString("watched_sets_v1", "{}").orEmpty())
         p.getStringSet("deleted_history_ids", emptySet())?.let { deletedHistoryIds.addAll(it) }
         if (cleanedHistory != loadedHistory) save()
         runCatching {
@@ -104,6 +110,7 @@ object LocalStore {
             pendingFavorites = favorites.toList()
             pendingReservations = reservations.toList()
             pendingHistory = history.toList()
+            pendingWatched = encodeWatched(watchedData)
             pendingDeletedHistory = deletedHistoryIds.toSet()
             if (saveRunning) {
                 savePending = true
@@ -119,11 +126,13 @@ object LocalStore {
             val fav: List<SavedDrama>
             val res: List<SavedDrama>
             val hist: List<SavedDrama>
+            val watchedText: String
             val deletedHist: Set<String>
             synchronized(saveLock) {
                 fav = pendingFavorites
                 res = pendingReservations
                 hist = pendingHistory
+                watchedText = pendingWatched
                 deletedHist = pendingDeletedHistory
                 savePending = false
             }
@@ -134,6 +143,7 @@ object LocalStore {
                 .putString("favorites", favText)
                 .putString("reservations", resText)
                 .putString("history", histText)
+                .putString("watched_sets_v1", watchedText)
                 .putStringSet("deleted_history_ids", deletedHist)
                 .apply()
             synchronized(saveLock) {
@@ -245,6 +255,140 @@ object LocalStore {
             history.clear()
             history.addAll(sorted)
         }
+    }
+
+
+    // ===== 多端共享已看集合（独立于历史记录存储，集中按红果用户 ID / 未登录空间隔离） =====
+
+    fun currentWatchedOwner(): String {
+        val id = AccountManager.profile?.id?.trim().orEmpty()
+        return if (id.isNotBlank()) "user:$id" else "anon"
+    }
+
+    fun watchedFor(seriesId: String): Set<Int> {
+        val data = watchedData
+        return data[currentWatchedOwner()]?.get(seriesId) ?: emptySet()
+    }
+
+    fun isEpisodeWatched(seriesId: String, episodeNumber: Int): Boolean =
+        episodeNumber > 0 && episodeNumber in watchedFor(seriesId)
+
+    fun markWatched(seriesId: String, episodeNumber: Int): Boolean {
+        if (seriesId.isBlank() || episodeNumber <= 0) return false
+        val owner = currentWatchedOwner()
+        val ownerMap = watchedData[owner].orEmpty()
+        val current = ownerMap[seriesId].orEmpty()
+        if (episodeNumber in current) return false
+        val updatedOwner = ownerMap.toMutableMap()
+        updatedOwner[seriesId] = current + episodeNumber
+        watchedData = watchedData + (owner to updatedOwner)
+        save()
+        return true
+    }
+
+    fun snapshotWatchedForUser(userId: String): Map<String, List<Int>> {
+        val key = "user:${userId.trim()}"
+        if (key == "user:") return emptyMap()
+        return watchedData[key].orEmpty().mapValues { it.value.sorted() }
+    }
+
+    fun mergeWatchedForUser(userId: String, incoming: Map<String, Collection<Int>>): Boolean {
+        val key = "user:${userId.trim()}"
+        if (key == "user:" || incoming.isEmpty()) return false
+        val ownerMap = watchedData[key].orEmpty().toMutableMap()
+        var changed = false
+        for ((sid, indexes) in incoming) {
+            if (sid.isBlank()) continue
+            val valid = indexes.filter { it > 0 }
+            if (valid.isEmpty()) continue
+            val current = ownerMap[sid].orEmpty()
+            val merged = current + valid
+            if (merged != current) {
+                ownerMap[sid] = merged
+                changed = true
+            }
+        }
+        if (!changed) return false
+        watchedData = watchedData + (key to ownerMap)
+        save()
+        return true
+    }
+
+    fun mergeAnonymousWatchedIntoUser(userId: String): Boolean {
+        val key = "user:${userId.trim()}"
+        if (key == "user:") return false
+        val anonMap = watchedData["anon"].orEmpty()
+        if (anonMap.isEmpty()) return false
+        val userMap = watchedData[key].orEmpty().toMutableMap()
+        for ((sid, set) in anonMap) {
+            userMap[sid] = userMap[sid].orEmpty() + set
+        }
+        watchedData = (watchedData - "anon") + (key to userMap)
+        save()
+        return true
+    }
+
+    /** 旧历史记录没有集合：一次性只把当前续播集视为已看。 */
+    fun ensureWatchedMigration() {
+        val p = prefs ?: return
+        if (p.getBoolean("watched_migrated_v1", false)) return
+        val owner = currentWatchedOwner()
+        val ownerMap = watchedData[owner].orEmpty().toMutableMap()
+        var changed = false
+        for (entry in history.toList()) {
+            val sid = entry.series.id
+            val ep = entry.episodeIndex + 1
+            if (sid.isBlank() || ep <= 0) continue
+            val current = ownerMap[sid].orEmpty()
+            if (ep !in current) {
+                ownerMap[sid] = current + ep
+                changed = true
+            }
+        }
+        if (changed) {
+            watchedData = watchedData + (owner to ownerMap)
+            save()
+        }
+        p.edit().putBoolean("watched_migrated_v1", true).apply()
+    }
+
+    private fun parseWatched(raw: String): Map<String, Map<String, Set<Int>>> = runCatching {
+        val root = JSONObject(raw)
+        val result = mutableMapOf<String, Map<String, Set<Int>>>()
+        val owners = root.keys()
+        while (owners.hasNext()) {
+            val owner = owners.next()
+            val obj = root.optJSONObject(owner) ?: continue
+            val seriesMap = mutableMapOf<String, Set<Int>>()
+            val ids = obj.keys()
+            while (ids.hasNext()) {
+                val sid = ids.next()
+                val arr = obj.optJSONArray(sid) ?: continue
+                val set = mutableSetOf<Int>()
+                for (i in 0 until arr.length()) {
+                    val n = arr.optInt(i, 0)
+                    if (n > 0) set.add(n)
+                }
+                if (set.isNotEmpty() && sid.isNotBlank()) seriesMap[sid] = set
+            }
+            if (seriesMap.isNotEmpty()) result[owner] = seriesMap
+        }
+        result
+    }.getOrDefault(emptyMap())
+
+    private fun encodeWatched(data: Map<String, Map<String, Set<Int>>>): String {
+        val root = JSONObject()
+        for ((owner, seriesMap) in data) {
+            val obj = JSONObject()
+            for ((sid, set) in seriesMap) {
+                if (set.isEmpty()) continue
+                val arr = JSONArray()
+                set.sorted().forEach { arr.put(it) }
+                obj.put(sid, arr)
+            }
+            if (obj.length() > 0) root.put(owner, obj)
+        }
+        return root.toString()
     }
 
     fun addSearchHistory(keyword: String) {

@@ -1666,6 +1666,7 @@ fun DetailScreen(
     LaunchedEffect(series.id, retry) {
         loading = true
         error = null
+        WatchSyncManager.scheduleSync()
         try {
             val d = player.cachedDetail(series.id) ?: withContext(Dispatchers.IO) { repository.detail(series) }
             detail = d
@@ -1689,7 +1690,7 @@ fun DetailScreen(
     val d = detail
     val display = d?.series ?: series
     val history = LocalStore.historyFor(series.id)
-    val watchedThrough = history?.episodeIndex ?: -1
+    val watchedSet = LocalStore.watchedFor(series.id)
     val favorite = LocalStore.isFavorite(series.id)
     val reserved = LocalStore.isReserved(series.id)
     var likeCount by remember(series.id) { mutableStateOf(0L) }
@@ -1889,7 +1890,7 @@ fun DetailScreen(
         if (d != null) {
             items(d.episodes.size) { idx ->
                 val active = history?.episodeIndex == idx
-                val watched = !active && idx <= watchedThrough
+                val watched = !active && (idx + 1) in watchedSet
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()

@@ -868,6 +868,9 @@ class PhonePlayer(
         val idx = episodeIndex.coerceIn(0, episodes.size - 1)
         val pos = positionMs.coerceAtLeast(0L)
         LocalStore.recordHistory(series, idx, pos)
+        if (LocalStore.markWatched(series.id, idx + 1)) {
+            WatchSyncManager.scheduleSync()
+        }
         val vid = episodes.getOrNull(idx).orEmpty()
         if (!vid.matches(Regex("[0-9]{1,30}"))) return
         val now = System.currentTimeMillis()

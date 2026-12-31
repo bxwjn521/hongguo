@@ -172,13 +172,16 @@ private fun PhoneApp(debugScreen: String? = null) {
 
     val lifecycleOwner = LocalLifecycleOwner.current
     var resumeOnForeground by remember { mutableStateOf(false) }
+    var appInForeground by remember { mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) }
     DisposableEffect(lifecycleOwner, player) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_PAUSE -> {
+                    appInForeground = false
                     resumeOnForeground = player.pauseForBackground()
                 }
                 Lifecycle.Event.ON_RESUME -> {
+                    appInForeground = true
                     if (resumeOnForeground) {
                         resumeOnForeground = false
                         player.resumeFromBackground()
@@ -186,6 +189,7 @@ private fun PhoneApp(debugScreen: String? = null) {
                     scope.launch {
                         kotlinx.coroutines.withTimeoutOrNull(2500L) { AccountManager.refreshCloudHistory() }
                     }
+                    WatchSyncManager.scheduleSync()
                 }
                 else -> Unit
             }
@@ -193,12 +197,27 @@ private fun PhoneApp(debugScreen: String? = null) {
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
+    // 连接 NAS 后在 App 前台每 5 秒上报一次在线设备信息（串号、设备名、红果昵称和当前播放内容）
+    LaunchedEffect(appInForeground) {
+        if (!appInForeground) return@LaunchedEffect
+        var beats = 0
+        while (appInForeground) {
+            NasPresenceReporter.report(player)
+            if (beats % 6 == 0) WatchSyncManager.scheduleSync()
+            beats++
+            delay(5000)
+        }
+    }
 
     LaunchedEffect(Unit) {
         while (true) {
             delay(250)
             player.tick()
         }
+    }
+
+    LaunchedEffect(Unit) {
+        WatchSyncManager.scheduleSync()
     }
 
     var screen by remember { mutableStateOf<PhoneScreen>(if (debugScreen == "rank") PhoneScreen.Catalog else PhoneScreen.Home) }
