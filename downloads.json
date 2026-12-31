@@ -1,17 +1,17 @@
 {
   "schema": 1,
-  "updatedAt": "2026-12-31T15:27:47Z",
+  "updatedAt": "2026-12-31T16:31:11Z",
   "platforms": {
     "tv": {
       "label": "TV端",
-      "version": "0.3.9",
-      "versionCode": 12,
-      "tag": "tv-v0.3.9",
-      "apkName": "Hongguo-TV-v0.3.9.apk",
-      "apkUrl": "https://github.com/bxwjn521/hongguo/releases/download/tv-v0.3.9/Hongguo-TV-v0.3.9.apk",
-      "sha256": "727904bb768bde3b5bdef22f3930f0f585991b14eeb4762b6305c47c0375c039",
-      "notes": "红果 TV端 v0.3.9 更新内容：\n1. 选集改为按真实已看集合灰显，打开/切换/普通连播计入，首页自动播放流不计入；当前播放集不高亮为灰显。\n2. 已看集合随进度上报 NAS，按红果账号多端共享；删除历史不删除已看集合；旧历史只把当前续播集视为已看。\n3. 在线设备上报附带红果昵称；更新 TV 端应用图标。",
-      "publishedAt": "2026-12-31T15:06:32Z"
+      "version": "0.3.10",
+      "versionCode": 13,
+      "tag": "tv-v0.3.10",
+      "apkName": "Hongguo-TV-v0.3.10.apk",
+      "apkUrl": "https://github.com/bxwjn521/hongguo/releases/download/tv-v0.3.10/Hongguo-TV-v0.3.10.apk",
+      "sha256": "0d6fd69354802b695e29653be9edee88ccd792b10afa9f218679286283039103",
+      "notes": "红果 TV端 v0.3.10 更新内容：\n1. 脱离 NAS 直连红果官方：目录、搜索、榜单、筛选、详情、相关、播放、弹幕、评论、账号扫码/短信登录、收藏预约点赞与历史均可独立使用；NAS 仅保留已看集合多端同步和在线设备上报。\n2. 修复首页推荐分页游标异常导致的闪退问题。\n3. 短信验证码登录：默认聚焦手机号并唤起数字键盘；发送验证码改为蓝色按钮紧跟手机号输入框；关闭红色、登录绿色置于右下角；返回键先收键盘再切换按钮。\n4. 首页播放画布左上角仅显示“新剧/热播”等官方标签，不再显示集数标签。\n5. 同步手机端历史记录上报逻辑：首页自动流起播不写历史、不上报，进入播放页/切换剧集立即写入并上报，播放中 10 秒节流上报。",
+      "publishedAt": "2026-12-31T16:31:11Z"
     },
     "phone": {
       "label": "手机端",
