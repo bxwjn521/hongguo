@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -40,6 +41,8 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -68,7 +71,16 @@ fun LoginDialog(
     var errorMessage by remember { mutableStateOf("") }
     var refreshTick by remember { mutableIntStateOf(0) }
     var starting by remember { mutableStateOf(false) }
+    var mode by remember { mutableStateOf("qr") }
+    var mobile by remember { mutableStateOf("") }
+    var smsCode by remember { mutableStateOf("") }
+    var sendingSms by remember { mutableStateOf(false) }
+    var loggingSms by remember { mutableStateOf(false) }
+    var smsHint by remember { mutableStateOf("") }
+    var smsError by remember { mutableStateOf("") }
     val closeFocus = remember { FocusRequester() }
+    val sendCodeFocus = remember { FocusRequester() }
+    val loginFocus = remember { FocusRequester() }
 
     LaunchedEffect(refreshTick) {
         starting = true
@@ -176,8 +188,21 @@ fun LoginDialog(
                 .padding(24.dp)
         ) {
             Text("红果账号登录", color = TextMain, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(4.dp))
+            Text("本机直接请求红果接口，不经过 NAS 服务端", color = TextSub, fontSize = 13.sp)
+            Spacer(Modifier.height(12.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                AccountDialogButton(
+                    label = if (mode == "qr") "● 扫码登录" else "扫码登录",
+                    onClick = { mode = "qr"; smsError = "" }
+                )
+                AccountDialogButton(
+                    label = if (mode == "sms") "● 短信登录" else "短信登录",
+                    onClick = { mode = "sms"; smsError = "" }
+                )
+            }
             Spacer(Modifier.height(16.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+            if (mode == "qr") Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
                 Box(
                     modifier = Modifier
                         .size(230.dp)
@@ -229,18 +254,118 @@ fun LoginDialog(
                         lineHeight = 20.sp
                     )
                 }
+            } else Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    TvInputField(
+                        value = mobile,
+                        onValueChange = { value -> mobile = value.filter { it.isDigit() || it == '+' || it == ' ' }.take(22) },
+                        placeholder = "手机号",
+                        modifier = Modifier.weight(1f),
+                        keyboardType = KeyboardType.Number,
+                        imeAction = ImeAction.Next,
+                        onBack = { scope.launch { delay(30); runCatching { sendCodeFocus.requestFocus() } } },
+                        autoFocus = true
+                    )
+                    AccountDialogButton(
+                        label = if (sendingSms) "发送中…" else "发送验证码",
+                        modifier = Modifier.height(56.dp),
+                        focusRequester = sendCodeFocus,
+                        backgroundColor = Color(0xFF2563EB),
+                        contentColor = Color.White,
+                        onClick = {
+                            if (sendingSms || mobile.length < 6) return@AccountDialogButton
+                            sendingSms = true
+                            smsError = ""
+                            smsHint = ""
+                            scope.launch {
+                                val result = runCatching {
+                                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                        ApiClient.sendSmsCode(mobile)
+                                    }
+                                }
+                                sendingSms = false
+                                result.onSuccess { sent ->
+                                    smsHint = "验证码已发送至 ${sent.maskedMobile}（${sent.retrySeconds} 秒后可重发）"
+                                }.onFailure { err ->
+                                    smsError = err.message ?: "验证码发送失败"
+                                }
+                            }
+                        }
+                    )
+                }
+                TvInputField(
+                    value = smsCode,
+                    onValueChange = { value -> smsCode = value.filter { it.isDigit() }.take(6) },
+                    placeholder = "短信验证码",
+                    keyboardType = KeyboardType.Number,
+                    imeAction = ImeAction.Done,
+                    onImeAction = { scope.launch { delay(30); runCatching { loginFocus.requestFocus() } } },
+                    onBack = { scope.launch { delay(30); runCatching { loginFocus.requestFocus() } } },
+                    autoFocus = false
+                )
+                Text(
+                    when {
+                        loggingSms -> "正在登录…"
+                        sendingSms -> "正在发送验证码…"
+                        status == "signed-in" -> "登录成功"
+                        smsError.isNotBlank() -> smsError
+                        smsHint.isNotBlank() -> smsHint
+                        else -> "验证码将发送到你的手机；登录后收藏、预约、历史等绑定红果账号。"
+                    },
+                    color = if (status == "signed-in") Color(0xFF7EE787) else if (smsError.isNotBlank()) Color(0xFFFF98A9) else TextSub,
+                    fontSize = 14.sp,
+                    lineHeight = 20.sp
+                )
             }
             Spacer(Modifier.height(18.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 AccountDialogButton(
                     label = "关闭",
                     focusRequester = closeFocus,
+                    backgroundColor = Color(0xFFDC2626),
+                    contentColor = Color.White,
                     onClick = { closeDialog() }
                 )
-                AccountDialogButton(
-                    label = "刷新二维码",
-                    onClick = { refreshQr() }
-                )
+                if (mode == "qr") {
+                    AccountDialogButton(
+                        label = "刷新二维码",
+                        onClick = { refreshQr() }
+                    )
+                } else {
+                    AccountDialogButton(
+                        label = if (loggingSms) "登录中…" else "登录",
+                        focusRequester = loginFocus,
+                        backgroundColor = Color(0xFF16A34A),
+                        contentColor = Color.White,
+                        onClick = {
+                            if (loggingSms || smsCode.length < 4) return@AccountDialogButton
+                            loggingSms = true
+                            smsError = ""
+                            scope.launch {
+                                val result = runCatching {
+                                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                        ApiClient.verifySmsLogin(smsCode)
+                                    }
+                                }
+                                loggingSms = false
+                                result.onSuccess { info ->
+                                    status = "signed-in"
+                                    onSignedIn(info.id, info)
+                                }.onFailure { err ->
+                                    smsError = err.message ?: "登录失败"
+                                }
+                            }
+                        }
+                    )
+                }
             }
         }
     }
@@ -387,6 +512,8 @@ private fun AccountDialogButton(
     label: String,
     modifier: Modifier = Modifier,
     focusRequester: FocusRequester? = null,
+    backgroundColor: Color = AppBgSoft,
+    contentColor: Color = TextMain,
     onClick: () -> Unit
 ) {
     val interaction = remember { MutableInteractionSource() }
@@ -396,10 +523,10 @@ private fun AccountDialogButton(
     Box(
         modifier = base
             .clip(RoundedCornerShape(10.dp))
-            .background(if (focused) CardBgHover else AppBgSoft)
+            .background(if (focused && backgroundColor == AppBgSoft) CardBgHover else backgroundColor)
             .border(
-                width = if (focused) 2.dp else 1.dp,
-                color = if (focused) Color.White else BorderColor,
+                width = if (focused) 3.dp else 1.dp,
+                color = if (focused) Color.White else if (backgroundColor == AppBgSoft) BorderColor else Color.Transparent,
                 shape = RoundedCornerShape(10.dp)
             )
             .clickable(
@@ -410,6 +537,6 @@ private fun AccountDialogButton(
             .padding(horizontal = 18.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center
     ) {
-        Text(label, color = TextMain, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+        Text(label, color = contentColor, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
     }
 }

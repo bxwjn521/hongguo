@@ -15,4 +15,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "HongguoTv"
-include(":app")
+include(":app", ":core")

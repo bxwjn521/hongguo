@@ -175,6 +175,7 @@ fun AutoFlowTabContent(
     }
     val flowSeenIds = remember(category) { mutableSetOf<String>() }
     val flowMutex = remember(category) { Mutex() }
+    val flowPageMutex = remember(category) { Mutex() }
     var flowHistoryIndex by remember(category) { mutableStateOf(if (restoredDrama != null) 0 else -1) }
     var flowNextPage by remember(category) { mutableStateOf(1) }
     var flowHasMore by remember(category) { mutableStateOf(true) }
@@ -225,7 +226,8 @@ fun AutoFlowTabContent(
                 vid = ep.vid,
                 positionSec = posMs / 1000.0,
                 durationSec = durMs / 1000.0,
-                episodeCount = d.total
+                episodeCount = d.total,
+                autoFlow = true
             )
         }
     }
@@ -234,10 +236,23 @@ fun AutoFlowTabContent(
         persistCanvasProgress(currentDetail, currentEpisodeIndex)
     }
 
-    suspend fun appendFlowPage(allowSwiped: Boolean = false): Boolean {
-        if (!flowHasMore) return false
-        val page = flowNextPage
-        val result = ApiClient.getCatalog(category, page)
+    suspend fun appendFlowPage(allowSwiped: Boolean = false): Boolean = flowPageMutex.withLock {
+        if (!flowHasMore) return@withLock false
+        var page = flowNextPage
+        val result = try {
+            ApiClient.getCatalog(category, page)
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            val msg = e.message.orEmpty()
+            if (msg.contains("推荐已刷新") || msg.contains("重新获取")) {
+                page = 1
+                flowNextPage = 1
+                flowHasMore = true
+                ApiClient.getCatalog(category, 1)
+            } else {
+                throw e
+            }
+        }
         flowNextPage = page + 1
         flowHasMore = result.hasMore
         val results = result.results
@@ -250,7 +265,7 @@ fun AutoFlowTabContent(
             flowPending.add(item)
         }
         if (results.isNotEmpty()) flowPendingVersion++
-        return flowPending.isNotEmpty()
+        flowPending.isNotEmpty()
     }
 
     fun takeNextFlowCandidateSync(): Drama? {
@@ -301,7 +316,8 @@ fun AutoFlowTabContent(
                         vid = prevEp.vid,
                         positionSec = prevPosMs / 1000.0,
                         durationSec = prevDurMs / 1000.0,
-                        episodeCount = prevDetail.total
+                        episodeCount = prevDetail.total,
+                        autoFlow = true
                     )
                 }
             }
@@ -325,15 +341,24 @@ fun AutoFlowTabContent(
             }.coerceAtLeast(0L)
             if (targetEpisode != null) {
                 currentEpisodeIndex = targetEpisode.index
-                val item = MediaItem.fromUri(ApiClient.streamUrl(targetEpisode.vid))
-                if (startPositionMs > 0L) {
-                    exoPlayer.setMediaItem(item, startPositionMs)
-                } else {
-                    exoPlayer.setMediaItem(item)
+                val opened = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    runCatching { TvPlayback.open(targetEpisode.vid, "auto") }.getOrNull()
                 }
-                exoPlayer.prepare()
-                PlaybackSettings.apply(exoPlayer)
-                exoPlayer.playWhenReady = !searchOpenState.value
+                if (opened != null) {
+                    val old = TvPlayback.swapCurrent(opened)
+                    val source = TvPlayback.mediaSource(opened)
+                    if (startPositionMs > 0L) {
+                        exoPlayer.setMediaSource(source, startPositionMs)
+                    } else {
+                        exoPlayer.setMediaSource(source)
+                    }
+                    exoPlayer.prepare()
+                    PlaybackSettings.apply(exoPlayer)
+                    exoPlayer.playWhenReady = !searchOpenState.value
+                    runCatching { old?.close() }
+                } else {
+                    error = "播放加载失败，请稍后重试"
+                }
             }
         } catch (e: Exception) {
             error = e.message ?: "播放加载失败"
@@ -387,10 +412,20 @@ fun AutoFlowTabContent(
     fun playEpisodeInCanvas(detail: SeriesDetail, episode: Episode) {
         currentDetail = detail
         currentEpisodeIndex = episode.index
-        exoPlayer.setMediaItem(MediaItem.fromUri(ApiClient.streamUrl(episode.vid)))
-        exoPlayer.prepare()
-        PlaybackSettings.apply(exoPlayer)
-        exoPlayer.playWhenReady = !searchOpenState.value
+        scope.launch {
+            val opened = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching { TvPlayback.open(episode.vid, "auto") }.getOrNull()
+            } ?: run {
+                error = "播放加载失败，请稍后重试"
+                return@launch
+            }
+            val old = TvPlayback.swapCurrent(opened)
+            exoPlayer.setMediaSource(TvPlayback.mediaSource(opened))
+            exoPlayer.prepare()
+            PlaybackSettings.apply(exoPlayer)
+            exoPlayer.playWhenReady = !searchOpenState.value
+            runCatching { old?.close() }
+        }
     }
 
     PrefetchNextEpisodesEffect(exoPlayer, currentDetail, currentEpisodeIndex)
@@ -415,7 +450,8 @@ fun AutoFlowTabContent(
                     vid = ep.vid,
                     positionSec = posMs / 1000.0,
                     durationSec = durMs / 1000.0,
-                    episodeCount = d.total
+                    episodeCount = d.total,
+                    autoFlow = true
                 )
             }
             ApiClient.reportPresence(
@@ -440,7 +476,13 @@ fun AutoFlowTabContent(
         var fill = 0
         while (historyAfter.size + flowPending.size < HOME_FLOW_PREFETCH_UPCOMING && flowHasMore && fill < 4 && isActive) {
             fill++
-            appendFlowPage()
+            try {
+                appendFlowPage()
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                // 预取失败不中断首页播放，等待下次内容变化再补拉
+                break
+            }
         }
         val pool = historyAfter + flowPending
         for (item in pool) {

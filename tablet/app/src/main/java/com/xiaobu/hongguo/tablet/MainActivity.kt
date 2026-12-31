@@ -459,6 +459,8 @@ private fun PhoneApp(debugScreen: String? = null) {
             returnToSearch = fromSearch
             val hist = LocalStore.historyFor(series.id)
             val idx = hist?.episodeIndex?.coerceIn(0, (detail.episodes.size - 1).coerceAtLeast(0)) ?: 0
+            val pos = if (hist?.episodeIndex == idx) hist.positionMs else 0L
+            player.recordOpenedHistory(series, detail, idx, pos)
             screen = PhoneScreen.Player(series, detail, idx)
         }
     }
@@ -754,11 +756,11 @@ private fun PlayerEntry(
     onSwitchOrientation: (Int) -> Unit = {},
 ) {
     LaunchedEffect(screen) {
+        val hist = LocalStore.historyFor(screen.series.id)
         val idx = screen.episodeIndex.coerceIn(0, (screen.detail.episodes.size - 1).coerceAtLeast(0))
-        if (LocalStore.markWatched(screen.series.id, idx + 1)) WatchSyncManager.scheduleSync()
+        val pos = if (hist?.episodeIndex == idx) hist.positionMs else 0L
+        player.recordOpenedHistory(screen.series, screen.detail, idx, pos)
         if (player.currentSeries?.id != screen.series.id || player.currentVid != screen.detail.episodes.getOrNull(screen.episodeIndex)) {
-            val hist = LocalStore.historyFor(screen.series.id)
-            val pos = if (hist?.episodeIndex == idx) hist.positionMs else 0L
             player.play(screen.series, screen.detail, idx, pos, autoPlay = true)
         }
     }

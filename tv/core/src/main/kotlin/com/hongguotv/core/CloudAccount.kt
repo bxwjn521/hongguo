@@ -1,0 +1,738 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Account endpoint shapes referenced from charlie901208/HGTV feat/phone-login, 2026-10-21.
+package com.hongguotv.core
+
+// 账户云端数据访问：封装账户相关请求与返回数据。
+
+import java.io.File
+import java.io.IOException
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.RequestBody.Companion.asRequestBody
+import okhttp3.MultipartBody
+import org.json.JSONArray
+import org.json.JSONObject
+
+data class AccountCredentials(
+    val cookie: String,
+    val deviceId: String = "",
+    val installId: String = "",
+    val device: Map<String, String> = emptyMap(),
+) {
+    fun toJson() =
+        JSONObject()
+            .put("cookie", cookie)
+            .put("deviceId", deviceId)
+            .put("installId", installId)
+            .put("device", JSONObject(device))
+            .toString()
+
+    override fun toString() = "AccountCredentials([redacted])"
+
+    companion object {
+        fun fromJson(value: String): AccountCredentials {
+            val json = JSONObject(value)
+            val device = json.optJSONObject("device") ?: JSONObject()
+            return AccountCredentials(
+                json.getString("cookie"),
+                json.str("deviceId"),
+                json.str("installId"),
+                device.keys().asSequence().associateWith { device.getString(it) },
+            )
+        }
+    }
+}
+
+internal object AccountCredentialsParser {
+    fun parseHeader(value: String) = AccountCredentials(value)
+}
+
+data class CloudProfile(val id: String, val nickname: String, val avatar: String = "")
+
+/**
+ * 会话有效，但这个手机号还没有红果阅读业务账号（`biz_user_id` 为空）。
+ *
+ * 2026-11-03 实机：三个手机号里两个老账号可登录，一个新的号短信登录成功、会话也拿到了，
+ * 但 `/reading/user/info/v1/` 返回的 `biz_user_id` 为空——该号从未在红果 App 侧建立账号资料。
+ * 与客户端登录链路无关，提示应先到官方 App 登录一次。
+ */
+class AccountNotProvisionedException :
+    IOException("该手机号还没有红果账号资料，请先用官方红果 App 登录一次再回来试（或改用扫码）")
+
+data class CloudProgress(
+    val series: Series,
+    val episodeId: String,
+    val episodeIndex: Int,
+    val position: Long,
+    val duration: Long,
+    val updatedAt: Long,
+    val episodeCount: Int = 0,
+)
+
+internal class EmptyAccountResponseException(val detail: String) :
+    IOException("账号接口返回空响应，请稍后重试")
+
+internal fun cloudResponse(response: okhttp3.Response): String {
+    if (!response.isSuccessful) throw IOException("账号请求失败（HTTP ${response.code}）")
+    val body = response.body ?: throw IOException("账号接口响应为空")
+    val limit = 2 * 1024 * 1024L
+    if (body.contentLength() > limit) throw IOException("账号接口响应过大")
+    val out = java.io.ByteArrayOutputStream()
+    val buffer = ByteArray(8192)
+    val input = body.byteStream()
+    while (out.size() <= limit) {
+        val n = input.read(buffer)
+        if (n < 0) break
+        out.write(buffer, 0, n)
+    }
+    val bytes = out.toByteArray()
+    if (bytes.size > limit) throw IOException("账号接口响应过大")
+    val text = String(bytes, Charsets.UTF_8)
+    if (text.isBlank()) {
+        val protocol = if (response.protocol == okhttp3.Protocol.HTTP_2) "h2" else "h1"
+        throw EmptyAccountResponseException("HTTP ${response.code}/${bytes.size}B/$protocol")
+    }
+    return text
+}
+
+data class CloudFavorite(val series: Series, val collectedAt: Long)
+
+data class CloudReservation(
+    val series: Series,
+    val online: Boolean,
+    val publishAt: Long,
+    val publishText: String = "",
+)
+
+class CloudAccountClient(private val http: OkHttpClient) {
+    fun registerDevice(): DeviceRegister.Registered? {
+        return http.newCall(DeviceRegister.request(VendorConstants.device)).execute().use {
+            DeviceRegister.parse(cloudResponse(it), it.headers("Set-Cookie"))
+        }
+    }
+
+    private fun json(
+        credentials: AccountCredentials,
+        path: String,
+        params: Map<String, String> = emptyMap(),
+        body: ByteArray? = null,
+        gzip: Boolean = false,
+        host: String = "api5-normal-sinfonlinea.fqnovel.com",
+    ): JSONObject {
+        val device =
+            VendorConstants.device.toMutableMap().apply {
+                putAll(credentials.device)
+                put("device_id", credentials.deviceId)
+                put("iid", credentials.installId)
+                for (key in
+                    listOf(
+                        "version_code",
+                        "manifest_version_code",
+                        "update_version_code",
+                        "pv_player",
+                    )) put(key, if (body != null) "73932" else "72232")
+                put("version_name", if (body != null) "7.3.9.32" else "7.2.2.32")
+            }
+        val wireBody =
+            if (gzip && body != null)
+                java.io
+                    .ByteArrayOutputStream()
+                    .apply { java.util.zip.GZIPOutputStream(this).use { it.write(body) } }
+                    .toByteArray()
+            else body
+        val signed =
+            Signer(device = device)
+                .sign("https://$host$path", device + params, wireBody)
+        val request = Request.Builder().url(signed.url).header("Cookie", credentials.cookie)
+        signed.headers.forEach { (k, v) -> request.header(k, v) }
+        if (wireBody != null)
+            request.post(wireBody.toRequestBody("application/json; charset=utf-8".toMediaType()))
+        if (gzip) request.header("Content-Encoding", "gzip")
+        val transport =
+            if (path == "/reading/bookapi/bookshelf/video/update/v1/")
+                http.newBuilder().retryOnConnectionFailure(false).build()
+            else http
+        return transport.newCall(request.build()).execute().use { response ->
+            val text = try {
+                cloudResponse(response)
+            } catch (error: EmptyAccountResponseException) {
+                // 只暴露固定阶段与传输结果，不携带请求地址、账号、Cookie 或设备身份。
+                val stage = when (path) {
+                    "/reading/user/info/v1/" -> "账号资料"
+                    "/reading/bookapi/read_progress/list/v1/" -> "云端历史列表"
+                    "/reading/bookapi/multi-detail/v1/" -> "云端剧集资料"
+                    else -> "账号"
+                }
+                throw IOException("${stage}接口返回空响应（${error.detail}），可刷新重试；持续失败可尝试重新登录")
+            }
+            val json = JSONObject(text)
+            val code = json.optInt("code", -1)
+            if (code != 0) throw IOException("账号接口不可用（错误码 $code），请重新登录或稍后重试")
+            json
+        }
+    }
+
+    fun profile(credentials: AccountCredentials): CloudProfile {
+        val data =
+            json(credentials, "/reading/user/info/v1/").optJSONObject("data")
+                ?: throw IOException("账号资料为空")
+        val id = data.str("biz_user_id")
+        if (id.isBlank()) throw AccountNotProvisionedException()
+        val avatar = cleanUrl(
+            data.str("user_avatar")
+                .ifBlank { data.str("expand_user_avatar") }
+                .ifBlank { data.str("avatar_url") }
+                .ifBlank { data.str("avatar") }
+        )
+        return CloudProfile(id, data.str("user_name").ifBlank { "红果用户" }, avatar)
+    }
+
+    fun history(credentials: AccountCredentials): List<CloudProgress> {
+        val fromRecords = runCatching {
+            val raw =
+                json(
+                    credentials,
+                    "/reading/bookapi/read_history/list/v1/",
+                    mapOf(
+                        "book_type" to "2",
+                        "limit" to "0",
+                        "offset" to "0",
+                        "last_min_read_timestamp_ms" to "0",
+                        "full_field" to "true",
+                        "is_first_load" to "true",
+                        "query_soft_deleted" to "false",
+                    ),
+                )
+            val data = raw.optJSONObject("data")
+            val rows = data?.optJSONArray("data_list")
+                ?: data?.optJSONArray("video_data")
+                ?: raw.optJSONArray("data_list")
+                ?: raw.optJSONArray("video_data")
+                ?: return@runCatching emptyList()
+            parseHistoryRecords(rows)
+        }.getOrDefault(emptyList())
+        val fromProgress = runCatching {
+            val data =
+                json(
+                    credentials,
+                    "/reading/bookapi/read_progress/list/v1/",
+                    mapOf("book_types" to "2", "limit" to "50"),
+                )
+            val rows =
+                data.optJSONArray("video_data")
+                    ?: data.optJSONObject("data")?.optJSONArray("video_data")
+                    ?: return@runCatching emptyList()
+            parseProgress(rows)
+        }.getOrDefault(emptyList())
+        val progress = (fromRecords + fromProgress)
+            .groupBy { it.series.id }
+            .mapNotNull { (_, list) -> list.maxByOrNull { it.updatedAt } }
+            .sortedByDescending { it.updatedAt }
+        if (progress.isEmpty()) return emptyList()
+        val detailRows = mutableListOf<JSONObject>()
+        // read_history 已带剧名/封面/集数，只有进度接口兜底条目缺少标题或封面时才补查多本详情，
+        // 避免每次启动对数百条历史发起几十批多本详情请求拖慢首页首开。
+        val needDetail = progress
+            .filter { it.series.title.isBlank() || it.series.cover.isBlank() }
+            .map { it.series.id }
+            .distinct()
+        for (batch in needDetail.chunked(20)) {
+            val rows = runCatching {
+                json(
+                    credentials,
+                    "/reading/bookapi/multi-detail/v1/",
+                    mapOf("book_id" to batch.joinToString(","), "book_type" to "2"),
+                ).optJSONArray("data")
+            }.getOrNull() ?: continue
+            rows.objects().forEach { detailRows.add(it) }
+        }
+        val series =
+            detailRows.associate { row ->
+                val id = row.str("book_id").ifEmpty { row.str("series_id") }
+                id to
+                    Series(
+                        id,
+                        row.str("book_name").ifEmpty { row.str("series_title") },
+                        cleanUrl(row.str("thumb_url").ifEmpty { row.str("series_cover") }),
+                        row.str("abstract").ifEmpty { row.str("series_intro") },
+                        episodeBadge(row),
+                        "",
+                        OfficialBadge.extract(row),
+                    )
+            }
+        return progress.map {
+            val known = it.series
+            val detail = series[known.id]
+            val merged =
+                if (detail == null) {
+                    var out = if (known.title.isBlank()) known.copy(title = "剧集 ${known.id}") else known
+                    if (out.badge.isBlank() && it.episodeCount > 0) {
+                        out = out.copy(badge = "全 ${it.episodeCount} 集")
+                    }
+                    out
+                } else {
+                    detail.copy(
+                        title = detail.title.ifBlank { known.title }.ifBlank { "剧集 ${known.id}" },
+                        cover = detail.cover.ifBlank { known.cover },
+                    )
+                }
+            it.copy(series = merged)
+        }
+    }
+
+    private fun parseHistoryRecords(rows: JSONArray): List<CloudProgress> =
+        rows.objects().mapNotNull { row ->
+            if (row.optBoolean("is_delete", false) || row.optBoolean("is_deleted", false) ||
+                row.optInt("is_delete", 0) == 1 || row.optInt("delete_status", 0) == 1
+            ) return@mapNotNull null
+            val id = row.str("book_id_str").ifEmpty { row.str("book_id") }.ifEmpty { row.str("series_id") }
+            val episode = row.str("vid").ifEmpty { row.str("item_id") }
+            if (!id.matches(Regex("[0-9]{1,30}")) || !episode.matches(Regex("[0-9]{1,30}"))) return@mapNotNull null
+            val title = row.str("series_title").ifEmpty { row.str("book_name") }
+            val cover = cleanUrl(row.str("series_cover_url").ifEmpty { row.str("thumb_url") }.ifEmpty { row.str("cover") })
+            val stamp = row.optLong("read_timestamp_ms").takeIf { it > 0 }
+                ?: row.optLong("last_watch_time").let { if (it in 1..9999999999L) it * 1000 else it }
+            val index = row.optInt("vid_index", 0)
+            val position = row.optLong("current_play_position").takeIf { it > 0 }
+                ?: row.optLong("current_play_time").coerceAtLeast(0)
+            val duration = row.optLong("duration").takeIf { it > 0 }
+                ?: row.optLong("current_total_time").coerceAtLeast(0)
+            val episodeCount = row.optInt("episode_cnt").let { if (it > 0) it else row.optInt("episode_count").coerceAtLeast(0) }
+            CloudProgress(
+                Series(id, title, cover, badge = if (episodeCount > 0) "全 $episodeCount 集" else ""),
+                episode,
+                (if (index > 0) index - 1 else 0).coerceAtLeast(0),
+                position,
+                duration,
+                stamp.coerceAtLeast(0),
+                episodeCount,
+            )
+        }
+
+    /** Read-only video shelf. Protocol reference: charlie901208/HGTV AccountParser.favorites. */
+    fun favorites(credentials: AccountCredentials): List<CloudFavorite> =
+        parseFavorites(json(credentials, "/reading/bookapi/bookshelf/video/info/v1/"))
+
+    /**
+     * Video shelf only (novel bookshelf/add can acknowledge without changing video favorites).
+     * Protocol reference: HGTV videoShelf public request model. No automatic retry: callers must
+     * read the shelf back before reporting success.
+     */
+    fun setFavorite(credentials: AccountCredentials, seriesId: String, add: Boolean) {
+        require(seriesId.matches(Regex("[0-9]{1,30}"))) { "剧集编号无效" }
+        val entry =
+            JSONObject()
+                .put("book_id", seriesId)
+                .put("book_type", 2)
+                .put("modify_time", System.currentTimeMillis())
+                .put("video_shelf_operate_type", if (add) 0 else 1)
+        if (!add) entry.put("group_name", "")
+        val body =
+            JSONObject()
+                .put("is_cancelled", false)
+                .put("update_bookshelf_video_list", JSONArray().put(entry))
+        if (add)
+            body.put(
+                "shark_extra",
+                JSONObject()
+                    .put("enter_from", "MainFragmentActivity")
+                    .put("previous_page", "")
+                    .put("page_list", "MainFragmentActivity")
+                    .put("is_active_behavior", "true")
+                    .put("inactive_type", "0"),
+            )
+        json(
+            credentials,
+            "/reading/bookapi/bookshelf/video/update/v1/",
+            body = body.toString().toByteArray(),
+        )
+    }
+
+    /** 读取当前账号点过赞的短剧编号（分页拉取，最多 20 页）。 */
+    fun likes(credentials: AccountCredentials): Set<String> {
+        val ids = linkedSetOf<String>()
+        var offset = 0
+        var pages = 0
+        while (pages < 20) {
+            val raw =
+                json(
+                    credentials,
+                    "/reading/ugc/action/mget/v",
+                    mapOf(
+                        "object_type_list" to "6,15,10",
+                        "action_type" to "3",
+                        "offset" to offset.toString(),
+                        "count" to "100",
+                    ),
+                    host = "api5-normal-lq.fqnovel.com",
+                )
+            val data = raw.optJSONObject("data") ?: break
+            val rows = data.optJSONArray("mixed_data_list") ?: JSONArray()
+            for (i in 0 until rows.length()) {
+                val video = rows.optJSONObject(i)?.optJSONObject("video_data") ?: continue
+                val detail = video.optJSONObject("video_detail") ?: JSONObject()
+                val sid =
+                    detail.str("series_id_str").ifBlank { video.str("series_id") }
+                        .ifBlank { detail.str("series_id") }
+                if (sid.matches(Regex("[0-9]{1,30}"))) ids.add(sid)
+            }
+            if (!data.optBoolean("has_more", false)) break
+            val next = data.optLong("next_offset", -1L)
+            if (next <= offset) break
+            offset = next.toInt()
+            pages++
+        }
+        return ids
+    }
+
+    /** 剧集点赞/取消点赞。 */
+    fun setSeriesLike(credentials: AccountCredentials, seriesId: String, liked: Boolean) {
+        require(seriesId.matches(Regex("[0-9]{1,30}"))) { "短剧编号无效" }
+        val body =
+            JSONObject()
+                .put("action_type", if (liked) 3 else 4)
+                .put("object_type", 6)
+                .put("object_id", seriesId)
+                .put("book_id", seriesId)
+                .put("video_id", seriesId)
+                .put("action_category", 0)
+                .put("action_reason_remark", "")
+                .put("has_aigc_content", false)
+                .put("modify_count", 1)
+                .put(
+                    "business_param",
+                    JSONObject().put(
+                        "shark_param",
+                        JSONObject()
+                            .put("enter_from", "ShortSeriesDetailActivity")
+                            .put("previous_page", "MainFragmentActivity")
+                            .put("page_list", "MainFragmentActivity,ShortSeriesDetailActivity"),
+                    ),
+                )
+        json(
+            credentials,
+            "/novel/articleapi/do_action/v1/",
+            body = body.toString().toByteArray(),
+        )
+    }
+
+    /**
+     * Protocol reference: charlie901208/HGTV feat/phone-login, accountReserves. Keep the two
+     * upstream categories separate; an unpublished series is never playable. The upstream
+     * pagination contract is unverified, so expose only this requested batch.
+     */
+    fun reservations(credentials: AccountCredentials, online: Boolean): List<CloudReservation> {
+        val merged = mutableListOf<CloudReservation>()
+        var offset = 0
+        var hasMore = false
+        for (page in 0 until 10) {
+            val raw =
+                json(
+                    credentials,
+                    "/reading/user/subscribe/list/v1/",
+                    mapOf(
+                        "offset" to offset.toString(),
+                        "limit" to "20",
+                        "is_online" to online.toString(),
+                        "tab_type" to "13",
+                        "subscribe_order_type" to "0",
+                        "swipe_type" to "0",
+                        "need_calendar_schema" to "false",
+                        "subscribe_offset" to offset.toString(),
+                    ),
+                    host = "api5-normal-lq.fqnovel.com",
+                )
+            val pageRows = parseReservations(raw, online)
+            merged.addAll(pageRows)
+            val data = raw.optJSONObject("data")
+            hasMore = data?.optBoolean("has_more", false) ?: raw.optBoolean("has_more", false)
+            val next = data?.optInt("next_offset", -1) ?: raw.optInt("next_offset", -1)
+            if (!hasMore || next <= offset) break
+            offset = next
+        }
+        val rows = merged.distinctBy { it.series.id }
+        if (rows.isEmpty()) return rows
+        return rows
+        if (!online) return rows
+        val missing =
+            rows.filter { EpisodeSummary.total(it.series.badge) == 0 }.map { it.series.id }
+        if (missing.isEmpty()) return rows
+        // Optional batch metadata: its failure must not hide a valid reservation list.
+        val totals =
+            runCatching {
+                    json(
+                            credentials,
+                            "/reading/bookapi/multi-detail/v1/",
+                            mapOf("book_id" to missing.joinToString(","), "book_type" to "2"),
+                        )
+                        .optJSONArray("data")
+                        ?.objects()
+                        .orEmpty()
+                        .associate { it.str("book_id") to episodeBadge(it) }
+                }
+                .getOrDefault(emptyMap())
+        return rows.map { row ->
+            totals[row.series.id]
+                ?.takeIf { it.isNotBlank() }
+                ?.let { row.copy(series = row.series.copy(badge = it)) } ?: row
+        }
+    }
+
+    /**
+     * SearchUncoverSubscribeRequest fields come from the official RPC model. code=0 only
+     * acknowledges the write; account-list confirmation is a separate operation.
+     */
+    fun reserve(credentials: AccountCredentials, work: RelatedWork, reserved: Boolean = true) {
+        require(work.upcoming && work.series.id.matches(Regex("[0-9]{1,19}")))
+        val id = work.series.id.toLongOrNull() ?: throw IllegalArgumentException("预约编号无效")
+        val body =
+            JSONObject()
+                .put("item_id", id)
+                .put("item_type", 3)
+                .put("op_type", if (reserved) 1 else 2)
+                .put("subscribe_source", 0)
+                .toString()
+                .toByteArray()
+        json(credentials, "/reading/bookapi/search/uncover_subscribe/v1/", body = body, gzip = true)
+    }
+
+    fun upload(credentials: AccountCredentials, progress: CloudProgress, episodeCount: Int) {
+        require(
+            progress.series.id.matches(Regex("[0-9]{1,30}")) &&
+                progress.episodeId.matches(Regex("[0-9]{1,30}"))
+        )
+        val entry =
+            JSONObject()
+                .put("book_id", progress.series.id)
+                .put("item_id", progress.episodeId)
+                .put("vid_index", progress.episodeIndex + 1)
+                .put("current_play_time", progress.position.coerceAtLeast(0))
+                .put("current_total_time", progress.duration.coerceAtLeast(0))
+                .put("episode_count", episodeCount)
+                .put("read_timestamp_ms", progress.updatedAt)
+                .put("book_type", 2)
+                .put(
+                    "progress_rate",
+                    if (progress.duration > 0)
+                        (progress.position.toDouble() / progress.duration)
+                            .coerceIn(0.0, 1.0)
+                            .toString()
+                    else "0",
+                )
+                .put("player_cumulative_total_duration", progress.position.coerceAtLeast(0))
+        val body =
+            JSONObject()
+                .put("books", JSONArray().put(entry))
+                .put("write_mode", 1)
+                .toString()
+                .toByteArray()
+        json(credentials, "/reading/bookapi/read_progress/upload/v1/", body = body)
+    }
+
+    /** 上传评论图片，返回 web_uri / 尺寸信息。 */
+    fun uploadCommentImage(credentials: AccountCredentials, file: File, fileName: String, mime: String): JSONObject {
+        val device =
+            VendorConstants.device.toMutableMap().apply {
+                putAll(credentials.device)
+                put("device_id", credentials.deviceId.ifBlank { get("device_id").orEmpty() })
+                put("iid", credentials.installId.ifBlank { get("iid").orEmpty() })
+                for (key in listOf("version_code", "manifest_version_code", "update_version_code", "pv_player")) put(key, "73532")
+                put("version_name", "7.3.5.32")
+            }
+        val signed = Signer(device = device).sign("https://api5-normal-sinfonlinea.fqnovel.com/reading/reader/upload/picture/", device + mapOf("need_encrypt" to "0"))
+        val part = MultipartBody.Part.createFormData("picture", fileName, file.asRequestBody(mime.toMediaType()))
+        val request = Request.Builder()
+            .url(signed.url)
+            .header("Cookie", credentials.cookie)
+        signed.headers.forEach { (k, v) -> if (!k.equals("Content-Type", true)) request.header(k, v) }
+        request.post(MultipartBody.Builder().setType(MultipartBody.FORM).addPart(part).build())
+        return http.newCall(request.build()).execute().use { response ->
+            val text = cloudResponse(response)
+            val root = JSONObject(text)
+            val code = root.optInt("code", -1)
+            if (code != 0) throw IOException("图片上传失败（错误码 $code）")
+            val data = root.opt("data")
+            val webUri = when (data) {
+                is String -> data
+                is JSONObject -> data.str("web_uri").ifBlank { data.str("uri") }
+                else -> ""
+            }
+            if (webUri.isBlank()) throw IOException("图片上传未返回地址")
+            JSONObject().put("web_uri", webUri)
+        }
+    }
+
+    companion object {
+        private fun episodeBadge(row: JSONObject): String {
+            val count =
+                listOf("episode_cnt", "episode_count", "drama_chapter_number")
+                    .map { row.optInt(it) }
+                    .firstOrNull { it > 0 } ?: 0
+            return if (count > 0) "全 $count 集" else ""
+        }
+
+        fun parseFavorites(raw: JSONObject): List<CloudFavorite> {
+            val data = raw.optJSONObject("data") ?: throw IOException("账户收藏数据格式已变化")
+            if (!data.has("video_shelf_info")) throw IOException("账户收藏列表格式已变化")
+            val rows =
+                if (data.isNull("video_shelf_info")) JSONArray()
+                else data.optJSONArray("video_shelf_info") ?: throw IOException("账户收藏列表格式已变化")
+            val result =
+                rows.objects().mapNotNull { row ->
+                    val video = row.optJSONObject("video_data") ?: row
+                    val id =
+                        video
+                            .str("series_id")
+                            .ifBlank { row.str("series_id") }
+                            .ifBlank { row.str("book_id") }
+                    val title =
+                        row.str("series_title")
+                            .ifBlank { video.str("title") }
+                            .ifBlank { row.str("book_name") }
+                    if (!id.matches(Regex("[0-9]{1,30}")) || title.isBlank()) return@mapNotNull null
+                    val cover =
+                        row.str("series_cover_url")
+                            .ifBlank { video.str("cover") }
+                            .ifBlank { video.str("cover_url") }
+                            .ifBlank { video.str("thumb_url") }
+                            .ifBlank { row.str("thumb_url") }
+                    val count =
+                        video.optInt(
+                            "episode_cnt",
+                            video.optInt("episode_count", row.optInt("episode_cnt")),
+                        )
+                    val tags =
+                        runCatching {
+                                JSONArray(row.str("category_schema"))
+                                    .objects()
+                                    .map { it.str("name") }
+                                    .filter(String::isNotBlank)
+                                    .take(5)
+                                    .joinToString(" · ")
+                            }
+                            .getOrDefault("")
+                            .ifBlank { video.str("category") }
+                    val stamp =
+                        row.optLong("collect_time").coerceAtLeast(0).let {
+                            if (it in 1..9999999999L) it * 1000 else it
+                        }
+                    CloudFavorite(
+                        Series(
+                            id,
+                            title,
+                            cleanUrl(cover),
+                            row.str("series_intro")
+                                .ifBlank { video.str("video_desc") }
+                                .ifBlank { row.str("abstract") },
+                            if (count > 0) "全 $count 集" else "",
+                            tags,
+                            OfficialBadge.extract(video, row),
+                        ),
+                        stamp,
+                    )
+                }
+            if (rows.length() > 0 && result.isEmpty()) throw IOException("账户收藏条目格式已变化")
+            return result.sortedByDescending { it.collectedAt }.distinctBy { it.series.id }
+        }
+
+        fun parseReservations(raw: JSONObject, online: Boolean): List<CloudReservation> {
+            val data = raw.optJSONObject("data") ?: throw IOException("预约数据格式已变化，请稍后重试")
+            // A null list is the upstream's empty category; missing/non-array data is an error.
+            if (!data.has("subscribe_items")) throw IOException("预约列表格式已变化，请稍后重试")
+            val rows =
+                if (data.isNull("subscribe_items")) JSONArray()
+                else data.optJSONArray("subscribe_items") ?: throw IOException("预约列表格式已变化，请稍后重试")
+            val result =
+                rows
+                    .objects()
+                    .mapNotNull { row ->
+                        val video =
+                            row.optJSONObject("subscribe_data")
+                                ?: row.optJSONObject("video_data")
+                                ?: row
+                        val seriesId =
+                            video
+                                .str("series_id")
+                                .ifBlank { row.str("series_id") }
+                                .ifBlank { row.str("book_id") }
+                        // Unpublished entries use a flat reservation item, without a playable
+                        // series ID.
+                        // Namespace that key so it can never be mistaken for a playback ID.
+                        val id =
+                            if (seriesId.matches(Regex("[0-9]{1,30}"))) seriesId
+                            else if (
+                                !online &&
+                                    video === row &&
+                                    row.str("item_id").matches(Regex("[0-9]{1,30}"))
+                            )
+                                "reservation:" + row.str("item_id")
+                            else return@mapNotNull null
+                        val title =
+                            row.str("series_title")
+                                .ifBlank { video.str("title") }
+                                .ifBlank { video.str("book_name") }
+                                .ifBlank { row.str("name") }
+                        if (title.isBlank()) return@mapNotNull null
+                        if (row.has("is_online") && row.optBoolean("is_online") != online)
+                            return@mapNotNull null
+                        val cover =
+                            row.str("series_cover_url")
+                                .ifBlank { video.str("cover") }
+                                .ifBlank { video.str("cover_url") }
+                                .ifBlank { video.str("thumb_url") }
+                        val stamp =
+                            row.optLong("schedule_publish_time").coerceAtLeast(0).let {
+                                if (it in 1..9999999999L) it * 1000 else it
+                            }
+                        val series =
+                            Series(
+                                id,
+                                title,
+                                cleanUrl(cover),
+                                video
+                                    .str("video_desc")
+                                    .ifBlank { row.str("abstract") }
+                                    .ifBlank { row.str("item_desc") },
+                                if (online)
+                                    episodeBadge(video)
+                                        .ifBlank { episodeBadge(row) }
+                                        .ifBlank { "已上线" }
+                                else "待上线",
+                                video.str("category"),
+                                OfficialBadge.extract(video, row),
+                            )
+                        CloudReservation(series, online, stamp, row.str("expected_rec_text"))
+                    }
+                    .distinctBy { it.series.id }
+            if (rows.length() > 0 && result.isEmpty()) throw IOException("预约条目格式已变化，请稍后重试")
+            return result
+        }
+
+        fun parseProgress(rows: JSONArray): List<CloudProgress> =
+            rows
+                .objects()
+                .mapNotNull { row ->
+                    val id = row.str("series_id").ifEmpty { row.str("book_id") }
+                    val episode = row.str("vid")
+                    if (!id.matches(Regex("[0-9]{1,30}")) || !episode.matches(Regex("[0-9]{1,30}")))
+                        return@mapNotNull null
+                    val stamp =
+                        row.optLong("last_watch_time").let {
+                            if (it in 1..9999999999L) it * 1000 else it
+                        }
+                    CloudProgress(
+                        Series(id, ""),
+                        episode,
+                        (row.optInt("vid_index", 1) - 1).coerceAtLeast(0),
+                        row.optLong("current_play_time").coerceAtLeast(0),
+                        row.optLong("current_total_time").coerceAtLeast(0),
+                        stamp,
+                        row.optInt("episode_count").coerceAtLeast(0),
+                    )
+                }
+                .distinctBy { it.series.id }
+                .sortedByDescending { it.updatedAt }
+    }
+}

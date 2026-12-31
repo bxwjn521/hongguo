@@ -1504,11 +1504,14 @@ const app = createApp({
 
     function syncAccountProgress(payload, periodic = false) {
       if (!account.value) return;
-      if (!payload?.vid || !(Number(payload.position_sec) > 0) || !(Number(payload.duration_sec) > 0)) return;
+      if (!payload?.vid) return;
+      const positionSec = Math.max(0, Number(payload.position_sec) || 0);
+      const durationSec = Math.max(0, Number(payload.duration_sec) || 0);
+      if (periodic && positionSec <= 0 && Number(payload.episode_index) <= 1) return;
       const now = Date.now();
-      if (periodic && now - lastAccountProgressAt < 15000) return;
-      if (accountProgressInFlight) return;
-      lastAccountProgressAt = now;
+      if (periodic && now - lastAccountProgressAt < 10000) return;
+      if (periodic && accountProgressInFlight) return;
+      if (periodic) lastAccountProgressAt = now;
       accountProgressInFlight = true;
       fetch('/api/account/progress', {
         method: 'POST',
@@ -1519,8 +1522,8 @@ const app = createApp({
           series_title: payload.series_title,
           episode_index: payload.episode_index,
           vid: payload.vid,
-          position_sec: payload.position_sec,
-          duration_sec: payload.duration_sec,
+          position_sec: positionSec,
+          duration_sec: durationSec,
           episode_count: Math.max(
             Number(payload.episode_count) || 0,
             Number(activeEpisodes.value.length) || 0,
@@ -3454,6 +3457,11 @@ const app = createApp({
       flowDetailOpen.value = true;
       hideDetailChrome();
       cancelHomeFlowPrefetch();
+      // 与手机端切到播放页一致：进入详情播放页时立即记录并上报一次历史（自动连播切入下一集时由切换逻辑记新一集）
+      if (options?.recordHistory !== false) {
+        const pos = Number(currentTime.value) || Number(pendingResumeSec) || 0;
+        recordOpenedHistoryNow({ positionSec: pos, durationSec: 0 });
+      }
       // 从首页进入详情页时，无论之前在首页是否已播放，都直接开始/继续播放当前集
       if (options?.autoPlay !== false && videoEl.value?.paused) attemptAutoplay(videoEl.value);
     }
@@ -3961,7 +3969,7 @@ const app = createApp({
       return true;
     }
 
-    async function performFlowSeriesStep(direction, gen) {
+    async function performFlowSeriesStep(direction, gen, options = {}) {
       if (gen !== flowGeneration) return { stop: true };
       if (!autoFlowActive.value || viewMode.value !== 'theater' || !AUTO_FLOW_TABS.includes(currentTab.value)) return { stop: true };
       if (direction < 0) {
@@ -3975,7 +3983,7 @@ const app = createApp({
         flowHistoryIndex -= 1;
         flowSwitching.value = true;
         // 不等待详情/视频加载完成，连续滑动/按键可以继续切换；旧请求由 theaterRequest 自动作废
-        openTheater(target, { autoFlow: true });
+        openTheater(target, { autoFlow: true, skipPreviousProgressSave: options?.skipPreviousProgressSave === true });
         return { stop: false };
       }
       const currentId = activeSeries.value?.series_id ? String(activeSeries.value.series_id) : '';
@@ -4001,7 +4009,7 @@ const app = createApp({
       }
       flowSwitching.value = true;
       // 不等待详情/视频加载完成，连续滑动/按键可以继续切换；旧请求由 theaterRequest 自动作废
-      openTheater(next, { autoFlow: true });
+      openTheater(next, { autoFlow: true, skipPreviousProgressSave: options?.skipPreviousProgressSave === true });
       return { stop: false };
     }
 
@@ -4010,7 +4018,7 @@ const app = createApp({
         while (flowStepQueue.length) {
           const item = flowStepQueue.shift();
           try {
-            const result = await performFlowSeriesStep(item.direction, item.gen);
+            const result = await performFlowSeriesStep(item.direction, item.gen, item.options || {});
             if (result?.stop) {
               // 只取消同一代流程里剩余的排队，不影响切换标签后新一代的操作
               const kept = [];
@@ -4033,10 +4041,10 @@ const app = createApp({
       }
     }
 
-    function enqueueFlowSeriesStep(direction) {
+    function enqueueFlowSeriesStep(direction, options = {}) {
       if (!autoFlowActive.value || viewMode.value !== 'theater' || !AUTO_FLOW_TABS.includes(currentTab.value)) return Promise.resolve();
       return new Promise(resolve => {
-        flowStepQueue.push({ direction, resolve, gen: flowGeneration });
+        flowStepQueue.push({ direction, resolve, gen: flowGeneration, options });
         // 连续操作只保留最近 12 步，避免极端情况下无限堆积
         if (flowStepQueue.length > 12) {
           const dropped = flowStepQueue.splice(0, flowStepQueue.length - 12);
@@ -4046,8 +4054,8 @@ const app = createApp({
       });
     }
 
-    function playNextSeriesFlow() { return enqueueFlowSeriesStep(1); }
-    function playPrevSeriesFlow() { return enqueueFlowSeriesStep(-1); }
+    function playNextSeriesFlow(options = {}) { return enqueueFlowSeriesStep(1, options); }
+    function playPrevSeriesFlow(options = {}) { return enqueueFlowSeriesStep(-1, options); }
 
     function handleGlobalWheel(e) {
       handleFlowHomeUserActivity();
@@ -4934,11 +4942,16 @@ const app = createApp({
       if (nextSeason) {
         const keepAutoFlow = autoFlowActive.value && AUTO_FLOW_TABS.includes(currentTab.value);
         if (keepAutoFlow) flowSwitching.value = true;
-        openTheater(nextSeason, { autoFlow: keepAutoFlow, autoPlay: true, forceFirstEpisode: true });
+        openTheater(nextSeason, {
+          autoFlow: keepAutoFlow,
+          autoPlay: true,
+          forceFirstEpisode: true,
+          skipPreviousProgressSave: options.skipPreviousProgressSave === true,
+        });
         return;
       }
       if (options.fallbackSeries) {
-        playNextSeriesFlow();
+        playNextSeriesFlow({ skipPreviousProgressSave: options.skipPreviousProgressSave === true });
         return;
       }
       if (options.randomFallback) playRandomSeries();
@@ -5405,7 +5418,7 @@ const app = createApp({
       if (viewMode.value !== 'theater') {
         catalogScrollTop = window.scrollY || 0;
       }
-      saveProgressNow();
+      if (!options.skipPreviousProgressSave) saveProgressNow();
       if (videoEl.value && typeof videoEl.value.pause === 'function') videoEl.value.pause();
       resetPlayback();
       resetComments();
@@ -5516,6 +5529,7 @@ const app = createApp({
         const groups = episodeGroups.value;
         currentGroup.value = groups.find(g => targetIndex >= g.start && targetIndex <= g.end) || groups[0] || { start: 1, end: 30 };
         pendingResumeSec = resumeSec;
+        recordOpenedHistoryNow({ positionSec: resumeSec, durationSec: 0 });
         showEpisodeOsd();
         resetStallWatchdog();
         loadDanmaku();
@@ -5633,6 +5647,7 @@ const app = createApp({
         if (matchedGroup) currentGroup.value = matchedGroup;
 
         pendingResumeSec = resumeSec;
+        recordOpenedHistoryNow({ positionSec: resumeSec, durationSec: 0 });
 
         await nextTick();
         keepPlayerFocus();
@@ -5662,7 +5677,8 @@ const app = createApp({
       const wasAutoFlow = autoFlowActive.value && AUTO_FLOW_TABS.includes(currentTab.value);
       if (wasAutoFlow) {
         if (flowDetailOpen.value) {
-          // 从详情播放页返回首页全屏自动播放画面，不中断当前播放，并保持当前剧集与进度
+          // 从详情播放页返回首页全屏自动播放画面：先保存当前播放进度，再回到首页画布
+          saveProgressNow();
           flowDetailOpen.value = false;
           scheduleHomeFlowPrefetch();
           if (videoEl.value?.paused) attemptAutoplay(videoEl.value);
@@ -5675,7 +5691,7 @@ const app = createApp({
       nextTick(() => window.scrollTo?.(0, catalogScrollTop));
     }
 
-    function switchEpisode(ep) {
+    function switchEpisode(ep, options = {}) {
       if (activeEpisodeIndex.value === ep.vid_index) return;
       if (isFullscreen.value) {
         // 全屏切集时保持控件（含进度条）隐藏，旧 video 的 pause 与新 video 的 play 事件都不能将其唤醒
@@ -5683,7 +5699,7 @@ const app = createApp({
         setControlsHidden(true);
       }
       releaseRightHold();
-      saveProgressNow();
+      if (!options.skipPreviousProgressSave) saveProgressNow();
       resetPlayback();
       resetComments();
       videoErrorMessage.value = '';
@@ -5691,6 +5707,8 @@ const app = createApp({
       isBuffering.value = true;
       activeEpisodeIndex.value = ep.vid_index;
       if (shouldMarkWatchedNow()) markWatched(ep.vid_index);
+      // 与手机端播放页切换剧集一致：新一集立即记录并上报历史
+      recordOpenedHistoryNow({ positionSec: 0, durationSec: 0 });
       showEpisodeOsd();
       loadDanmaku();
       loadComments(true);
@@ -5718,14 +5736,14 @@ const app = createApp({
       }
     }
 
-    function playNextEpisode() {
+    function playNextEpisode(options = {}) {
       if (activeEpisodeIndex.value >= activeEpisodes.value.length) return;
       const next = activeEpisodes.value.find(e => e.vid_index === activeEpisodeIndex.value + 1);
       if (next) {
         // 同步分组
         const group = episodeGroups.value.find(g => next.vid_index >= g.start && next.vid_index <= g.end);
         if (group) currentGroup.value = group;
-        switchEpisode(next);
+        switchEpisode(next, options);
       }
     }
 
@@ -6137,13 +6155,14 @@ const app = createApp({
       const hasNext = activeEpisodes.value.some(ep => ep.vid_index === activeEpisodeIndex.value + 1);
       // 自动播放流主页只播当前这一集（第一集或恢复后的当前集）：播完自动进入详情页继续播放
       if (flowImmersive.value && autoFlowActive.value && AUTO_FLOW_TABS.includes(currentTab.value)) {
-        enterFlowDetail({ autoPlay: false });
+        // 首页自动流起播的当前集不写历史；进入详情页后从下一集开始记录（与手机端一致）
+        enterFlowDetail({ autoPlay: false, recordHistory: false });
         if (hasNext) {
           lockControlsForAutoAdvance();
-          playNextEpisode();
+          playNextEpisode({ skipPreviousProgressSave: true });
           return;
         }
-        playNextSeasonOrSeriesFlow({ fallbackSeries: true });
+        playNextSeasonOrSeriesFlow({ fallbackSeries: true, skipPreviousProgressSave: true });
         return;
       }
       if (hasNext) {
@@ -6430,6 +6449,8 @@ const app = createApp({
 
     function saveProgressNow(options = {}) {
       if (!activeSeries.value || !progressReady || viewMode.value !== 'theater') return;
+      // 首页自动流画布（对应手机端 playContext == HOME）：不写历史、不上报、不计已看
+      if (flowImmersive.value) return;
       const curEp = activeEpisodes.value.find(e => e.vid_index === activeEpisodeIndex.value);
       const progressPayload = {
         series_id: activeSeries.value.series_id,
@@ -6442,6 +6463,8 @@ const app = createApp({
         episode_count: activeEpisodes.value.length || Number(activeSeries.value.total) || activeEpisodeIndex.value,
         watched_indexes: [...(watchedMap.value.get(activeSeries.value.series_id) || [])]
       };
+      // 与手机端 saveProgress 一致：第一集尚未产生进度时不写入/上报
+      if (!(Number(progressPayload.position_sec) > 0) && Number(progressPayload.episode_index) <= 1) return;
       const periodicSave = options?.periodic === true;
       if (periodicSave && progressSavePending) {
         if (account.value) {
@@ -6489,6 +6512,59 @@ const app = createApp({
       if (account.value) {
         updateAccountHistoryCacheProgress(progressPayload);
         syncAccountProgress(progressPayload, options?.periodic === true);
+      }
+    }
+
+    let lastOpenHistoryKey = '';
+    let lastOpenHistoryAt = 0;
+    // 打开播放页/切换剧集时立即写入并上报一次历史（对齐手机端 recordOpenedHistory，不依赖是否已有播放进度）
+    function recordOpenedHistoryNow(options = {}) {
+      if (!activeSeries.value || viewMode.value !== 'theater') return;
+      // 首页自动流画布不记录
+      if (flowImmersive.value) return;
+      const seriesId = String(activeSeries.value.series_id || '');
+      const episodeIndex = Number(activeEpisodeIndex.value) || 0;
+      if (!seriesId || episodeIndex <= 0) return;
+      const curEp = activeEpisodes.value.find(e => e.vid_index === episodeIndex);
+      if (shouldMarkWatchedNow()) markWatched(episodeIndex);
+      const payload = {
+        series_id: seriesId,
+        series_title: activeSeries.value.series_title || '',
+        cover: activeSeries.value.cover || '',
+        episode_index: episodeIndex,
+        vid: curEp?.vid || '',
+        position_sec: Math.max(0, Number(options.positionSec ?? currentTime.value) || 0),
+        duration_sec: Math.max(0, Number(options.durationSec) || 0),
+        episode_count: activeEpisodes.value.length || Number(activeSeries.value.total) || episodeIndex,
+        watched_indexes: [...(watchedMap.value.get(seriesId) || [])]
+      };
+      // 本地历史立即写入（不触发服务端再上报云端，云端由下方单独节流上报）
+      const headers = accountAuthHeaders({ 'Content-Type': 'application/json' });
+      fetch('/api/progress', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          series_id: payload.series_id,
+          series_title: payload.series_title,
+          cover: payload.cover,
+          episode_index: payload.episode_index,
+          vid: payload.vid,
+          position_sec: payload.position_sec,
+          duration_sec: payload.duration_sec,
+          episode_count: payload.episode_count,
+          watched_indexes: payload.watched_indexes,
+          cloud_synced: true,
+        }),
+      }).catch(() => {});
+      if (account.value) {
+        updateAccountHistoryCacheProgress(payload);
+        const now = Date.now();
+        const key = `${payload.series_id}:${payload.episode_index}:${payload.position_sec}`;
+        if (key !== lastOpenHistoryKey || now - lastOpenHistoryAt >= 1500) {
+          lastOpenHistoryKey = key;
+          lastOpenHistoryAt = now;
+          syncAccountProgress(payload, false);
+        }
       }
     }
 
@@ -6920,12 +6996,12 @@ const app = createApp({
           loadViewers(true);
         }
       }, 2000);
-      // 定时每 4 秒静默上报进度
+      // 定时每 2 秒静默上报进度（与手机端一致）
       progressTimer = setInterval(() => {
         if (viewMode.value === 'theater' && isPlaying.value) {
           saveProgressNow({ periodic: true });
         }
-      }, 4000);
+      }, 2000);
       // 每 2 秒检查一次播放进度，停滞超时后自动重试本集
       stallCheckTimer = setInterval(checkPlaybackStall, 2000);
     });

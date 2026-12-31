@@ -5,6 +5,20 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import com.hongguotv.core.AppCommentPages
+import com.hongguotv.core.CatalogPage as CoreCatalogPage
+import com.hongguotv.core.DiscoveryCursor
+import com.hongguotv.core.DiscoverySelection
+import com.hongguotv.core.DramaCategory
+import com.hongguotv.core.PhoneLogin
+import com.hongguotv.core.PlaybackDeviceSession
+import com.hongguotv.core.RankPersonItem as CoreRankPersonItem
+import com.hongguotv.core.RankingMeta as CoreRankingMeta
+import com.hongguotv.core.RecommendationCursor
+import com.hongguotv.core.RecommendationFeed
+import com.hongguotv.core.Series as CoreSeries
+import com.hongguotv.core.TimedComments
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -12,7 +26,9 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 data class Drama(
     val seriesId: String,
@@ -107,7 +123,8 @@ data class RankPerson(
     val score: String,
     val intro: String,
     val subTitles: List<String>,
-    val kind: String
+    val kind: String,
+    val userId: String = "",
 )
 
 data class PersonPage(val people: List<RankPerson>, val hasMore: Boolean)
@@ -206,6 +223,25 @@ object ApiClient {
 
     @Volatile
     private var cachedPrefetchNext: Int? = null
+    @Volatile
+    private var lastCloudUploadAt: Long = 0L
+    @Volatile
+    private var lastOpenHistoryKey: String = ""
+    @Volatile
+    private var lastOpenHistoryAt: Long = 0L
+    private val watchedExecutor = Executors.newSingleThreadExecutor()
+    private val watchedPending = AtomicBoolean(false)
+    private class TvFeedSlot {
+        var cursor: RecommendationCursor = RecommendationCursor()
+        var nextPage: Int = 1
+        var lastPage: Int = 0
+        var lastResult: CoreCatalogPage? = null
+        var feed: RecommendationFeed? = null
+    }
+    private val feedLock = Any()
+    private val feedSlots = mutableMapOf<String, TvFeedSlot>()
+    private val filterLock = Any()
+    private val filterCursors = mutableMapOf<String, DiscoveryCursor?>()
 
     private val prefetchScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -218,6 +254,7 @@ object ApiClient {
     }
 
     fun setAccountToken(token: String) {
+        // TV 已改为直连红果账号，不再使用 NAS 账号 token；保留方法兼容旧调用。
         accountToken = token.trim()
     }
 
@@ -225,14 +262,13 @@ object ApiClient {
         accountNickname = nickname.trim()
     }
 
-    fun hasAccountToken(): Boolean = accountToken.isNotBlank()
+    fun hasAccountToken(): Boolean = TVAccountManager.signedIn
 
     private fun okhttp3.Request.Builder.withClientHeaders(): okhttp3.Request.Builder {
         if (deviceId.isNotBlank()) header("X-Device-Id", deviceId)
         if (deviceName.isNotBlank()) header("X-Device-Name", encodeUrl(deviceName))
         header("X-Client-Type", "android")
         if (accountNickname.isNotBlank()) header("X-User-Nickname", encodeUrl(accountNickname))
-        if (accountToken.isNotBlank()) header("Authorization", "Bearer $accountToken")
         return this
     }
 
@@ -250,6 +286,63 @@ object ApiClient {
     fun setBaseUrl(url: String) {
         baseUrl = url.trim().trimEnd('/')
         cachedPrefetchNext = null
+        if (TVAccountManager.signedIn) scheduleWatchedSync()
+    }
+
+    /** 已看集合仍然同步到 NAS（按红果用户 ID 自动建配置），历史记录不经过 NAS。 */
+    fun scheduleWatchedSync() {
+        val url = baseUrl
+        if (url.isBlank()) return
+        val profile = TVAccountManager.profile ?: return
+        val userId = profile.id.trim()
+        if (userId.isBlank()) return
+        if (!watchedPending.compareAndSet(false, true)) return
+        watchedExecutor.execute {
+            try {
+                val seriesJson = JSONObject()
+                TvLocalStore.snapshotWatchedForUser(userId).forEach { (sid, indexes) ->
+                    val arr = JSONArray()
+                    indexes.forEach { arr.put(it) }
+                    seriesJson.put(sid, arr)
+                }
+                val payload = JSONObject()
+                    .put("user_id", userId)
+                    .put("nickname", profile.nickname)
+                    .put("series", seriesJson)
+                val builder = Request.Builder()
+                    .url("$url/api/watched/sync")
+                    .header("X-Device-Id", deviceId)
+                    .header("X-Device-Name", encodeUrl(deviceName))
+                    .header("X-Client-Type", "android")
+                    .header("Content-Type", "application/json; charset=utf-8")
+                if (profile.nickname.isNotBlank()) builder.header("X-User-Nickname", encodeUrl(profile.nickname))
+                val request = builder.post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType())).build()
+                client.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) return@use
+                    val text = response.body?.string().orEmpty()
+                    val json = runCatching { JSONObject(text) }.getOrNull() ?: return@use
+                    if (!json.optBoolean("success", false)) return@use
+                    if (json.optString("user_id").trim().let { it.isNotBlank() && it != userId }) return@use
+                    val remoteObj = json.optJSONObject("series") ?: return@use
+                    val remote = mutableMapOf<String, List<Int>>()
+                    val keys = remoteObj.keys()
+                    while (keys.hasNext()) {
+                        val sid = keys.next()
+                        val arr = remoteObj.optJSONArray(sid) ?: continue
+                        val list = mutableListOf<Int>()
+                        for (i in 0 until arr.length()) {
+                            val v = arr.optInt(i, 0)
+                            if (v > 0) list.add(v)
+                        }
+                        if (list.isNotEmpty()) remote[sid] = list
+                    }
+                    TvLocalStore.mergeWatchedForUser(userId, remote)
+                }
+            } catch (_: Exception) {
+            } finally {
+                watchedPending.set(false)
+            }
+        }
     }
 
     fun streamUrl(vid: String, nextVid: String? = null, quality: String = "auto"): String {
@@ -316,12 +409,61 @@ object ApiClient {
         )
     }
 
-    suspend fun getComments(seriesId: String, vid: String, cursor: String = "", limit: Int = 30): CommentPage {
-        val json = getJson(
-            "/api/comments?seriesId=${encodeUrl(seriesId)}&vid=${encodeUrl(vid)}&limit=$limit&cursor=${encodeUrl(cursor)}",
-            timeoutSeconds = 30
+    private fun parseCoreImages(obj: JSONObject): List<CommentImage> {
+        val arr = obj.optJSONArray("images") ?: return emptyList()
+        val list = mutableListOf<CommentImage>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val url = o.optString("url").trim()
+            if (url.isNotBlank()) list.add(CommentImage(url, o.optInt("width", 0), o.optInt("height", 0)))
+        }
+        return list
+    }
+
+    private fun parseCoreComment(obj: JSONObject): CommentItem? {
+        val content = obj.optString("content").trim()
+        val images = parseCoreImages(obj)
+        if (content.isBlank() && images.isEmpty()) return null
+        val previews = mutableListOf<CommentItem>()
+        obj.optJSONArray("previewReplies")?.let { arr ->
+            for (i in 0 until minOf(arr.length(), 3)) {
+                arr.optJSONObject(i)?.let(::parseCoreComment)?.let { previews.add(it) }
+            }
+        }
+        return CommentItem(
+            commentId = obj.optString("id"),
+            author = obj.optString("author").ifBlank { "红果用户" },
+            avatar = obj.optString("avatar"),
+            content = content,
+            images = images,
+            createdAt = obj.optLong("created", 0L),
+            likes = obj.optLong("likes", 0L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
+            replyCount = obj.optLong("replyCount", 0L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
+            replyToUser = obj.optString("replyToUser"),
+            isAiBot = obj.optBoolean("isAiBot", false),
+            liked = obj.optBoolean("liked", false),
+            previewReplies = previews,
         )
-        return parseCommentPage(json)
+    }
+
+    private fun parseCoreCommentPage(json: JSONObject): CommentPage {
+        val items = mutableListOf<CommentItem>()
+        json.optJSONArray("items")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                arr.optJSONObject(i)?.let(::parseCoreComment)?.let { items.add(it) }
+            }
+        }
+        return CommentPage(
+            items = items,
+            nextCursor = json.optString("nextCursor"),
+            hasMore = json.optBoolean("hasMore", false),
+            total = json.optInt("total", items.size),
+        )
+    }
+
+    suspend fun getComments(seriesId: String, vid: String, cursor: String = "", limit: Int = 30): CommentPage = runBlockingIo {
+        val json = AppCommentPages().read(seriesId, vid, cursor, false, TVAccountManager.currentCredentials())
+        parseCoreCommentPage(json)
     }
 
     suspend fun getCommentReplies(
@@ -330,91 +472,53 @@ object ApiClient {
         commentId: String,
         cursor: String = "",
         limit: Int = 20
-    ): CommentPage {
-        val json = getJson(
-            "/api/comments/replies?seriesId=${encodeUrl(seriesId)}&vid=${encodeUrl(vid)}&commentId=${encodeUrl(commentId)}&limit=$limit&cursor=${encodeUrl(cursor)}",
-            timeoutSeconds = 30
-        )
-        return parseCommentPage(json)
+    ): CommentPage = runBlockingIo {
+        val json = AppCommentPages().readReplies(seriesId, vid, commentId, cursor, false, TVAccountManager.currentCredentials())
+        parseCoreCommentPage(json)
     }
 
-    suspend fun getDanmaku(seriesId: String, vid: String): DanmakuResult {
-        val json = getJson("/api/danmaku/${encodeUrl(seriesId)}/${encodeUrl(vid)}", timeoutSeconds = 30)
-        val items = mutableListOf<DanmakuItem>()
-        val array = json.optJSONArray("items")
-        if (array != null) {
-            for (i in 0 until array.length()) {
-                val obj = array.optJSONObject(i) ?: continue
-                val text = obj.optString("text").trim()
-                if (text.isBlank()) continue
-                val time = obj.optDouble("time", 0.0).takeIf { it.isFinite() } ?: 0.0
-                items.add(
-                    DanmakuItem(
-                        time = time,
-                        text = text,
-                        color = obj.optString("color"),
-                        mode = obj.optString("mode"),
-                        likes = obj.optInt("likes", 0).coerceAtLeast(0)
-                    )
-                )
+    suspend fun getDanmaku(seriesId: String, vid: String, durationMs: Long = 0L): DanmakuResult = runBlockingIo {
+        val duration = durationMs.takeIf { it in 1..86_400_000L } ?: 3_600_000L
+        val all = linkedMapOf<String, DanmakuItem>()
+        var start = 0L
+        var guard = 0
+        while (guard++ < 20) {
+            val result = TimedComments(TvCore.repository.http).read(seriesId, vid, start, duration, "")
+            val arr = result.optJSONArray("items") ?: break
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val text = o.optString("text").trim()
+                val timeMs = o.optLong("timeMS", -1L)
+                if (text.isBlank() || timeMs < 0L) continue
+                val key = o.optString("id").ifBlank { "$timeMs|$text" }
+                all[key] = DanmakuItem(time = timeMs / 1000.0, text = text)
             }
+            val next = result.optLong("nextMS", 0L)
+            val hasMore = result.optBoolean("hasMore", false)
+            if (!hasMore || next <= start || next >= duration) break
+            start = next
         }
-        return DanmakuResult(
-            success = json.optBoolean("success", true),
-            items = items,
-            notice = json.optString("notice")
-        )
+        DanmakuResult(success = true, items = all.values.sortedBy { it.time }, notice = "")
     }
 
-    suspend fun getPrefetchNext(): Int {
-        cachedPrefetchNext?.let { return it }
-        val value = runCatching {
-            getJson("/api/config", timeoutSeconds = 8).optInt("prefetchNext", 2)
-        }.getOrNull()
-        if (value != null) cachedPrefetchNext = value.coerceIn(0, 6)
-        return (value ?: 2).coerceIn(0, 6)
-    }
+    suspend fun getPrefetchNext(): Int = 2
 
-    // 自动播放流首页预取：当前部 + 后续若干部第一集交给服务端提前缓存（对齐网页端 /api/prefetch-home）
     suspend fun prefetchHome(vids: List<String>, quality: String = "auto", hevc: Boolean = true) {
-        val array = JSONArray()
-        for (vid in vids) if (vid.isNotBlank()) array.put(vid)
-        val payload = JSONObject()
-            .put("vids", array)
-            .put("quality", quality)
-            .put("hevc", hevc)
-        runCatching { postJson("/api/prefetch-home", payload, timeoutSeconds = 8) }
+        // TV 直连红果播放，预取由核心播放器按需完成，无 NAS 预取接口。
     }
 
     fun cancelHomeFlowPrefetch() {
-        prefetchScope.launch { prefetchHome(emptyList()) }
     }
 
-    // 播放中预取后续集（对齐网页端 /api/prefetch-media/:vid 与 /api/prefetch/:vid）
     suspend fun prefetchMedia(vid: String, quality: String = "auto", hevc: Boolean = true) {
-        if (vid.isBlank()) return
-        val query = buildList {
-            if (!hevc) add("hevc=0")
-            if (quality != "auto") add("quality=${encodeUrl(quality)}")
-        }.joinToString("&")
-        val suffix = if (query.isBlank()) "" else "?$query"
-        runCatching { postJson("/api/prefetch-media/${encodeUrl(vid)}$suffix", null, timeoutSeconds = 8) }
     }
 
     suspend fun prefetchEpisode(vid: String, quality: String = "auto", hevc: Boolean = true) {
-        if (vid.isBlank()) return
-        val query = buildList {
-            if (!hevc) add("hevc=0")
-            if (quality != "auto") add("quality=${encodeUrl(quality)}")
-        }.joinToString("&")
-        val suffix = if (query.isBlank()) "" else "?$query"
-        runCatching { postJson("/api/prefetch/${encodeUrl(vid)}$suffix", null, timeoutSeconds = 8) }
     }
 
     fun avatarProxyUrl(avatar: String): String {
-        val clean = avatar.trim()
-        if (clean.isBlank()) return ""
-        return "$baseUrl/api/account/avatar?url=${encodeUrl(clean)}"
+        // 头像直接使用红果返回的地址，不再依赖 NAS 代理。
+        return avatar.trim()
     }
 
     suspend fun testConnection(url: String): Result<ConnectionResult> = withContext(Dispatchers.IO) {
@@ -504,112 +608,142 @@ object ApiClient {
     }
 
     suspend fun getAuthMe(): Pair<Boolean, AccountInfo?> {
-        val json = getJson("/api/auth/me", timeoutSeconds = 10)
-        val signedIn = json.optBoolean("signedIn", false)
-        return signedIn to parseAccountInfo(json.optJSONObject("account"))
+        val info = TVAccountManager.accountInfo()
+        return (TVAccountManager.signedIn && info != null) to info
     }
 
-    suspend fun startQrLogin(): QrLoginStart {
-        val json = postJson("/api/auth/qr/start", timeoutSeconds = 15)
-        val loginId = json.optString("loginId").trim()
-        if (loginId.isBlank()) {
-            throw ApiException(json.optString("error").ifBlank { "获取登录二维码失败" })
+    suspend fun startQrLogin(): QrLoginStart = runBlockingIo {
+        val session = TVAccountManager.startQrLogin()
+        QrLoginStart(
+            loginId = session.loginId,
+            image = "data:image/png;base64," + android.util.Base64.encodeToString(session.image, android.util.Base64.NO_WRAP),
+            expiresIn = session.expiresIn,
+        )
+    }
+
+    suspend fun pollQrLogin(loginId: String): QrLoginPoll = runBlockingIo {
+        val poll = TVAccountManager.pollQrLogin(loginId)
+        when (poll.status) {
+            "error" -> throw ApiException(poll.error.ifBlank { "扫码登录失败，请重试" })
+            "signed-in" -> QrLoginPoll(status = "signed-in", token = poll.account?.id.orEmpty(), account = poll.account)
+            else -> QrLoginPoll(status = poll.status)
         }
-        return QrLoginStart(
-            loginId = loginId,
-            image = json.optString("image"),
-            expiresIn = json.optInt("expiresIn", 180)
+    }
+
+    suspend fun cancelLogin(loginId: String): Boolean = runBlockingIo {
+        TVAccountManager.cancelQrLogin()
+        true
+    }
+
+    suspend fun logoutAccount(): Boolean = runBlockingIo {
+        TVAccountManager.logout()
+        true
+    }
+
+    suspend fun sendSmsCode(mobile: String): PhoneLogin.Sent = runBlockingIo {
+        TVAccountManager.sendSmsCode(mobile)
+    }
+
+    suspend fun verifySmsLogin(code: String): AccountInfo = runBlockingIo {
+        val p = TVAccountManager.verifySmsLogin(code)
+        AccountInfo(id = p.id, nickname = p.nickname.ifBlank { "红果用户" }, avatar = p.avatar)
+    }
+
+    private fun parseCoreTags(raw: String): List<String> =
+        raw.split('·', ',', '，', '/')
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+
+    private fun coreEpisodeCount(badge: String): Int =
+        Regex("(?:全|共)\\s*(\\d+)\\s*集").find(badge)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+
+    private fun coreSeriesToDrama(s: CoreSeries, updatedAt: Long = 0L): Drama {
+        val local = TvLocalStore.historyFor(s.id)
+        return Drama(
+            seriesId = s.id,
+            title = s.title,
+            cover = s.cover,
+            episodeCount = coreEpisodeCount(s.badge),
+            description = s.description,
+            tags = parseCoreTags(s.tags),
+            badge = s.officialBadge.trim().takeIf { it.isNotBlank() },
+            badgeColor = null,
+            watchedIndex = local?.episodeIndex ?: 0,
+            updatedAt = updatedAt.takeIf { it > 0L } ?: (local?.updatedAt ?: 0L),
         )
     }
 
-    suspend fun pollQrLogin(loginId: String): QrLoginPoll {
-        val json = getJson("/api/auth/qr/poll?loginId=${encodeUrl(loginId)}", timeoutSeconds = 12)
-        return QrLoginPoll(
-            status = json.optString("status"),
-            token = json.optString("token"),
-            account = parseAccountInfo(json.optJSONObject("account"))
+    private fun corePersonToTv(item: CoreRankPersonItem): RankPerson =
+        RankPerson(
+            actorId = item.actorId,
+            name = item.name,
+            avatar = item.avatar,
+            rank = item.rank,
+            score = item.score,
+            intro = item.intro,
+            subTitles = item.subTitles,
+            kind = item.kind,
+            userId = item.userId,
         )
-    }
 
-    suspend fun cancelLogin(loginId: String): Boolean =
-        runCatching { postJson("/api/auth/cancel", JSONObject().put("loginId", loginId), timeoutSeconds = 8) }.isSuccess
+    private fun coreCatalogToTv(page: CoreCatalogPage): CatalogPage =
+        CatalogPage(page.items.map { coreSeriesToDrama(it) }, page.hasMore)
 
-    suspend fun logoutAccount(): Boolean =
-        runCatching { postJson("/api/auth/logout", timeoutSeconds = 12) }.isSuccess
-
-    suspend fun getAccountFavorites(): List<Drama> {
-        val json = getJson("/api/account/favorites", timeoutSeconds = 30)
-        return parseDramaArray(json.optJSONArray("results"))
+    suspend fun getAccountFavorites(): List<Drama> = runBlockingIo {
+        if (!TVAccountManager.signedIn) throw ApiException("请先登录红果账号")
+        TVAccountManager.favorites().map { coreSeriesToDrama(it.series, it.collectedAt) }
     }
 
     suspend fun getAccountHistory(): List<Drama> {
-        val json = getJson("/api/account/history?refresh=1", timeoutSeconds = 30)
-        return parseDramaArray(json.optJSONArray("results"))
+        if (!TVAccountManager.signedIn) return emptyList()
+        val hist = TVAccountManager.refreshCloudHistory(force = true)
+        return hist.map { cp ->
+            val existing = TvLocalStore.historyFor(cp.series.id)
+            Drama(
+                seriesId = cp.series.id,
+                title = cp.series.title.ifBlank { existing?.title.orEmpty() },
+                cover = cp.series.cover.ifBlank { existing?.cover.orEmpty() },
+                episodeCount = cp.episodeCount.takeIf { it > 0 } ?: coreEpisodeCount(cp.series.badge),
+                description = cp.series.description,
+                tags = parseCoreTags(cp.series.tags),
+                badge = cp.series.officialBadge.trim().takeIf { it.isNotBlank() },
+                badgeColor = null,
+                watchedIndex = cp.episodeIndex + 1,
+                updatedAt = cp.updatedAt,
+            )
+        }
     }
 
     suspend fun syncLocalHistoryToAccount() {
-        postJson("/api/account/history/sync-local", JSONObject(), timeoutSeconds = 30)
+        // 历史已改为 TV 本机存储 + 直连红果云端，不再向 NAS 迁移/同步本机历史。
     }
 
-    suspend fun toggleAccountFavorite(seriesId: String, favorite: Boolean): Boolean {
-        val json = postJson(
-            "/api/account/favorites/toggle",
-            JSONObject().put("seriesId", seriesId).put("favorite", favorite),
-            timeoutSeconds = 20
-        )
-        if (json.optBoolean("success", true) == false) {
-            throw ApiException(json.optString("error").ifBlank { "收藏保存失败" })
-        }
-        return json.optBoolean("is_favorite", favorite)
+    suspend fun toggleAccountFavorite(seriesId: String, favorite: Boolean): Boolean = runBlockingIo {
+        if (!TVAccountManager.signedIn) throw ApiException("请先登录红果账号")
+        TVAccountManager.setFavorite(seriesId, favorite)
+        favorite
     }
 
-    suspend fun getAccountLikes(): Set<String> {
-        val json = getJson("/api/account/likes", timeoutSeconds = 30)
-        val ids = linkedSetOf<String>()
-        val arr = json.optJSONArray("series_ids")
-        if (arr != null) {
-            for (i in 0 until arr.length()) {
-                val id = arr.optString(i).trim()
-                if (id.isNotBlank()) ids.add(id)
-            }
-        }
-        val rows = json.optJSONArray("results")
-        if (rows != null) {
-            for (i in 0 until rows.length()) {
-                val id = rows.optJSONObject(i)?.optString("series_id")?.trim().orEmpty()
-                if (id.isNotBlank()) ids.add(id)
-            }
-        }
-        return ids
+    suspend fun getAccountLikes(): Set<String> = runBlockingIo {
+        if (!TVAccountManager.signedIn) return@runBlockingIo emptySet()
+        TVAccountManager.likes()
     }
 
-    suspend fun toggleAccountLike(seriesId: String, liked: Boolean): Boolean {
-        val json = postJson(
-            "/api/account/likes/toggle",
-            JSONObject().put("seriesId", seriesId).put("liked", liked),
-            timeoutSeconds = 20
-        )
-        if (json.optBoolean("success", true) == false) {
-            throw ApiException(json.optString("error").ifBlank { if (liked) "点赞保存失败" else "取消点赞失败" })
-        }
-        return json.optBoolean("is_liked", liked)
+    suspend fun toggleAccountLike(seriesId: String, liked: Boolean): Boolean = runBlockingIo {
+        if (!TVAccountManager.signedIn) throw ApiException("请先登录红果账号")
+        TVAccountManager.setSeriesLike(seriesId, liked)
+        liked
     }
 
-    suspend fun getReservations(online: Boolean): List<Drama> {
-        val json = getJson("/api/reservations?page=1&online=${if (online) 1 else 0}", timeoutSeconds = 30)
-        return parseDramaArray(json.optJSONArray("results"))
+    suspend fun getReservations(online: Boolean): List<Drama> = runBlockingIo {
+        if (!TVAccountManager.signedIn) return@runBlockingIo emptyList()
+        TVAccountManager.reservations(online).map { coreSeriesToDrama(it.series).copy(updatedAt = it.publishAt) }
     }
 
-    suspend fun toggleReservation(seriesId: String, reserved: Boolean): Boolean {
-        val json = postJson(
-            "/api/reservations",
-            JSONObject().put("seriesId", seriesId).put("reserved", reserved),
-            timeoutSeconds = 20
-        )
-        if (json.optBoolean("success", true) == false) {
-            throw ApiException(json.optString("error").ifBlank { if (reserved) "预约失败" else "取消预约失败" })
-        }
-        return json.optBoolean("reserved", reserved)
+    suspend fun toggleReservation(seriesId: String, reserved: Boolean): Boolean = runBlockingIo {
+        if (!TVAccountManager.signedIn) throw ApiException("请先登录红果账号")
+        TVAccountManager.reserve(seriesId, reserved)
+        reserved
     }
 
     private suspend fun <T> runBlockingIo(block: () -> T): T = withContext(Dispatchers.IO) { block() }
@@ -660,229 +794,268 @@ object ApiClient {
         return list
     }
 
-    suspend fun getCatalog(category: String, page: Int): CatalogPage {
-        val json = getJson("/api/catalog?category=${encodeUrl(category)}&page=$page")
-        return CatalogPage(parseDramaArray(json.optJSONArray("results")), json.optBoolean("hasMore", false))
+    private fun resetFeedSlot(slot: TvFeedSlot) {
+        slot.cursor = RecommendationCursor()
+        slot.nextPage = 1
+        slot.lastPage = 0
+        slot.lastResult = null
+        slot.feed = null
     }
 
-    suspend fun search(keyword: String, page: Int): CatalogPage {
-        val json = getJson("/api/search?keyword=${encodeUrl(keyword)}&page=$page")
-        return CatalogPage(parseDramaArray(json.optJSONArray("results")), json.optBoolean("hasMore", false))
-    }
-
-    suspend fun searchSuggest(keyword: String): List<String> {
-        val json = getJson("/api/search/suggest?keyword=${encodeUrl(keyword)}", timeoutSeconds = 8)
-        return parseStringArray(json.optJSONArray("results"))
-    }
-
-    suspend fun getSearchHistory(): List<String> {
-        val text = getJsonArrayText("/api/search-history")
-        val array = runCatching { JSONArray(text) }.getOrNull() ?: JSONArray()
-        return parseStringArray(array)
-    }
-
-    suspend fun updateSearchHistory(action: String, keyword: String = ""): List<String> = runBlockingIo {
-        val payload = JSONObject().put("action", action)
-        if (action != "clear") payload.put("keyword", keyword)
-        val request = Request.Builder()
-            .url("$baseUrl/api/search-history")
-            .withClientHeaders()
-            .header("Content-Type", "application/json")
-            .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
-            .build()
-        client.newCall(request).execute().use { response ->
-            val body = response.body?.string().orEmpty()
-            if (!response.isSuccessful) {
-                val message = runCatching { JSONObject(body).optString("error") }.getOrNull()
-                    .takeUnless { it.isNullOrBlank() }
-                throw ApiException(message ?: "请求失败 (${response.code})")
-            }
-            val array = runCatching { JSONArray(body) }.getOrNull() ?: JSONArray()
-            parseStringArray(array)
+    private fun ensureFeedSlot(slot: TvFeedSlot, category: String) {
+        if (slot.feed != null) return
+        val categoryType = when (category) {
+            "real-drama" -> DramaCategory.REAL
+            "ai-drama" -> DramaCategory.AI
+            "comic-drama" -> DramaCategory.COMIC
+            else -> null
         }
-    }
-
-    private fun parseStringArray(array: JSONArray?): List<String> {
-        if (array == null) return emptyList()
-        val list = mutableListOf<String>()
-        for (i in 0 until array.length()) {
-            val value = array.optString(i).trim()
-            if (value.isNotEmpty()) list.add(value)
-        }
-        return list
-    }
-
-    suspend fun getRankingMeta(): RankingMeta {
-        val json = getJson("/api/rankings/meta")
-        val groups = mutableListOf<RankingGroup>()
-        val groupArray = json.optJSONArray("groups") ?: JSONArray()
-        for (i in 0 until groupArray.length()) {
-            val g = groupArray.optJSONObject(i) ?: continue
-            val boards = mutableListOf<RankingBoard>()
-            val boardArray = g.optJSONArray("boards") ?: JSONArray()
-            for (j in 0 until boardArray.length()) {
-                val b = boardArray.optJSONObject(j) ?: continue
-                val genders = mutableListOf<GenderOption>()
-                val genderArray = b.optJSONArray("genders") ?: JSONArray()
-                for (k in 0 until genderArray.length()) {
-                    val gender = genderArray.optJSONObject(k) ?: continue
-                    genders.add(GenderOption(gender.optString("id"), gender.optString("label")))
-                }
-                boards.add(RankingBoard(b.optString("id"), b.optString("label"), genders))
-            }
-            groups.add(RankingGroup(g.optString("id"), g.optString("label"), boards))
-        }
-        return RankingMeta(groups)
-    }
-
-    suspend fun getRankings(group: String, board: String, gender: String = "", page: Int = 1): CatalogPage {
-        val json = getJson(
-            "/api/rankings/list?group=${encodeUrl(group)}&board=${encodeUrl(board)}" +
-                "&gender=${encodeUrl(gender)}&page=$page"
+        slot.feed = RecommendationFeed(
+            http = TvCore.repository.http,
+            account = TVAccountManager.currentCredentials(),
+            cursor = slot.cursor,
+            category = categoryType,
+            playbackSession = PlaybackDeviceSession.shared,
         )
-        return CatalogPage(parseDramaArray(json.optJSONArray("results")), json.optBoolean("hasMore", false))
     }
 
-    suspend fun getPersonRankings(group: String, board: String, gender: String = "", page: Int = 1): PersonPage {
-        val json = getJson(
-            "/api/rankings/list?group=${encodeUrl(group)}&board=${encodeUrl(board)}" +
-                "&gender=${encodeUrl(gender)}&page=$page"
-        )
-        val people = mutableListOf<RankPerson>()
-        val array = json.optJSONArray("actors") ?: JSONArray()
-        for (i in 0 until array.length()) {
-            val obj = array.optJSONObject(i) ?: continue
-            val id = obj.optString("actor_id").ifBlank { obj.optString("character_id") }
-            val name = obj.optString("name")
-            if (name.isBlank()) continue
-            val subTitles = mutableListOf<String>()
-            val subArray = obj.optJSONArray("sub_titles")
-            if (subArray != null) {
-                for (j in 0 until subArray.length()) {
-                    val text = subArray.optString(j)
-                    if (text.isNotBlank()) subTitles.add(text)
+    /** 取指定页（页码为 1 起步）。游标失效或页码回退时重置并从第 1 页补齐，任何情况下不把分页异常抛给界面。 */
+    suspend fun getCatalog(category: String, page: Int): CatalogPage = runBlockingIo {
+        val safePage = page.coerceIn(1, 100)
+        val slot = synchronized(feedLock) { feedSlots.getOrPut(category) { TvFeedSlot() } }
+        synchronized(slot) {
+            if (safePage <= 1) {
+                resetFeedSlot(slot)
+            } else if (slot.feed != null && safePage == slot.lastPage && slot.lastResult != null) {
+                return@runBlockingIo coreCatalogToTv(slot.lastResult!!)
+            } else if (slot.feed != null && safePage != slot.nextPage) {
+                resetFeedSlot(slot)
+            }
+            ensureFeedSlot(slot, category)
+            var attempt = 0
+            while (true) {
+                try {
+                    var cursorPage = if (slot.nextPage == 1) 1 else slot.nextPage
+                    // 重置后若请求的是后面的页，从第 1 页开始补拉到目标页
+                    if (cursorPage == 1 && safePage > 1) cursorPage = 1
+                    var result: CoreCatalogPage? = null
+                    while (cursorPage <= safePage) {
+                        result = slot.feed!!.page(cursorPage)
+                        slot.nextPage = cursorPage + 1
+                        slot.lastPage = cursorPage
+                        slot.lastResult = result
+                        cursorPage++
+                    }
+                    return@runBlockingIo coreCatalogToTv(result!!)
+                } catch (e: Exception) {
+                    val msg = e.message.orEmpty()
+                    if (attempt++ == 0 && (msg.contains("推荐已刷新") || msg.contains("重新获取") || msg.contains("推荐续页"))) {
+                        resetFeedSlot(slot)
+                        ensureFeedSlot(slot, category)
+                        continue
+                    }
+                    throw e
                 }
             }
-            people.add(
-                RankPerson(
-                    actorId = id,
-                    name = name,
-                    avatar = obj.optString("avatar"),
-                    rank = obj.optInt("rank", people.size + 1),
-                    score = obj.optString("score"),
-                    intro = obj.optString("intro"),
-                    subTitles = subTitles,
-                    kind = obj.optString("kind").ifBlank { "actor" }
+            @Suppress("UNREACHABLE_CODE")
+            coreCatalogToTv(CoreCatalogPage(emptyList(), false))
+        }
+    }
+
+    suspend fun search(keyword: String, page: Int): CatalogPage = runBlockingIo {
+        coreCatalogToTv(TvCore.repository.searchAll(keyword, page, null))
+    }
+
+    suspend fun searchSuggest(keyword: String): List<String> = runBlockingIo {
+        TvCore.repository.searchSuggestions(keyword)
+    }
+
+    suspend fun getSearchHistory(): List<String> = TvLocalStore.searchHistory()
+
+    suspend fun updateSearchHistory(action: String, keyword: String = ""): List<String> =
+        TvLocalStore.updateSearchHistory(action, keyword)
+
+    suspend fun getRankingMeta(): RankingMeta = runBlockingIo {
+        val meta: CoreRankingMeta = TvCore.repository.rankingMeta()
+        RankingMeta(
+            meta.groups.map { g ->
+                RankingGroup(
+                    id = g.id,
+                    label = g.label,
+                    boards = g.boards.map { b ->
+                        RankingBoard(
+                            id = b.id,
+                            label = b.label,
+                            genders = b.genders.map { GenderOption(it.id, it.label) }
+                        )
+                    }
                 )
-            )
-        }
-        return PersonPage(people, json.optBoolean("hasMore", false))
+            }
+        )
     }
 
-    suspend fun getPersonWorks(person: RankPerson): List<Drama> {
-        val path = if (person.kind == "character") {
-            "/api/characters/${encodeUrl(person.actorId)}/works"
-        } else {
-            "/api/actors/${encodeUrl(person.actorId)}/works?count=40&offset=0"
-        }
-        val json = getJson(path, timeoutSeconds = 30)
-        return parseDramaArray(json.optJSONArray("works"))
+    suspend fun getRankings(group: String, board: String, gender: String = "", page: Int = 1): CatalogPage = runBlockingIo {
+        val result = TvCore.repository.rankingPage(group, board, gender, page)
+        CatalogPage(result.dramas.map { coreSeriesToDrama(it) }, result.hasMore && result.dramas.isNotEmpty())
     }
+
+    suspend fun getPersonRankings(group: String, board: String, gender: String = "", page: Int = 1): PersonPage = runBlockingIo {
+        val result = TvCore.repository.rankingPage(group, board, gender, page)
+        PersonPage(result.people.map { corePersonToTv(it) }, result.hasMore && result.people.isNotEmpty())
+    }
+
+    suspend fun getPersonWorks(person: RankPerson): List<Drama> = runBlockingIo {
+        val works = if (person.kind == "character") {
+            TvCore.repository.characterWorks(person.userId.ifBlank { person.actorId })
+        } else {
+            TvCore.repository.actorWorks(person.actorId)
+        }
+        works.map { coreSeriesToDrama(it) }
+    }
+
+    private fun buildDiscoverySelection(filters: Map<String, List<String>>): DiscoverySelection {
+        val values = mutableMapOf<String, String>()
+        val multi = mutableMapOf<String, List<String>>()
+        for ((type, raw) in filters) {
+            if (type !in DiscoverySelection.labels) continue
+            val valid = raw.map { it.trim() }.filter { it.matches(Regex("[a-zA-Z0-9_-]{1,80}")) }
+            if (valid.isEmpty()) continue
+            if (type in DiscoverySelection.MULTI_TYPES) multi[type] = valid.take(30)
+            else values[type] = valid.first()
+        }
+        return runCatching { DiscoverySelection(values, multi) }.getOrDefault(DiscoverySelection())
+    }
+
+    private fun filterKey(selection: DiscoverySelection): String =
+        selection.values.toSortedMap().entries.joinToString(",") { "${it.key}=${it.value}" } + "|" +
+            selection.multiValues.toSortedMap().entries.joinToString(",") { (k, list) -> "$k=${list.sorted().joinToString("&")}" }
 
     suspend fun getFilterPage(genre: String = "short_play", page: Int = 1): FilterPage =
-        getFilterPage(mapOf("genre" to listOf(genre)), page)
+        getFilterPage(if (genre.isBlank()) emptyMap() else mapOf("genre" to listOf(genre)), page)
 
-    suspend fun getFilterPage(filters: Map<String, List<String>>, page: Int = 1): FilterPage {
-        val parts = mutableListOf("page=$page")
-        for ((key, values) in filters) {
-            for (value in values) {
-                if (value.isNotBlank()) parts.add("${encodeUrl(key)}=${encodeUrl(value)}")
-            }
+    suspend fun getFilterPage(filters: Map<String, List<String>>, page: Int = 1): FilterPage = runBlockingIo {
+        val selection = buildDiscoverySelection(filters)
+        val key = filterKey(selection)
+        val result = synchronized(filterLock) {
+            val cursor = if (page <= 1) null else filterCursors[key]
+            val response = TvCore.repository.filteredDiscovery(selection, cursor)
+            filterCursors[key] = response.next
+            response
         }
-        val json = getJson("/api/filters/list?${parts.joinToString("&")}")
-        val rows = mutableListOf<SelectorRow>()
-        val rowArray = json.optJSONArray("selectorRows") ?: JSONArray()
-        for (i in 0 until rowArray.length()) {
-            val row = rowArray.optJSONObject(i) ?: continue
-            val items = mutableListOf<SelectorItem>()
-            val itemArray = row.optJSONArray("items") ?: JSONArray()
-            for (j in 0 until itemArray.length()) {
-                val item = itemArray.optJSONObject(j) ?: continue
-                items.add(SelectorItem(item.optString("id"), item.optString("label")))
+        FilterPage(
+            results = result.items.map { coreSeriesToDrama(it) },
+            hasMore = result.next != null,
+            rows = result.groups.map { g ->
+                SelectorRow(
+                    type = g.type,
+                    label = g.label,
+                    items = g.options.map { SelectorItem(it.id, it.label) }
+                )
             }
-            rows.add(SelectorRow(row.optString("type"), row.optString("label"), items))
-        }
-        return FilterPage(
-            results = parseDramaArray(json.optJSONArray("results")),
-            hasMore = json.optBoolean("hasMore", false),
-            rows = rows
         )
     }
 
     suspend fun getSeriesDetail(seriesId: String, initial: Drama? = null): SeriesDetail {
-        val json = getJson("/api/series/$seriesId")
-        val episodes = mutableListOf<Episode>()
-        val episodeArray = json.optJSONArray("episodes") ?: JSONArray()
-        for (i in 0 until episodeArray.length()) {
-            val ep = episodeArray.optJSONObject(i) ?: continue
-            val vid = ep.optString("vid")
-            if (vid.isBlank()) continue
-            val index = ep.optInt("vid_index", i + 1).let { if (it > 0) it else i + 1 }
-            episodes.add(Episode(vid = vid, index = index, title = ep.optString("title").ifBlank { "第${index}集" }))
+        if (TVAccountManager.signedIn) {
+            withTimeoutOrNull(2500L) { TVAccountManager.refreshCloudHistory() }
         }
-        episodes.sortBy { it.index }
-        val progress = json.optJSONObject("saved_progress")
-        val watchedSet = mutableSetOf<Int>()
-        progress?.optJSONArray("watched_indexes")?.let { arr ->
-            for (i in 0 until arr.length()) {
-                val value = arr.optInt(i, 0)
-                if (value > 0) watchedSet.add(value)
-            }
-        }
-        val social = json.optJSONObject("social_info")
-        val likeCount = optLongFlexible(social?.opt("like_count") ?: json.opt("like_count"))
-        val favoriteCount = optLongFlexible(social?.opt("favorite_count") ?: json.opt("favorite_count"))
+        val core = withContext(Dispatchers.IO) {
+            val seed = if (initial != null) {
+                CoreSeries(
+                    id = seriesId,
+                    title = initial.title,
+                    cover = initial.cover,
+                    description = initial.description,
+                    badge = initial.badge.orEmpty(),
+                    tags = initial.tags.joinToString(" · "),
+                )
+            } else CoreSeries(seriesId, "")
+            runCatching { TvCore.repository.detail(seed) }.getOrNull()
+        } ?: throw ApiException("剧集详情加载失败，请稍后重试")
+        val episodes = core.episodes.mapIndexed { i, vid -> Episode(vid = vid, index = i + 1, title = "第${i + 1}集") }
+        val localHistory = TvLocalStore.historyFor(seriesId)
+        val localWatched = TvLocalStore.watchedFor(seriesId)
+        scheduleWatchedSync()
         return SeriesDetail(
-            seriesId = json.optString("series_id").ifBlank { seriesId },
-            title = json.optString("series_title").ifBlank { initial?.title.orEmpty() },
-            cover = json.optString("cover").ifBlank { initial?.cover.orEmpty() },
-            intro = json.optString("intro").ifBlank { json.optString("description").ifBlank { initial?.description.orEmpty() } },
-            total = json.optInt("total", 0).let { if (it > 0) it else episodes.size },
-            tags = parseTags(json).ifEmpty { initial?.tags.orEmpty() },
-            badge = optNullableString(json, "official_badge") ?: initial?.badge,
-            badgeColor = optNullableString(json, "official_badge_color") ?: initial?.badgeColor,
+            seriesId = seriesId,
+            title = core.series.title.ifBlank { initial?.title.orEmpty() },
+            cover = core.series.cover.ifBlank { initial?.cover.orEmpty() },
+            intro = core.series.description.ifBlank { initial?.description.orEmpty() },
+            total = episodes.size.coerceAtLeast(coreEpisodeCount(core.series.badge)),
+            tags = parseCoreTags(core.series.tags).ifEmpty { initial?.tags.orEmpty() },
+            badge = core.series.officialBadge.trim().ifBlank { initial?.badge.orEmpty().trim() }.takeIf { it.isNotBlank() },
+            badgeColor = initial?.badgeColor,
             episodes = episodes,
-            savedEpisodeIndex = progress?.optInt("episode_index", 0) ?: 0,
-            savedPositionSec = progress?.optDouble("position_sec", 0.0) ?: 0.0,
-            savedWatchedIndexes = watchedSet,
-            likeCount = likeCount,
-            favoriteCount = favoriteCount
+            savedEpisodeIndex = localHistory?.episodeIndex?.takeIf { it > 0 } ?: 0,
+            savedPositionSec = localHistory?.positionSec ?: 0.0,
+            savedWatchedIndexes = localWatched,
+            likeCount = core.likeCount,
+            favoriteCount = core.favoriteCount
         )
     }
 
-    suspend fun getRelatedSeasons(seriesId: String): List<RelatedSeason> {
-        val json = getJson("/api/series/${encodeUrl(seriesId)}/related")
-        val array = json.optJSONArray("results") ?: return emptyList()
-        val list = mutableListOf<RelatedSeason>()
-        for (i in 0 until array.length()) {
-            val obj = array.optJSONObject(i) ?: continue
-            val id = obj.optString("series_id")
-            val title = obj.optString("series_title")
-            if (id.isBlank() || title.isBlank()) continue
-            val total = obj.optInt("total", 0).let { if (it > 0) it else obj.optInt("episode_count", 0) }
-            list.add(
-                RelatedSeason(
-                    seriesId = id,
-                    title = title,
-                    cover = obj.optString("cover"),
-                    episodeCount = total,
-                    seasonIndex = obj.optInt("season_index", 0),
-                    seasonLabel = obj.optString("season_label"),
-                    upcoming = obj.optBoolean("upcoming", false)
-                )
+    suspend fun getRelatedSeasons(seriesId: String): List<RelatedSeason> = runBlockingIo {
+        TvCore.repository.related(seriesId).map { work ->
+            RelatedSeason(
+                seriesId = work.series.id,
+                title = work.series.title,
+                cover = work.series.cover,
+                episodeCount = coreEpisodeCount(work.series.badge),
+                seasonIndex = work.seasonIndex,
+                seasonLabel = work.season,
+                upcoming = work.upcoming,
             )
         }
-        return list
+    }
+
+    /**
+     * 进入播放页/切换剧集时立即写入并上报一次历史记录（不依赖是否已产生播放进度），
+     * 与手机端 recordOpenedHistory 保持一致；首页自动流画布不会调用此方法。
+     */
+    suspend fun recordOpenedHistory(
+        seriesId: String,
+        seriesTitle: String,
+        cover: String,
+        episodeIndex: Int,
+        vid: String,
+        positionSec: Double = 0.0,
+        episodeCount: Int = 0,
+        watchedIndexes: Collection<Int>? = null,
+    ): Boolean = runBlockingIo {
+        if (seriesId.isBlank()) return@runBlockingIo false
+        val idx = episodeIndex.coerceAtLeast(1)
+        val pos = positionSec.coerceAtLeast(0.0)
+        val now = System.currentTimeMillis()
+        TvLocalStore.recordHistory(
+            seriesId = seriesId,
+            title = seriesTitle,
+            cover = cover,
+            episodeIndex = idx,
+            positionSec = pos,
+            episodeCount = episodeCount.coerceAtLeast(0),
+            updatedAt = now,
+        )
+        if (watchedIndexes != null) {
+            if (TvLocalStore.setWatched(seriesId, watchedIndexes)) scheduleWatchedSync()
+        }
+        if (!vid.matches(Regex("[0-9]{1,30}"))) return@runBlockingIo true
+        val key = "$seriesId:$idx:$pos"
+        if (key == lastOpenHistoryKey && now - lastOpenHistoryAt < 1500L) return@runBlockingIo true
+        lastOpenHistoryKey = key
+        lastOpenHistoryAt = now
+        if (TVAccountManager.signedIn) {
+            TVAccountManager.uploadProgress(
+                seriesId = seriesId,
+                seriesTitle = seriesTitle,
+                cover = cover,
+                vid = vid,
+                episodeIndex0 = idx - 1,
+                positionMs = (pos * 1000.0).toLong(),
+                durationMs = 0L,
+                episodeCount = episodeCount.coerceAtLeast(0),
+            )
+        }
+        true
     }
 
     suspend fun saveProgress(
@@ -894,38 +1067,59 @@ object ApiClient {
         positionSec: Double,
         durationSec: Double,
         episodeCount: Int = 0,
-        watchedIndexes: Collection<Int>? = null
+        watchedIndexes: Collection<Int>? = null,
+        autoFlow: Boolean = false,
     ): Boolean = runBlockingIo {
-        val payload = JSONObject()
-            .put("series_id", seriesId)
-            .put("series_title", seriesTitle)
-            .put("cover", cover)
-            .put("episode_index", episodeIndex)
-            .put("vid", vid)
-            .put("position_sec", positionSec.coerceAtLeast(0.0))
-            .put("duration_sec", durationSec.coerceAtLeast(0.0))
-            .put("episode_count", episodeCount.coerceAtLeast(0))
+        // 首页自动流画布（对应手机端 playContext == HOME）不写历史、不上报；只有进入播放页后才记录/上报。
+        if (autoFlow) return@runBlockingIo true
+        val now = System.currentTimeMillis()
+        val idx = episodeIndex.coerceAtLeast(1)
+        val pos = positionSec.coerceAtLeast(0.0)
+        // 与手机端一致：第一集尚无进度时不写入（打开播放页时已由 recordOpenedHistory 记录）。
+        if (pos <= 0.0 && idx <= 1) return@runBlockingIo true
+        TvLocalStore.recordHistory(
+            seriesId = seriesId,
+            title = seriesTitle,
+            cover = cover,
+            episodeIndex = idx,
+            positionSec = pos,
+            episodeCount = episodeCount.coerceAtLeast(0),
+            updatedAt = now,
+        )
         if (watchedIndexes != null) {
-            val arr = JSONArray()
-            watchedIndexes.filter { it > 0 }.distinct().sorted().forEach { arr.put(it) }
-            payload.put("watched_indexes", arr)
+            if (TvLocalStore.setWatched(seriesId, watchedIndexes)) scheduleWatchedSync()
         }
-        val bodyText = payload.toString()
-        val request = Request.Builder()
-            .url("$baseUrl/api/progress")
-            .withClientHeaders()
-            .header("Content-Type", "application/json")
-            .post(bodyText.toRequestBody("application/json; charset=utf-8".toMediaType()))
-            .build()
-        client.newCall(request).execute().use { response ->
-            response.isSuccessful
+        if (TVAccountManager.signedIn && vid.matches(Regex("[0-9]{1,30}")) && now - lastCloudUploadAt > 10_000L) {
+            lastCloudUploadAt = now
+            TVAccountManager.uploadProgress(
+                seriesId = seriesId,
+                seriesTitle = seriesTitle,
+                cover = cover,
+                vid = vid,
+                episodeIndex0 = idx - 1,
+                positionMs = (pos * 1000.0).toLong(),
+                durationMs = (durationSec.coerceAtLeast(0.0) * 1000.0).toLong(),
+                episodeCount = episodeCount.coerceAtLeast(0),
+            )
         }
+        true
     }
 
-    suspend fun getHistory(): List<Drama> {
-        val text = getJsonArrayText("/api/history")
-        return parseDramaArray(JSONArray(text))
-    }
+    suspend fun getHistory(): List<Drama> =
+        TvLocalStore.historyList().map { h ->
+            Drama(
+                seriesId = h.seriesId,
+                title = h.title,
+                cover = h.cover,
+                episodeCount = h.episodeCount,
+                description = "",
+                tags = emptyList(),
+                badge = null,
+                badgeColor = null,
+                watchedIndex = h.episodeIndex,
+                updatedAt = h.updatedAt,
+            )
+        }
 
     suspend fun reportPresence(
         seriesId: String,
@@ -948,10 +1142,8 @@ object ApiClient {
         }
     }
 
-    suspend fun getFavorites(): List<Drama> {
-        val text = getJsonArrayText("/api/favorites")
-        return parseDramaArray(JSONArray(text))
-    }
+    suspend fun getFavorites(): List<Drama> =
+        if (TVAccountManager.signedIn) getAccountFavorites() else emptyList()
 
     private suspend fun getJsonArrayText(path: String): String = runBlockingIo {
         val request = Request.Builder().url(baseUrl + path).withClientHeaders().get().build()

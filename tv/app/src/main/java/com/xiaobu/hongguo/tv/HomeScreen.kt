@@ -2731,10 +2731,10 @@ private fun SettingsDialog(onDismiss: () -> Unit, onEditServer: () -> Unit, onCh
                     .border(1.dp, BorderColor, RoundedCornerShape(16.dp))
                     .padding(16.dp)
             ) {
-                Text("当前 NAS 服务", color = TextSub, fontSize = 13.sp)
+                Text("NAS 服务（可选，仅用于已看集合同步和在线设备上报）", color = TextSub, fontSize = 13.sp)
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    ApiClient.baseUrl,
+                    ApiClient.baseUrl.ifBlank { "未连接 NAS（不影响观看）" },
                     color = TextMain,
                     fontSize = 18.sp,
                     fontWeight = FontWeight.SemiBold,

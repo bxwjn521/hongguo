@@ -344,25 +344,22 @@ fun PlayerScreen(
     val episode = currentDetail.episodes.firstOrNull { it.index == currentEpisodeIndex }
         ?: currentDetail.episodes.firstOrNull()
     LaunchedEffect(currentDetail.seriesId, currentEpisodeIndex) {
-        if (currentEpisodeIndex > 0 && currentEpisodeIndex !in watchedIndexesState.value) {
-            val nextWatched = watchedIndexesState.value + currentEpisodeIndex
-            watchedIndexesState.value = nextWatched
-            val ep = currentDetail.episodes.firstOrNull { it.index == currentEpisodeIndex }
-            if (ep != null) {
-                runCatching {
-                    ApiClient.saveProgress(
-                        seriesId = currentDetail.seriesId,
-                        seriesTitle = currentDetail.title,
-                        cover = currentDetail.cover,
-                        episodeIndex = ep.index,
-                        vid = ep.vid,
-                        positionSec = 0.0,
-                        durationSec = 0.0,
-                        episodeCount = currentDetail.total,
-                        watchedIndexes = nextWatched
-                    )
-                }
-            }
+        val ep = currentDetail.episodes.firstOrNull { it.index == currentEpisodeIndex } ?: return@LaunchedEffect
+        val nextWatched = watchedIndexesState.value + currentEpisodeIndex
+        watchedIndexesState.value = nextWatched
+        val savedPos = if (currentDetail.savedEpisodeIndex == ep.index) currentDetail.savedPositionSec else 0.0
+        // 进入播放页/切换剧集：立即记录并上报一次历史（与手机端 recordOpenedHistory 一致）
+        runCatching {
+            ApiClient.recordOpenedHistory(
+                seriesId = currentDetail.seriesId,
+                seriesTitle = currentDetail.title,
+                cover = currentDetail.cover,
+                episodeIndex = ep.index,
+                vid = ep.vid,
+                positionSec = savedPos,
+                episodeCount = currentDetail.total,
+                watchedIndexes = nextWatched,
+            )
         }
     }
 
@@ -1188,25 +1185,27 @@ fun PlayerScreen(
     LaunchedEffect(episode?.vid, videoQuality) {
         if (episode == null) return@LaunchedEffect
         val detailNow = currentDetail
-        val nextEpisode = detailNow.episodes.firstOrNull { it.index == episode.index + 1 }
-        val targetUrl = ApiClient.streamUrl(
-            episode.vid,
-            nextVid = if (!resumeExisting) nextEpisode?.vid else null,
-            quality = videoQuality
-        )
-        val currentUri = exoPlayer.currentMediaItem?.localConfiguration?.uri?.toString()
-        val sameMedia = resumeExisting && pendingSeekMs < 0L && currentUri == targetUrl
+        val mediaId = "${episode.vid}#${TvPlayback.qualityKey(videoQuality)}"
+        val sameMedia = resumeExisting && pendingSeekMs < 0L && exoPlayer.currentMediaItem?.mediaId == mediaId
         if (!sameMedia) {
             val startPositionMs = pendingSeekMs
             pendingSeekMs = -1L
-            if (startPositionMs >= 0L) {
-                exoPlayer.setMediaItem(MediaItem.fromUri(targetUrl), startPositionMs)
-            } else {
-                exoPlayer.setMediaItem(MediaItem.fromUri(targetUrl))
+            val opened = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching { TvPlayback.open(episode.vid, videoQuality) }.getOrNull()
             }
-            exoPlayer.prepare()
-            PlaybackSettings.apply(exoPlayer)
-            exoPlayer.playWhenReady = true
+            if (opened != null) {
+                val old = TvPlayback.swapCurrent(opened)
+                val source = TvPlayback.mediaSource(opened)
+                if (startPositionMs > 0L) {
+                    exoPlayer.setMediaSource(source, startPositionMs)
+                } else {
+                    exoPlayer.setMediaSource(source)
+                }
+                exoPlayer.prepare()
+                PlaybackSettings.apply(exoPlayer)
+                exoPlayer.playWhenReady = true
+                runCatching { old?.close() }
+            }
         }
         while (true) {
             val positionSec = exoPlayer.currentPosition.coerceAtLeast(0L).toDouble() / 1000.0
@@ -1251,7 +1250,7 @@ fun PlayerScreen(
         danmakuLoadedKey = key
         danmakuNotice = ""
         danmakuItems = emptyList()
-        val result = runCatching { ApiClient.getDanmaku(seriesId, vid) }.getOrNull()
+        val result = runCatching { ApiClient.getDanmaku(seriesId, vid, durationMs) }.getOrNull()
         if (currentDetail.seriesId == seriesId && episode?.vid == vid) {
             danmakuItems = result?.items.orEmpty()
             danmakuNotice = result?.notice.orEmpty()

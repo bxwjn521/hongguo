@@ -882,6 +882,8 @@ class PhonePlayer(
     }
 
     fun saveProgress() {
+        // 首页信息流自动起播（HOME）不写历史、不上报；只有自动进入下一集（切到播放页）时才上报历史。
+        if (playContext == PlayContext.HOME) return
         val s = currentSeries ?: return
         val idx = currentEpisodeIndex
         val pos = runCatching { active.currentPosition }.getOrDefault(positionMs).coerceAtLeast(0L)

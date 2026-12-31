@@ -114,7 +114,8 @@ fun ConnectionScreen(
     initialHost: String,
     initialPort: String,
     initialError: String,
-    onConnected: (scheme: String, hostInput: String, portInput: String, baseUrl: String, resolvedBaseUrl: String) -> Unit
+    onConnected: (scheme: String, hostInput: String, portInput: String, baseUrl: String, resolvedBaseUrl: String) -> Unit,
+    onSkip: (() -> Unit)? = null,
 ) {
     var scheme by remember {
         mutableStateOf(if (initialScheme.trim().equals("https://", ignoreCase = true)) SCHEME_HTTPS else SCHEME_HTTP)
@@ -220,12 +221,14 @@ fun ConnectionScreen(
         }
     }
 
-    BackHandler(enabled = schemeMenuOpen || editingField != null) {
+    BackHandler(enabled = schemeMenuOpen || editingField != null || onSkip != null) {
         if (schemeMenuOpen) {
             schemeMenuOpen = false
             focusAfter(schemeFocus)
-        } else {
+        } else if (editingField != null) {
             exitEditing()
+        } else {
+            onSkip?.invoke()
         }
     }
 
@@ -241,6 +244,9 @@ fun ConnectionScreen(
                         true
                     } else if (editingField != null) {
                         exitEditing()
+                        true
+                    } else if (onSkip != null) {
+                        onSkip()
                         true
                     } else {
                         false
@@ -278,7 +284,7 @@ fun ConnectionScreen(
             Text("连接 NAS 服务", color = TextMain, fontSize = 30.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(8.dp))
             Text(
-                "启动前请先连接红果 NAS 服务。选择协议并填写地址，端口可留空（使用协议默认端口）",
+                "NAS 仅用于已看集合多端同步和在线设备上报；不连接也可正常观看。选择协议并填写地址，端口可留空",
                 color = TextSub,
                 fontSize = 15.sp,
                 textAlign = TextAlign.Center
@@ -492,7 +498,8 @@ fun ConnectionScreen(
             ConnectButton(connecting = connecting, onClick = { connect() })
             Spacer(Modifier.height(14.dp))
             Text(
-                "请确保电视与 NAS 在同一局域网，且 8898 端口服务已开启",
+                "请确保电视与 NAS 在同一局域网，且 8898 端口服务已开启" +
+                    if (onSkip != null) "；暂不连接可按返回键继续使用" else "",
                 color = TextDim,
                 fontSize = 13.sp,
                 textAlign = TextAlign.Center
@@ -610,6 +617,11 @@ private class TvEditText(context: Context) : android.widget.EditText(context) {
     override fun onKeyPreIme(keyCode: Int, event: KeyEvent): Boolean {
         if (keyCode == KeyEvent.KEYCODE_BACK || keyCode == KeyEvent.KEYCODE_ESCAPE) {
             if (event.action == KeyEvent.ACTION_UP) {
+                runCatching {
+                    val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+                    imm.hideSoftInputFromWindow(windowToken, 0)
+                }
+                clearFocus()
                 onBackPressed?.invoke()
             }
             return true
@@ -619,7 +631,7 @@ private class TvEditText(context: Context) : android.widget.EditText(context) {
 }
 
 @Composable
-private fun TvInputField(
+internal fun TvInputField(
     value: String,
     onValueChange: (String) -> Unit,
     placeholder: String,
@@ -627,7 +639,8 @@ private fun TvInputField(
     keyboardType: KeyboardType = KeyboardType.Text,
     imeAction: ImeAction = ImeAction.Next,
     onImeAction: () -> Unit = {},
-    onBack: () -> Unit = {}
+    onBack: () -> Unit = {},
+    autoFocus: Boolean = true
 ) {
     val textMainColor = TextMain
     val textDimColor = TextDim
@@ -669,7 +682,7 @@ private fun TvInputField(
                     }
                     setText(value)
                     setSelection(text.length)
-                    requestFocus()
+                    if (autoFocus) requestFocus()
                 }
             },
             update = { edit ->
@@ -689,7 +702,7 @@ private fun TvInputField(
                         else -> false
                     }
                 }
-                edit.post {
+                if (autoFocus) edit.post {
                     if (!edit.hasFocus()) {
                         edit.requestFocus()
                         runCatching {

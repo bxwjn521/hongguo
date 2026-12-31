@@ -19,6 +19,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -38,6 +39,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
+import kotlinx.coroutines.launch
 
 sealed interface AppScreen {
     data object Connect : AppScreen
@@ -74,6 +76,7 @@ private val DEVICE_ID_RE = Regex("^[A-Za-z0-9_-]{8,64}$")
 @Composable
 private fun AppRoot() {
     val context = LocalContext.current
+    val appScope = rememberCoroutineScope()
     val prefs = remember { context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) }
     remember {
         val stored = prefs.getString(KEY_DEVICE_ID, "").orEmpty()
@@ -81,6 +84,8 @@ private fun AppRoot() {
             "HG-ANDROID-${java.util.UUID.randomUUID().toString().replace("-", "").take(16)}"
         }
         if (id != stored) prefs.edit().putString(KEY_DEVICE_ID, id).apply()
+        TvCore.init(context)
+        TVAccountManager.init(context)
         ApiClient.setDeviceId(id)
         val model = listOf(android.os.Build.MANUFACTURER, android.os.Build.MODEL)
             .filter { it.isNotBlank() }
@@ -103,6 +108,7 @@ private fun AppRoot() {
     }
     DisposableEffect(exoPlayer) {
         onDispose {
+            TvPlayback.release()
             PlaybackSettings.detach(exoPlayer)
             exoPlayer.release()
         }
@@ -172,41 +178,32 @@ private fun AppRoot() {
     var checkingSaved by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
+        // TV 直连红果官方接口，NAS 连接仅用于已看集合同步与在线设备上报，不再阻塞启动。
         val savedBase = prefs.getString(KEY_BASE_URL, "").orEmpty()
         if (savedBase.isNotBlank()) {
-            checkingSaved = true
-            val result = ApiClient.testConnection(savedBase)
-            checkingSaved = false
-            if (result.isSuccess) {
-                val resolved = result.getOrNull()?.resolvedBaseUrl?.takeIf { it.isNotBlank() } ?: savedBase
-                ApiClient.setBaseUrl(resolved)
-                screen = AppScreen.Home
-                return@LaunchedEffect
-            } else {
-                initialError = "上次连接的 NAS 服务无法访问，请检查后重试"
+            ApiClient.setBaseUrl(savedBase)
+            screen = AppScreen.Home
+            // 后台解析公网入口 302 跳转后的最终地址；失败也继续使用已保存地址或离线模式
+            val result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching { ApiClient.testConnection(savedBase).getOrNull() }.getOrNull()
             }
+            result?.let { connection ->
+                val resolved = connection.resolvedBaseUrl.takeIf { it.isNotBlank() } ?: savedBase
+                ApiClient.setBaseUrl(resolved)
+            }
+        } else {
+            screen = AppScreen.Home
         }
-        screen = AppScreen.Connect
     }
 
     LaunchedEffect(account) {
         ApiClient.setAccountNickname(account?.nickname.orEmpty())
     }
 
-    // 进入主页时恢复已保存的账号登录态
-    LaunchedEffect(screen) {
-        if (screen == AppScreen.Home) {
-            val stored = prefs.getString(KEY_ACCOUNT_TOKEN, "").orEmpty()
-            if (account == null && stored.isNotBlank()) {
-                ApiClient.setAccountToken(stored)
-                val result = runCatching { ApiClient.getAuthMe() }.getOrNull()
-                if (result?.first == true && result.second != null) {
-                    account = result.second
-                } else if (result != null) {
-                    ApiClient.setAccountToken("")
-                    prefs.edit().putString(KEY_ACCOUNT_TOKEN, "").apply()
-                }
-            }
+    // 进入主页时恢复已保存的红果账号登录态（TV 本机直连红果账号，不再使用 NAS 账号 token）
+    LaunchedEffect(screen, TVAccountManager.profile) {
+        if (screen == AppScreen.Home && account == null) {
+            TVAccountManager.accountInfo()?.let { account = it }
         }
     }
 
@@ -232,7 +229,8 @@ private fun AppRoot() {
                     .apply()
                 ApiClient.setBaseUrl(resolvedBaseUrl)
                 screen = AppScreen.Home
-            }
+            },
+            onSkip = { screen = AppScreen.Home }
         )
         AppScreen.Home -> HomeScreen(
             initialTab = homeTab,
@@ -257,14 +255,10 @@ private fun AppRoot() {
             onPosterRestoreConsumed = { pendingPosterRestore = null },
             onPosterPlayState = { info -> pendingPosterRestore = info },
             signedInAccount = account,
-            onLoginSuccess = { token, info ->
-                ApiClient.setAccountToken(token)
-                prefs.edit().putString(KEY_ACCOUNT_TOKEN, token).apply()
+            onLoginSuccess = { _, info ->
                 account = info
             },
             onLogout = {
-                ApiClient.setAccountToken("")
-                prefs.edit().putString(KEY_ACCOUNT_TOKEN, "").apply()
                 account = null
             },
             onEditServer = {
@@ -290,6 +284,26 @@ private fun AppRoot() {
             exoPlayer = exoPlayer,
             bandwidthMeter = bandwidthMeter,
             onBack = { detail, episodeIndex, positionMs, playing ->
+                val backEpisode = detail.episodes.firstOrNull { it.index == episodeIndex }
+                val backDurationSec = exoPlayer.duration.takeIf { it > 0L }?.toDouble()?.div(1000.0) ?: 0.0
+                if (backEpisode != null && positionMs > 0L) {
+                    val watchedSnapshot = TvLocalStore.watchedFor(detail.seriesId) + episodeIndex
+                    appScope.launch {
+                        runCatching {
+                            ApiClient.saveProgress(
+                                seriesId = detail.seriesId,
+                                seriesTitle = detail.title,
+                                cover = detail.cover,
+                                episodeIndex = backEpisode.index,
+                                vid = backEpisode.vid,
+                                positionSec = positionMs / 1000.0,
+                                durationSec = backDurationSec,
+                                episodeCount = detail.total,
+                                watchedIndexes = watchedSnapshot,
+                            )
+                        }
+                    }
+                }
                 if (current.fromCanvas) {
                     pendingRestore = PlaybackSnapshot(detail, episodeIndex, positionMs, playing)
                 } else {

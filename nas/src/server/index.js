@@ -541,8 +541,9 @@ function normalizeCloudProgressPayload(body = {}) {
   const position = Number(body.position_sec ?? body.positionSec);
   const duration = Number(body.duration_sec ?? body.durationSec);
   if (!/^\d{6,30}$/.test(seriesId) || !/^\d{1,30}$/.test(vid) || index < 1
-      || !Number.isFinite(position) || position <= 0
-      || !Number.isFinite(duration) || duration <= 0 || position > duration + 1) return null;
+      || !Number.isFinite(position) || position < 0
+      || !Number.isFinite(duration) || duration < 0
+      || (duration > 0 && position > duration + 1)) return null;
   const rawCount = Number(body.episode_count ?? body.episodeCount ?? body.total);
   const watchedMax = Array.isArray(body.watched_indexes)
     ? body.watched_indexes.reduce((max, value) => Math.max(max, Number(value) || 0), 0)
@@ -587,7 +588,7 @@ function queueCloudProgressSync(token, updated, body = {}) {
   const index = Number(updated?.episode_index) || 0;
   const position = Number(updated?.position_sec) || 0;
   const duration = Number(updated?.duration_sec) || 0;
-  if (!seriesId || !vid || index < 1 || position <= 0 || duration <= 0) return;
+  if (!seriesId || !vid || index < 1 || position < 0 || duration < 0) return;
   const key = `${accountId}:${seriesId}`;
   const now = Date.now();
   const state = cloudProgressSyncState.get(key) || { at: 0, index: 0, inFlight: false };
@@ -1472,10 +1473,12 @@ app.post('/api/account/progress', async (req, res) => {
     const index = Math.floor(Number(body.episode_index ?? body.episodeIndex) || 0);
     const position = Number(body.position_sec ?? body.positionSec);
     const duration = Number(body.duration_sec ?? body.durationSec);
-    if (!/^\d{6,30}$/.test(seriesId) || !/^\d{1,30}$/.test(vid) || index < 1 || !Number.isFinite(position) || !Number.isFinite(duration) || duration <= 0) {
+    if (!/^\d{6,30}$/.test(seriesId) || !/^\d{1,30}$/.test(vid) || index < 1
+        || !Number.isFinite(position) || position < 0
+        || !Number.isFinite(duration) || duration < 0
+        || (duration > 0 && position > duration + 1)) {
       return res.status(400).json({ success: false, error: '观看进度参数无效' });
     }
-    if (position <= 0) return res.json({ success: true, synced: false, skipped: true });
     const service = accountService.getAccountService(token);
     const status = await service.status();
     if (!status?.signedIn || !status.account?.id) {

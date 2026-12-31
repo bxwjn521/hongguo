@@ -1628,18 +1628,20 @@ function createAccountService({
     },
 
     async reportProgress(session, series, index, seconds, duration) {
-      if (!syncId || session !== syncId || !Number.isFinite(duration) || duration <= 0
-          || !Number.isFinite(seconds) || seconds <= 0 || seconds > duration + 1) return;
+      // 与手机端上传一致：打开播放页即可上报（位置/时长可为 0），不再要求已产生正数进度。
+      if (!syncId || session !== syncId || !Number.isFinite(duration) || duration < 0
+          || !Number.isFinite(seconds) || seconds < 0 || (duration > 0 && seconds > duration + 1)) return;
       const id = String(series.series_id);
       const episode = series.episodes?.find(row => Number(row.vid_index) === index);
       if (!/^\d{6,30}$/.test(id) || !/^\d{1,30}$/.test(episode?.vid) || index < 1) return;
-      const time = Math.round(Math.min(seconds, duration) * 1000);
+      const clampedSeconds = duration > 0 ? Math.min(seconds, duration) : seconds;
+      const time = Math.round(clampedSeconds * 1000);
       const total = Math.round(duration * 1000);
       const entry = {
         seriesTitle: series.series_title,
         book_id: id, item_id: String(episode.vid), vid_index: index,
         current_play_time: time, current_total_time: total, episode_count: series.episodes.length,
-        read_timestamp_ms: now(), book_type: 2, progress_rate: String(time / total),
+        read_timestamp_ms: now(), book_type: 2, progress_rate: total > 0 ? String(time / total) : '0',
         player_cumulative_total_duration: time,
       };
       credentials.pending[id] = entry;
