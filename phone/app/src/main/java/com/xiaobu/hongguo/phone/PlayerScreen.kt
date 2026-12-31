@@ -455,19 +455,23 @@ fun PlayerScreen(
     val densityNow = LocalDensity.current
     val screenWpx = with(densityNow) { cfgNow.screenWidthDp.dp.toPx() }
     val screenHpx = with(densityNow) { cfgNow.screenHeightDp.dp.toPx() }
+    // 缩放/位移以实际根布局尺寸为基准，避免系统栏、刘海或 edge-to-edge 机型上
+    // Configuration 尺寸与画布实际尺寸不一致导致画布和进度条整体偏移。
+    val layoutWpx = if (rootWidth > 1) rootWidth.toFloat() else screenWpx
+    val layoutHpx = if (rootHeight > 1) rootHeight.toFloat() else screenHpx
     val portraitPanelOpen = !landscapeMode &&
         (panel == PlayerPanel.COMMENTS || panel == PlayerPanel.EPISODES || panel == PlayerPanel.RELATED)
-    val panelCoverPx = if (activePanelHeightPx > 0) activePanelHeightPx.toFloat() else screenHpx * 0.55f
+    val panelCoverPx = if (activePanelHeightPx > 0) activePanelHeightPx.toFloat() else layoutHpx * 0.55f
     val availableTopPx = if (portraitPanelOpen) {
-        (screenHpx - panelCoverPx).coerceAtLeast(screenHpx * 0.12f)
-    } else screenHpx
+        (layoutHpx - panelCoverPx).coerceAtLeast(layoutHpx * 0.12f)
+    } else layoutHpx
     val nowAspect = player.currentVideoRatio() ?: (9f / 16f)
-    val fullDisplayH = minOf(screenWpx / nowAspect, screenHpx)
+    val fullDisplayH = minOf(layoutWpx / nowAspect, layoutHpx)
     val targetCommentScale = if (portraitPanelOpen && !horizontalVideo) {
         ((availableTopPx * 0.90f) / fullDisplayH).coerceIn(0.18f, 1f)
     } else 1f
     val targetCommentTransY = if (portraitPanelOpen && !horizontalVideo) {
-        availableTopPx / 2f - screenHpx / 2f
+        availableTopPx / 2f - layoutHpx / 2f
     } else 0f
     val commentScale by animateFloatAsState(targetCommentScale, label = "playerCommentShrink")
     val commentTransY by animateFloatAsState(targetCommentTransY, label = "playerCommentShrinkY")
@@ -655,7 +659,7 @@ fun PlayerScreen(
         val reserveLeft = landscapeMode && panel == PlayerPanel.RELATED
         val reserveRight = landscapeMode && (panel == PlayerPanel.EPISODES || panel == PlayerPanel.COMMENTS)
         val commentBottomPad = if (horizontalTopPanel) {
-            val fallbackPx = with(LocalDensity.current) { (cfgNow.screenHeightDp * 0.55f).dp.toPx() }
+            val fallbackPx = layoutHpx * 0.55f
             with(LocalDensity.current) {
                 (if (activePanelHeightPx > 0) activePanelHeightPx.toFloat() else fallbackPx).toDp()
             }
@@ -1920,18 +1924,19 @@ fun PlayerScreen(
         )
         if (panelProgressVisible) {
             val od = LocalDensity.current
-            val rw = if (rootWidth > 1) rootWidth.toFloat() else 1f
-            val rh = if (rootHeight > 1) rootHeight.toFloat() else 1f
+            val rw = if (rootWidth > 1) rootWidth.toFloat() else screenWpx
+            val rh = if (rootHeight > 1) rootHeight.toFloat() else screenHpx
             val overlayAspect = player.currentVideoRatio() ?: (9f / 16f)
             val sideReserve = landscapeSidebarWidth() + 10.dp
             val overlayLeftReserve = if (landscapeMode && panel == PlayerPanel.RELATED) with(od) { sideReserve.toPx() } else 0f
             val overlayRightReserve = if (landscapeMode && (panel == PlayerPanel.EPISODES || panel == PlayerPanel.COMMENTS)) with(od) { sideReserve.toPx() } else 0f
-            val overlayBottomReserve = if (!landscapeMode && portraitPanelOpen) {
-                if (activePanelHeightPx > 0) activePanelHeightPx.toFloat()
-                else with(od) { (cfgNow.screenHeightDp * 0.55f).dp.toPx() }
+            val portraitPanelHeightPx = if (!landscapeMode && portraitPanelOpen) {
+                if (activePanelHeightPx > 0) activePanelHeightPx.toFloat() else rh * 0.55f
             } else 0f
+            // 与主画布保持同一套基准：竖版视频的缩放来自整块画布的 graphicsLayer，基准尺寸不能先扣面板高度；
+            // 只有横版视频在竖屏弹窗时画布本身被底部 padding 压缩，才需要扣掉面板高度。
             val overlayCanvasW = (rw - overlayLeftReserve - overlayRightReserve).coerceAtLeast(1f)
-            val overlayCanvasH = (rh - overlayBottomReserve).coerceAtLeast(1f)
+            val overlayCanvasH = (rh - if (horizontalTopPanel) portraitPanelHeightPx else 0f).coerceAtLeast(1f)
             val overlayContainerAspect = overlayCanvasW / overlayCanvasH
             val overlayDispW = if (overlayAspect >= overlayContainerAspect) overlayCanvasW else overlayCanvasH * overlayAspect
             val overlayDispH = if (overlayAspect >= overlayContainerAspect) overlayCanvasW / overlayAspect else overlayCanvasH
@@ -1959,8 +1964,22 @@ fun PlayerScreen(
             val barLeft = finalLeft.coerceIn(0f, (rw - barWidth).coerceAtLeast(0f))
             val barHalfH = with(od) { 16.dp.toPx() }
             val barGap = with(od) { 12.dp.toPx() }
-            val maxTop = (rh - overlayBottomReserve - with(od) { 44.dp.toPx() }).coerceAtLeast(0f)
-            val barTop = (finalBottom + barGap - barHalfH).coerceIn(0f, maxTop)
+            val barHeight = with(od) { 32.dp.toPx() }
+            val barTop = if (!landscapeMode && portraitPanelOpen) {
+                // 画布与底部弹窗的空隙足够时放在画布下方固定间距处；空隙不足时居中放在空隙里，
+                // 保证进度条视觉上位于画布下方而不是压到画布内部。
+                val panelTop = (rh - portraitPanelHeightPx).coerceAtLeast(0f)
+                val gap = (panelTop - finalBottom).coerceAtLeast(0f)
+                val center = when {
+                    gap >= barGap + barHalfH -> finalBottom + barGap
+                    gap > 0f -> finalBottom + gap / 2f
+                    else -> panelTop
+                }
+                (center - barHalfH).coerceIn(0f, (rh - barHeight).coerceAtLeast(0f))
+            } else {
+                val maxTop = (rh - with(od) { 44.dp.toPx() }).coerceAtLeast(0f)
+                (finalBottom + barGap - barHalfH).coerceIn(0f, maxTop)
+            }
             PanelVideoProgressBar(
                 player = player,
                 dragging = dragging,
