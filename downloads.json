@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "updatedAt": "2026-12-31T17:12:34Z",
+  "updatedAt": "2026-12-31T17:12:37Z",
   "platforms": {
     "tv": {
       "label": "TV端",
@@ -15,14 +15,14 @@
     },
     "phone": {
       "label": "手机端",
-      "version": "0.1.12",
-      "versionCode": 13,
-      "tag": "phone-v0.1.12",
-      "apkName": "Hongguo-Phone-v0.1.12.apk",
-      "apkUrl": "https://github.com/bxwjn521/hongguo/releases/download/phone-v0.1.12/Hongguo-Phone-v0.1.12.apk",
-      "sha256": "04117a5341895fca4618b98fb2f6c52434f87f2afde22b9f85677e0b93bfd42d",
-      "notes": "红果 手机端 v0.1.12 更新内容：\n1. 首页信息流自动起播不写历史、不上报云端、不计已看，仅自动连播进入下一集切到播放页或主动进入播放页时记录并上报历史。\n2. 统一历史记录上报逻辑：进入播放页/切换剧集立即写入并上报一次（不依赖是否已有播放进度），播放中本地进度持续保存、云端每 10 秒节流上报。",
-      "publishedAt": "2026-12-31T16:31:14Z"
+      "version": "0.1.13",
+      "versionCode": 14,
+      "tag": "phone-v0.1.13",
+      "apkName": "Hongguo-Phone-v0.1.13.apk",
+      "apkUrl": "https://github.com/bxwjn521/hongguo/releases/download/phone-v0.1.13/Hongguo-Phone-v0.1.13.apk",
+      "sha256": "b4d296a46cf652041631e5cc4a3fd09da231752a6faef1dace214145926afca9",
+      "notes": "红果 手机端 v0.1.13 更新内容：\n1. 删除历史改为真实删除红果官方云端历史，先删云端并回读确认成功后才移除本机记录；其他端刷新后同步移除，不再被云端拉回。\n2. 历史页支持滑到顶部继续滑动刷新云端历史。\n3. 首页自动播放画布不可见时（打开搜索、切换其他标签）自动暂停，返回后继续播放。",
+      "publishedAt": "2026-12-31T17:12:37Z"
     },
     "tablet": {
       "label": "平板端",
