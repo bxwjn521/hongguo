@@ -26,6 +26,8 @@ object LocalStore {
     private var pendingFavorites: List<SavedDrama> = emptyList()
     private var pendingReservations: List<SavedDrama> = emptyList()
     private var pendingHistory: List<SavedDrama> = emptyList()
+    private var pendingDeletedHistory: Set<String> = emptySet()
+    private val deletedHistoryIds = mutableSetOf<String>()
 
     val favorites = mutableStateListOf<SavedDrama>()
     val reservations = mutableStateListOf<SavedDrama>()
@@ -45,6 +47,7 @@ object LocalStore {
             if (entry.series.officialBadge.isNotBlank()) entry.copy(series = entry.series.copy(officialBadge = "")) else entry
         }
         history.addAll(cleanedHistory)
+        p.getStringSet("deleted_history_ids", emptySet())?.let { deletedHistoryIds.addAll(it) }
         if (cleanedHistory != loadedHistory) save()
         runCatching {
             val arr = JSONArray(p.getString("search_history", "[]").orEmpty())
@@ -101,6 +104,7 @@ object LocalStore {
             pendingFavorites = favorites.toList()
             pendingReservations = reservations.toList()
             pendingHistory = history.toList()
+            pendingDeletedHistory = deletedHistoryIds.toSet()
             if (saveRunning) {
                 savePending = true
                 return
@@ -115,10 +119,12 @@ object LocalStore {
             val fav: List<SavedDrama>
             val res: List<SavedDrama>
             val hist: List<SavedDrama>
+            val deletedHist: Set<String>
             synchronized(saveLock) {
                 fav = pendingFavorites
                 res = pendingReservations
                 hist = pendingHistory
+                deletedHist = pendingDeletedHistory
                 savePending = false
             }
             val favText = encode(fav)
@@ -128,6 +134,7 @@ object LocalStore {
                 .putString("favorites", favText)
                 .putString("reservations", resText)
                 .putString("history", histText)
+                .putStringSet("deleted_history_ids", deletedHist)
                 .apply()
             synchronized(saveLock) {
                 if (!savePending) {
@@ -171,19 +178,26 @@ object LocalStore {
         val item = SavedDrama(cleanSeries, System.currentTimeMillis(), episodeIndex, positionMs.coerceAtLeast(0L))
         if (idx >= 0) history.removeAt(idx)
         history.add(0, item)
+        deletedHistoryIds.remove(series.id)
         while (history.size > 1000) history.removeAt(history.lastIndex)
         save()
     }
 
     fun historyFor(id: String): SavedDrama? = history.firstOrNull { it.series.id == id }
 
-    fun removeHistory(id: String) {
-        history.removeAll { it.series.id == id }
-        save()
+    fun removeHistory(id: String) = removeHistory(listOf(id))
+
+    fun removeHistory(ids: Collection<String>) {
+        val targets = ids.filter { it.isNotBlank() }.toSet()
+        if (targets.isEmpty()) return
+        val removed = history.removeAll { it.series.id in targets }
+        val tombstoned = deletedHistoryIds.addAll(targets)
+        if (removed || tombstoned) save()
     }
 
     fun clearHistory() {
         if (history.isEmpty()) return
+        deletedHistoryIds.addAll(history.map { it.series.id })
         history.clear()
         save()
     }
@@ -211,9 +225,16 @@ object LocalStore {
     private fun mergeCloudHistoryInternal(historyIn: List<com.hongguotv.core.CloudProgress>) {
         if (historyIn.isEmpty()) return
         for (h in historyIn) {
+            if (h.series.id in deletedHistoryIds) continue
             val idx = history.indexOfFirst { it.series.id == h.series.id }
             // 云端记录只有比本机更新时才覆盖，避免用旧云端进度盖掉尚未上传的新进度
-            if (idx >= 0 && history[idx].addedAt >= h.updatedAt) continue
+            if (idx >= 0 && history[idx].addedAt >= h.updatedAt) {
+                val cur = history[idx]
+                if (cur.series.cover.isBlank() && h.series.cover.isNotBlank()) {
+                    history[idx] = cur.copy(series = cur.series.copy(cover = h.series.cover))
+                }
+                continue
+            }
             if (idx >= 0) history.removeAt(idx)
             val cleanSeries = if (h.series.officialBadge.isNotBlank()) h.series.copy(officialBadge = "") else h.series
             history.add(SavedDrama(cleanSeries, h.updatedAt, h.episodeIndex, h.position))

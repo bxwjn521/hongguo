@@ -512,16 +512,53 @@ constructor(
     }
 
     private val warmRanks = WarmPageCache<CatalogPage>(20)
-    private val warmDiscovery = WarmPageCache<FilteredDiscoveryPage>(4)
+    private val warmDiscovery = WarmPageCache<FilteredDiscoveryPage>(12)
+    private val warmRankingPages = WarmPageCache<RankingPage>(8)
     private val warmDetails = WarmPageCache<Detail>(12)
+
+    private fun discoveryKey(selection: DiscoverySelection): String =
+        selection.values.toSortedMap().entries.joinToString(",") { "${it.key}=${it.value}" } +
+            "|" +
+            selection.multiValues.toSortedMap().entries.joinToString(",") { (key, list) ->
+                "$key=${list.sorted().joinToString("&")}"
+            }
 
     fun warmRankPage(board: RankBoard, page: Int): CatalogPage = fetchRankPage(board, page).also {
         warmRanks.put("${board.name}:$page", it)
     }
     fun warmDiscovery(): FilteredDiscoveryPage = fetchFilteredDiscovery(DiscoverySelection(), null).also {
-        warmDiscovery.put("default", it)
+        warmDiscovery.put(discoveryKey(DiscoverySelection()), it)
     }
     fun warmDetail(id: String) { warmDetails.put(id, fetchDetail(id)) }
+
+    /** 启动后后台预热剧集页榜单（分类元数据 + 首个榜单首页）与筛选页（默认筛选首屏）。 */
+    fun warmRankingAndFilter() {
+        runCatching {
+            val meta = rankingMeta()
+            val group = meta.groups.firstOrNull()
+            val board = group?.boards?.firstOrNull()
+            if (group != null && board != null) {
+                val gender = board.genders.firstOrNull()?.id.orEmpty()
+                rankingPage(group.id, board.id, gender, 1, prefetch = true)
+            }
+        }
+        runCatching {
+            val defaultSelection = DiscoverySelection()
+            val defaultPage = fetchFilteredDiscovery(defaultSelection, null)
+            warmDiscovery.put(discoveryKey(defaultSelection), defaultPage)
+            var defaults = defaultSelection
+            for (g in defaultPage.groups) {
+                val showsAll = g.type != "sort" && g.label != "推荐"
+                if (!showsAll && defaults.selected(g.type).isEmpty() && g.options.isNotEmpty()) {
+                    defaults = defaults.choose(g.type, g.options.first().id)
+                }
+            }
+            if (defaults != defaultSelection) {
+                val page = fetchFilteredDiscovery(defaults, null)
+                warmDiscovery.put(discoveryKey(defaults), page)
+            }
+        }
+    }
 
     fun rankPage(board: RankBoard, page: Int = 1): CatalogPage =
         warmRanks.take("${board.name}:$page") ?: fetchRankPage(board, page)
@@ -572,7 +609,7 @@ constructor(
         selection: DiscoverySelection,
         cursor: DiscoveryCursor? = null,
     ): FilteredDiscoveryPage =
-        (if (cursor == null && selection.values.isEmpty()) warmDiscovery.take("default") else null)
+        (if (cursor == null) warmDiscovery.take(discoveryKey(selection)) else null)
             ?: fetchFilteredDiscovery(selection, cursor)
 
     private fun fetchFilteredDiscovery(selection: DiscoverySelection, cursor: DiscoveryCursor?): FilteredDiscoveryPage {
@@ -734,8 +771,10 @@ constructor(
         return meta
     }
 
-    fun rankingPage(group: String, board: String, gender: String, page: Int): RankingPage {
+    fun rankingPage(group: String, board: String, gender: String, page: Int, prefetch: Boolean = false): RankingPage {
         require(page in 1..100)
+        val rankCacheKey = "$group|$board|$gender|$page"
+        if (!prefetch) warmRankingPages.take(rankCacheKey)?.let { return it }
         val isActor = group == "ranklist_celebrity" || board == "ranklist_series_actor" || board == "ranklist_actor_fans"
         val isCharacter = group == "character" || board == "character"
         val key = "$group|$board|$gender"
@@ -820,7 +859,9 @@ constructor(
             // 没有标准游标时用页码推进，避免无法翻页
             synchronized(cursors) { cursors[page + 1] = (cursor.first + 20) to (cursor.second.ifBlank { "page$page" }) }
         }
-        return RankingPage(dramas.distinctBy { it.id }, people, hasMore)
+        val result = RankingPage(dramas.distinctBy { it.id }, people, hasMore)
+        if (prefetch) warmRankingPages.put(rankCacheKey, result)
+        return result
     }
 
     /** 剧星榜（演员排行榜）：App 剧星榜第一页最多 50 位。 */

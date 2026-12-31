@@ -157,6 +157,13 @@ fun PlayerScreen(
     var lockedChromeVisible by remember { mutableStateOf(true) }
     var interactionTick by remember { mutableIntStateOf(0) }
     var panel by remember { mutableStateOf(PlayerPanel.NONE) }
+    var novelBook by remember(player.currentSeries?.id) { mutableStateOf<com.hongguotv.core.TomatoBook?>(null) }
+    var novelBookId by remember(player.currentSeries?.id) { mutableStateOf<String?>(null) }
+    var novelResolveTick by remember(player.currentSeries?.id) { mutableIntStateOf(0) }
+    var showNovelDetail by remember { mutableStateOf(false) }
+    var novelReaderBook by remember { mutableStateOf<com.hongguotv.core.TomatoBook?>(null) }
+    var showTomatoLogin by remember { mutableStateOf(false) }
+    var openNovelAfterLogin by remember { mutableStateOf(false) }
     var dragging by remember { mutableStateOf(false) }
     var episodeSwipeDragging by remember { mutableStateOf(false) }
     var dragValue by remember { mutableFloatStateOf(0f) }
@@ -326,6 +333,43 @@ fun PlayerScreen(
     }
 
     val series = player.currentSeries
+    LaunchedEffect(series?.id, TomatoAccountManager.signedIn, novelResolveTick) {
+        val sid = series?.id ?: return@LaunchedEffect
+        if (TomatoAccountManager.signedIn) {
+            val book =
+                withContext(Dispatchers.IO) {
+                    runCatching { TomatoAccountManager.resolveRelatedBook(sid) }.getOrNull()
+                }
+            novelBook = book
+            novelBookId = book?.id
+            if (book != null && openNovelAfterLogin) {
+                openNovelAfterLogin = false
+                showNovelDetail = true
+            } else if (book == null) {
+                openNovelAfterLogin = false
+            }
+        } else {
+            val id =
+                withContext(Dispatchers.IO) {
+                    runCatching { TomatoAccountManager.relatedBookId(sid) }.getOrNull()
+                }
+            novelBookId = id
+            novelBook = null
+        }
+    }
+    fun openNovelFromPlayer() {
+        if (TomatoAccountManager.signedIn) {
+            val book = novelBook
+            if (book != null) {
+                showNovelDetail = true
+            } else {
+                novelResolveTick++
+            }
+        } else {
+            Toast.makeText(context, "请先登录番茄账号", Toast.LENGTH_SHORT).show()
+        }
+    }
+    val novelAvailable = novelBook != null || novelBookId != null
     val detail = player.currentDetail
     val vid = player.currentVid
     val duration = player.durationMs
@@ -988,6 +1032,28 @@ fun PlayerScreen(
                 }
             }
 
+            if (novelAvailable) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(start = 16.dp, bottom = 88.dp)
+                        .zIndex(3f),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(Color(0x66000000))
+                            .clickable { openNovelFromPlayer() }
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        NovelActionIcon(iconSize = 16.dp)
+                        Spacer(Modifier.width(4.dp))
+                        Text("原著", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+
             if (!danmakuComposing) {
                 val maxValue = player.durationMs.coerceAtLeast(0L)
                 val curValue = player.positionMs.coerceIn(0L, maxValue)
@@ -1397,6 +1463,7 @@ fun PlayerScreen(
                 if (landscapeMode) {
                     FeedActionButton(
                         if (locked) "已锁定" else "锁定",
+                        scale = 0.8f,
                         onClick = {
                             if (locked) {
                                 locked = false
@@ -1412,10 +1479,12 @@ fun PlayerScreen(
                 }
                 FeedActionButton(
                     if (commentTotal > 0) formatCount(commentTotal) else "评论",
+                    scale = if (landscapeMode) 0.8f else 1f,
                     onClick = { panel = PlayerPanel.COMMENTS }
                 ) { CommentActionIcon() }
                 FeedActionButton(
                     if (favoriteCount > 0) formatCount(favoriteCount) else "收藏",
+                    scale = if (landscapeMode) 0.8f else 1f,
                     onClick = {
                         if (!AccountManager.signedIn) {
                             Toast.makeText(context, "请先登录", Toast.LENGTH_SHORT).show()
@@ -1430,6 +1499,7 @@ fun PlayerScreen(
                 val liked = series.id in AccountManager.likedIds
                 FeedActionButton(
                     if (likeCount > 0) formatCount(likeCount) else "点赞",
+                    scale = if (landscapeMode) 0.8f else 1f,
                     onClick = {
                         if (!AccountManager.signedIn) {
                             Toast.makeText(context, "请先登录", Toast.LENGTH_SHORT).show()
@@ -1484,6 +1554,10 @@ fun PlayerScreen(
                         )
                     }
                     Spacer(Modifier.height(8.dp))
+                }
+                if (novelAvailable) {
+                    FeedActionButton("原著", onClick = { openNovelFromPlayer() }) { NovelActionIcon() }
+                    Spacer(Modifier.height(2.dp))
                 }
                 val d = player.currentDetail
                 val epText = if (d != null && player.currentSeries?.id == series.id) {
@@ -1790,6 +1864,7 @@ fun PlayerScreen(
             ) {
                 FeedActionButton(
                     "解锁",
+                    scale = 0.8f,
                     onClick = {
                         locked = false
                         landscapeHidden = false
@@ -1897,6 +1972,31 @@ fun PlayerScreen(
                     .offset(x = with(od) { barLeft.toDp() }, y = with(od) { barTop.toDp() })
                     .width(with(od) { barWidth.toDp() })
                     .zIndex(6f)
+            )
+        }
+        novelBook?.let { book ->
+            if (showNovelDetail) {
+                TomatoBookDetailSheet(
+                    book = book,
+                    onDismiss = { showNovelDetail = false },
+                    onRead = { target ->
+                        showNovelDetail = false
+                        novelReaderBook = target
+                    },
+                    onDeleted = { novelBookId = null },
+                )
+            }
+        }
+        novelReaderBook?.let { book ->
+            NovelReaderDialog(
+                book = book,
+                onDismiss = { novelReaderBook = null },
+            )
+        }
+        if (showTomatoLogin) {
+            TomatoLoginDialog(
+                onDismiss = { showTomatoLogin = false },
+                onSuccess = { novelResolveTick++ },
             )
         }
     }
@@ -2245,6 +2345,12 @@ private fun PanelContent(
     var relatedLoading by remember(player.currentSeries?.id) { mutableStateOf(false) }
     var relatedError by remember(player.currentSeries?.id) { mutableStateOf<String?>(null) }
     var relatedOpening by remember { mutableStateOf(false) }
+    var relatedNovel by remember(player.currentSeries?.id) { mutableStateOf<com.hongguotv.core.TomatoBook?>(null) }
+    var relatedBookIdRaw by remember(player.currentSeries?.id) { mutableStateOf<String?>(null) }
+    var relatedNovelLoading by remember(player.currentSeries?.id) { mutableStateOf(false) }
+    var showNovelDetail by remember { mutableStateOf(false) }
+    var novelReaderBook by remember { mutableStateOf<com.hongguotv.core.TomatoBook?>(null) }
+    var showTomatoLogin by remember { mutableStateOf(false) }
     LaunchedEffect(panel) { if (panel != PlayerPanel.COMMENTS) commentTotal = 0L }
     LaunchedEffect(panel, player.currentSeries?.id) {
         if (panel != PlayerPanel.RELATED) return@LaunchedEffect
@@ -2256,6 +2362,29 @@ private fun PanelContent(
         result.onSuccess { relatedWorks = it }
             .onFailure { relatedError = it.message ?: "相关剧集加载失败" }
         relatedLoading = false
+    }
+    LaunchedEffect(panel, player.currentSeries?.id, TomatoAccountManager.signedIn) {
+        if (panel != PlayerPanel.EPISODES) return@LaunchedEffect
+        val s = player.currentSeries ?: return@LaunchedEffect
+        if (relatedNovel != null) return@LaunchedEffect
+        if (TomatoAccountManager.signedIn) {
+            relatedNovelLoading = true
+            val result =
+                withContext(Dispatchers.IO) {
+                    runCatching { TomatoAccountManager.resolveRelatedBook(s.id) }
+                }
+            relatedNovel = result.getOrNull()
+            if (relatedNovel == null) relatedBookIdRaw = null
+            relatedNovelLoading = false
+        } else if (relatedBookIdRaw == null) {
+            relatedNovelLoading = true
+            val id =
+                withContext(Dispatchers.IO) {
+                    runCatching { TomatoAccountManager.relatedBookId(s.id) }.getOrNull()
+                }
+            relatedBookIdRaw = id
+            relatedNovelLoading = false
+        }
     }
     Column(
         modifier = modifier
@@ -2361,6 +2490,59 @@ private fun PanelContent(
                                 )
                             }
                         }
+                    }
+                    relatedNovel?.let { book ->
+                        Spacer(Modifier.height(10.dp))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Color(0xFF3A2418))
+                                .clickable { showNovelDetail = true }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("原著", color = Color(0xFFFFB07C), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                book.title,
+                                color = Color.White,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text("免费阅读 ›", color = Color(0xFFFFB07C), fontSize = 12.sp)
+                        }
+                    }
+                    if (relatedNovel == null && !TomatoAccountManager.signedIn && relatedBookIdRaw != null) {
+                        Spacer(Modifier.height(10.dp))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Color(0xFF3A2418))
+                                .clickable {
+                                    Toast.makeText(context, "请先登录番茄账号", Toast.LENGTH_SHORT).show()
+                                }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("原著", color = Color(0xFFFFB07C), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                "登录番茄账号查看原著",
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text("去登录 ›", color = Color(0xFFFFB07C), fontSize = 12.sp)
+                        }
+                    } else if (relatedNovel == null && relatedNovelLoading) {
+                        Spacer(Modifier.height(8.dp))
+                        Text("正在查找原著…", color = TextDim, fontSize = 12.sp)
                     }
                     Spacer(Modifier.height(12.dp))
                     LazyVerticalGrid(
@@ -2676,6 +2858,32 @@ private fun PanelContent(
         }
         Spacer(Modifier.height(10.dp))
     }
+    relatedNovel?.let { book ->
+        if (showNovelDetail) {
+            TomatoBookDetailSheet(
+                book = book,
+                onDismiss = { showNovelDetail = false },
+                onRead = { target ->
+                    showNovelDetail = false
+                    novelReaderBook = target
+                },
+                onDeleted = {},
+            )
+        }
+    }
+    novelReaderBook?.let { book ->
+        NovelReaderDialog(
+            book = book,
+            onDismiss = { novelReaderBook = null },
+            onRequestLogin = {
+                novelReaderBook = null
+                Toast.makeText(context, "请先登录番茄账号", Toast.LENGTH_SHORT).show()
+            },
+        )
+    }
+    if (showTomatoLogin) {
+        TomatoLoginDialog(onDismiss = { showTomatoLogin = false })
+    }
 }
 
 
@@ -2829,7 +3037,7 @@ private fun LandscapeTextButton(
             .clip(RoundedCornerShape(8.dp))
             .background(if (active) Accent else Color(0xFF2A2E3A))
             .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 6.dp)
+            .padding(horizontal = 4.dp, vertical = 6.dp)
     )
 }
 

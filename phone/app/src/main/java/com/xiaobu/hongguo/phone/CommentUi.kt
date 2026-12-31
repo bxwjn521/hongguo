@@ -135,7 +135,8 @@ private val COMMENT_EMOJI_MAP = mapOf(
     "舔屏" to "😋", "恐惧" to "😨", "抓狂" to "😫", "敬礼" to "🫡", "石化" to "😶",
     "KISS" to "😘", "懂了" to "🤔", "探究" to "🧐", "重拳出击" to "👊", "盯" to "👀",
     "你细品" to "🤨", "赶稿中" to "✍️", "注意" to "❗", "饱了" to "😪", "码住" to "🔖",
-    "学会了" to "📝", "顶帖" to "🔝", "求爆更" to "🔥", "求关注" to "➕"
+    "学会了" to "📝", "顶帖" to "🔝", "求爆更" to "🔥", "求关注" to "➕",
+    "我也强推" to "👍", "雀食神作" to "💯", "已种草" to "🌱", "书架加一" to "📚"
 )
 
 private val COMMENT_OFFICIAL_EMOJI_IDS = mapOf(
@@ -148,8 +149,8 @@ private val COMMENT_OFFICIAL_EMOJI_IDS = mapOf(
     "OK" to 31, "赞" to 32, "爱心" to 33, "伤心" to 34, "KISS" to 35,
     "懂了" to 36, "探究" to 37, "重拳出击" to 38, "吃瓜" to 39, "盯" to 40,
     "你细品" to 41, "赶稿中" to 42, "注意" to 43, "饱了" to 44, "码住" to 45,
-    "学会了" to 46, "顶帖" to 47, "求爆更" to 48, "求关注" to 49, "爽" to 50,
-    "鼓掌" to 51, "没看够" to 52, "送花" to 53
+    "学会了" to 46, "顶帖" to 47, "求爆更" to 48, "求关注" to 49, "我也强推" to 50,
+    "雀食神作" to 51, "已种草" to 52, "书架加一" to 53
 )
 
 private const val COMMENT_OFFICIAL_EMOJI_BASE =
@@ -158,8 +159,13 @@ private const val COMMENT_OFFICIAL_EMOJI_BASE =
 private val COMMENT_EMOJI_REGEX = Regex("\\[([^\\[\\]]{1,8})\\]")
 
 private fun commentEmojiFallback(key: String): String? = COMMENT_EMOJI_MAP[key] ?: COMMENT_EMOJI_MAP[key.lowercase()]
-private fun commentEmojiOfficialId(key: String): Int? =
+internal fun commentEmojiOfficialId(key: String): Int? =
     COMMENT_OFFICIAL_EMOJI_IDS[key] ?: COMMENT_OFFICIAL_EMOJI_IDS[key.uppercase()]
+
+internal fun commentEmojiUrl(key: String): String? =
+    commentEmojiOfficialId(key)?.let { "${COMMENT_OFFICIAL_EMOJI_BASE}${it}.png" }
+
+internal val commentOfficialEmojiKeys: List<String> = COMMENT_OFFICIAL_EMOJI_IDS.keys.toList()
 
 private const val COMMENT_EMOJI_RECENT_PREFS = "hongguo_phone_comment_emoji_recent_v1"
 private val DEFAULT_RECENT_EMOJIS = COMMENT_OFFICIAL_EMOJI_IDS.keys.take(7)
@@ -512,13 +518,16 @@ private fun queryImageName(context: android.content.Context, uri: Uri): String {
 }
 
 @Composable
-private fun CommentEmojiInputField(
+internal fun CommentEmojiInputField(
     value: String,
     onValueChange: (String) -> Unit,
     placeholder: String,
     modifier: Modifier = Modifier,
     onFocusChanged: (Boolean) -> Unit = {},
     onView: (EditText) -> Unit = {},
+    minLines: Int = 2,
+    maxLines: Int = 5,
+    textSizeSp: Float = 16f,
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -553,15 +562,15 @@ private fun CommentEmojiInputField(
                 setTextColor(android.graphics.Color.WHITE)
                 setHintTextColor(0xFF8A8A90.toInt())
                 hint = placeholder
-                textSize = 16f
+                textSize = textSizeSp
                 gravity = Gravity.TOP or Gravity.START
                 inputType =
                     InputType.TYPE_CLASS_TEXT or
                         InputType.TYPE_TEXT_FLAG_MULTI_LINE or
                         InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
                 setSingleLine(false)
-                minLines = 2
-                maxLines = 5
+                this.minLines = minLines
+                this.maxLines = maxLines
                 isVerticalScrollBarEnabled = true
                 overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
                 setLineSpacing(0f, 1.15f)

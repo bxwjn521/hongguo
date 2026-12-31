@@ -21,6 +21,7 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -33,9 +34,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -45,13 +49,22 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.zIndex
 import androidx.core.view.WindowCompat
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -69,11 +82,21 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import android.widget.Toast
 
+val LocalBottomNavHeight = compositionLocalOf { 0.dp }
+
+object MainBottomNavState {
+    var hidden by mutableStateOf(false)
+}
+
+val LocalContentRepository = compositionLocalOf<ContentRepository?> { null }
+val LocalPhonePlayer = compositionLocalOf<PhonePlayer?> { null }
+
 sealed interface PhoneScreen {
     data object Home : PhoneScreen
     data object Local : PhoneScreen
-    data object Rank : PhoneScreen
-    data object Filter : PhoneScreen
+    data object Novel : PhoneScreen
+    data object Catalog : PhoneScreen
+    data object Shelf : PhoneScreen
     data object Mine : PhoneScreen
     data class Player(val series: Series, val detail: com.hongguotv.core.Detail, val episodeIndex: Int) : PhoneScreen
 }
@@ -100,6 +123,7 @@ private fun PhoneApp(debugScreen: String? = null) {
         SwipedSeriesStore.init(context)
         FeedCache.init(context)
         AccountManager.init(context)
+        TomatoAccountManager.init(context)
         CodecCapabilities.init(context)
         ContentRepository.deviceStore = PreferencesPlayerDeviceStore(
             context.getSharedPreferences("hongguo_phone_device", Context.MODE_PRIVATE)
@@ -113,6 +137,14 @@ private fun PhoneApp(debugScreen: String? = null) {
         if (lastPersonalizedFeed != AppSettings.personalizedFeed) {
             lastPersonalizedFeed = AppSettings.personalizedFeed
             FeedTab.entries.forEach { homeState.refresh(it) }
+        }
+    }
+    var lastRecommendSource by remember { mutableStateOf(AppSettings.recommendSource) }
+    LaunchedEffect(AppSettings.recommendSource) {
+        if (lastRecommendSource != AppSettings.recommendSource) {
+            lastRecommendSource = AppSettings.recommendSource
+            // 推荐流来源只影响首页「推荐」标签，AI / 真人标签保持不变。
+            homeState.refresh(FeedTab.RECOMMEND)
         }
     }
     val player = remember {
@@ -169,24 +201,35 @@ private fun PhoneApp(debugScreen: String? = null) {
         }
     }
 
-    var screen by remember { mutableStateOf<PhoneScreen>(if (debugScreen == "rank") PhoneScreen.Rank else PhoneScreen.Home) }
+    var screen by remember { mutableStateOf<PhoneScreen>(if (debugScreen == "rank") PhoneScreen.Catalog else PhoneScreen.Home) }
     var returnScreen by remember { mutableStateOf<PhoneScreen>(PhoneScreen.Home) }
     var homeTab by remember { mutableStateOf(FeedTab.RECOMMEND) }
+    var homeAutoPlayEnabled by remember { mutableStateOf(true) }
     var showSearch by remember { mutableStateOf(false) }
     var homeCommentsOpen by remember { mutableStateOf(false) }
     var returnToSearch by remember { mutableStateOf(false) }
     var openingPlayer by remember { mutableStateOf(false) }
     // 启动开屏：保持覆盖，直到首页第一个视频开始播放
     var splashVisible by remember { mutableStateOf(debugScreen == null) }
+    var bottomNavHeight by remember { mutableStateOf(0.dp) }
     // 每次启动后台静默检查更新：只有检查成功且发现新版本才提示，失败不打扰且不阻塞其他功能
     var startupUpdate by remember { mutableStateOf<UpdateInfo?>(null) }
     LaunchedEffect(Unit) {
         val info = AppUpdateManager.checkForUpdate(context).getOrNull()
         if (info != null) startupUpdate = info
     }
-    LaunchedEffect(player.playing, player.currentSeries?.id, screen, splashVisible) {
-        if (splashVisible && screen is PhoneScreen.Home && player.playing &&
-            player.playContext == PlayContext.HOME && player.currentSeries != null
+    // 启动后在后台异步预热番茄书城与书架数据，不阻塞首页推荐短剧自动播放。
+    LaunchedEffect(Unit) {
+        TomatoAccountManager.preloadBookstoreAndShelfAsync()
+    }
+    // 启动后后台异步预热剧集页的榜单与筛选首屏数据，不阻塞首页起播。
+    LaunchedEffect(Unit) {
+        withContext(Dispatchers.IO) { runCatching { repository.warmRankingAndFilter() } }
+    }
+    LaunchedEffect(player.playing, player.loading, player.error, player.currentSeries?.id, screen, splashVisible) {
+        if (splashVisible && screen is PhoneScreen.Home &&
+            player.playContext == PlayContext.HOME && player.currentSeries != null &&
+            (!player.loading || player.error != null)
         ) {
             splashVisible = false
         }
@@ -365,18 +408,38 @@ private fun PhoneApp(debugScreen: String? = null) {
                 if (fromSearch) showSearch = true
                 return@launch
             }
-            player.rememberDetail(series, detail)
+            // 从分类/短剧列表进入时可能没有传海报，用详情里的完整剧集信息补齐，
+            // 同时回填本地历史/收藏里同一部剧缺失的海报。
+            val resolvedSeries =
+                series.copy(
+                    title = series.title.ifBlank { detail.series.title },
+                    cover = series.cover.ifBlank { detail.series.cover },
+                    description = series.description.ifBlank { detail.series.description },
+                    badge = series.badge.ifBlank { detail.series.badge },
+                    tags = series.tags.ifBlank { detail.series.tags },
+                    officialBadge = "",
+                )
+            val resolvedDetail = if (detail.series == resolvedSeries) detail else detail.copy(series = resolvedSeries)
+            player.rememberDetail(resolvedSeries, resolvedDetail)
+            LocalStore.touchSeries(resolvedSeries)
             val playQueue = queue.toList()
-            player.setPlayQueue({ playQueue }, series.id)
+            player.setPlayQueue({ playQueue }, resolvedSeries.id)
             returnScreen = entry
             returnToSearch = fromSearch
-            val hist = LocalStore.historyFor(series.id)
-            val idx = hist?.episodeIndex?.coerceIn(0, (detail.episodes.size - 1).coerceAtLeast(0)) ?: 0
-            screen = PhoneScreen.Player(series, detail, idx)
+            val hist = LocalStore.historyFor(resolvedSeries.id)
+            val idx = hist?.episodeIndex?.coerceIn(0, (resolvedDetail.episodes.size - 1).coerceAtLeast(0)) ?: 0
+            val pos = if (hist?.episodeIndex == idx) hist.positionMs else 0L
+            player.recordOpenedHistory(resolvedSeries, resolvedDetail, idx, pos)
+            screen = PhoneScreen.Player(resolvedSeries, resolvedDetail, idx)
         }
     }
 
     fun switchMain(target: PhoneScreen) {
+        // 未登录番茄账号时，书城与书架（番茄相关页面）不切换，仅提示先登录。
+        if ((target == PhoneScreen.Novel || target == PhoneScreen.Shelf) && !TomatoAccountManager.signedIn) {
+            Toast.makeText(context, "请先登录番茄账号", Toast.LENGTH_SHORT).show()
+            return
+        }
         if (screen is PhoneScreen.Home && target !is PhoneScreen.Home) player.stop()
         screen = target
     }
@@ -388,9 +451,17 @@ private fun PhoneApp(debugScreen: String? = null) {
         }
     }
 
+    val isMain = screen is PhoneScreen.Home || screen is PhoneScreen.Local || screen is PhoneScreen.Novel ||
+        screen is PhoneScreen.Catalog || screen is PhoneScreen.Shelf || screen is PhoneScreen.Mine
+    val bottomNavVisible = isMain && !showSearch && !homeCommentsOpen && !MainBottomNavState.hidden
+    CompositionLocalProvider(
+        LocalBottomNavHeight provides if (bottomNavVisible) bottomNavHeight else 0.dp,
+        LocalContentRepository provides repository,
+        LocalPhonePlayer provides player,
+    ) {
     Box(Modifier.fillMaxSize().background(AppBg)) {
-        // 播放页右滑时，底层同时渲染主页跟手滑入
-        if (screen is PhoneScreen.Player && playerDragX > 0f) {
+        // 播放页右滑时，底层同时渲染主页跟手滑入（仅返回首页时显示首页）
+        if (screen is PhoneScreen.Player && playerDragX > 0f && returnScreen is PhoneScreen.Home) {
             Box(Modifier.fillMaxSize().graphicsLayer { translationX = playerDragX - widthPx }) {
                 HomeFeedScreen(
                     homeState = homeState,
@@ -400,6 +471,8 @@ private fun PhoneApp(debugScreen: String? = null) {
                     onOpenSearch = { showSearch = true },
                     onPlay = { series, detail, index -> openPlayerAnimated(series, detail, index) },
                     onCommentOpenChanged = { homeCommentsOpen = it },
+                    autoPlayEnabled = homeAutoPlayEnabled,
+                    onAutoPlayEnabled = { homeAutoPlayEnabled = it },
                     onOpenPlayDrag = { startHomeDrag(it) },
                     onOpenPlayDragEnd = { dx, v -> endHomeDrag(dx, v) },
                     onOpenPlayDragCancel = { cancelHomeDrag() },
@@ -408,7 +481,19 @@ private fun PhoneApp(debugScreen: String? = null) {
                 BottomNav(
                     current = PhoneScreen.Home,
                     onSelect = { switchMain(it) },
+                    onHeightChange = { bottomNavHeight = it },
                     modifier = Modifier.align(Alignment.BottomCenter)
+                )
+            }
+        }
+
+        // 书城页面保持组合：从分类短剧搜索列表进入播放页后，返回时保留落地页/筛选/滚动位置
+        if (screen is PhoneScreen.Novel || (screen is PhoneScreen.Player && returnScreen is PhoneScreen.Novel)) {
+            Box(Modifier.fillMaxSize()) {
+                TomatoBookstoreScreen(
+                    onOpenHongguoSeries = { seriesId, title, cover ->
+                        openSeries(Series(seriesId, title.ifBlank { "漫剧" }, cover = cover))
+                    },
                 )
             }
         }
@@ -446,6 +531,8 @@ private fun PhoneApp(debugScreen: String? = null) {
                 onOpenSearch = { showSearch = true },
                 onPlay = { series, detail, index -> openPlayerAnimated(series, detail, index) },
                 onCommentOpenChanged = { homeCommentsOpen = it },
+                autoPlayEnabled = homeAutoPlayEnabled,
+                onAutoPlayEnabled = { homeAutoPlayEnabled = it },
                 onOpenPlayDrag = { startHomeDrag(it) },
                 onOpenPlayDragEnd = { dx, v -> endHomeDrag(dx, v) },
                 onOpenPlayDragCancel = { cancelHomeDrag() },
@@ -454,16 +541,13 @@ private fun PhoneApp(debugScreen: String? = null) {
             PhoneScreen.Local -> LocalScreen(
                 onOpenCached = { series, queue -> openSeries(series, queue) }
             )
-            PhoneScreen.Rank -> RankScreen(
+            PhoneScreen.Novel -> Box(Modifier.fillMaxSize()) {}
+            PhoneScreen.Catalog -> SeriesScreen(
                 repository = repository,
                 onOpenDetail = { series, queue -> openSeries(series, queue) },
                 onOpenSearch = { showSearch = true }
             )
-            PhoneScreen.Filter -> FilterScreen(
-                repository = repository,
-                onOpenDetail = { series, queue -> openSeries(series, queue) },
-                onOpenSearch = { showSearch = true }
-            )
+            PhoneScreen.Shelf -> TomatoLibraryScreen()
             PhoneScreen.Mine -> MineScreen(
                 player = player,
                 onOpenDetail = { series, queue -> openSeries(series, queue) },
@@ -510,12 +594,11 @@ private fun PhoneApp(debugScreen: String? = null) {
             }
         }
 
-        val isMain = screen is PhoneScreen.Home || screen is PhoneScreen.Local || screen is PhoneScreen.Rank ||
-            screen is PhoneScreen.Filter || screen is PhoneScreen.Mine
-        if (isMain && !showSearch && !homeCommentsOpen) {
+        if (bottomNavVisible) {
             BottomNav(
                 current = screen,
                 onSelect = { switchMain(it) },
+                onHeightChange = { bottomNavHeight = it },
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .graphicsLayer {
@@ -548,6 +631,7 @@ private fun PhoneApp(debugScreen: String? = null) {
             AppUpdateDialog(initialUpdate = info, onDismiss = { startupUpdate = null })
         }
     }
+    }
 }
 
 @Composable
@@ -557,10 +641,11 @@ private fun PlayerEntry(
     onBack: () -> Unit,
 ) {
     LaunchedEffect(screen) {
+        val hist = LocalStore.historyFor(screen.series.id)
+        val idx = screen.episodeIndex.coerceIn(0, (screen.detail.episodes.size - 1).coerceAtLeast(0))
+        val pos = if (hist?.episodeIndex == idx) hist.positionMs else 0L
+        player.recordOpenedHistory(screen.series, screen.detail, idx, pos)
         if (player.currentSeries?.id != screen.series.id || player.currentVid != screen.detail.episodes.getOrNull(screen.episodeIndex)) {
-            val hist = LocalStore.historyFor(screen.series.id)
-            val idx = screen.episodeIndex.coerceIn(0, (screen.detail.episodes.size - 1).coerceAtLeast(0))
-            val pos = if (hist?.episodeIndex == idx) hist.positionMs else 0L
             player.play(screen.series, screen.detail, idx, pos, autoPlay = true)
         }
     }
@@ -575,17 +660,21 @@ private fun BottomNav(
     current: PhoneScreen,
     onSelect: (PhoneScreen) -> Unit,
     modifier: Modifier = Modifier,
+    onHeightChange: (Dp) -> Unit = {},
 ) {
+    val navDensity = LocalDensity.current
     val items = listOf(
-        "首页" to PhoneScreen.Home,
+        "推荐" to PhoneScreen.Home,
+        "剧集" to PhoneScreen.Catalog,
         "本地" to PhoneScreen.Local,
-        "榜单" to PhoneScreen.Rank,
-        "筛选" to PhoneScreen.Filter,
+        "书城" to PhoneScreen.Novel,
+        "书架" to PhoneScreen.Shelf,
         "我的" to PhoneScreen.Mine,
     )
     Row(
         modifier = modifier
             .fillMaxWidth()
+            .onSizeChanged { onHeightChange(with(navDensity) { it.height.toDp() }) }
             .background(AppBgSoft)
             .navigationBarsPadding()
             .padding(vertical = 8.dp),
@@ -597,26 +686,133 @@ private fun BottomNav(
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier
+                    .weight(1f)
                     .clickable { if (!selected) onSelect(target) }
-                    .padding(horizontal = 18.dp, vertical = 4.dp)
+                    .padding(vertical = 4.dp)
             ) {
-                Text(
-                    when (target) {
-                        PhoneScreen.Home -> "▣"
-                        PhoneScreen.Local -> "⇩"
-                        PhoneScreen.Rank -> "▤"
-                        PhoneScreen.Filter -> "▦"
-                        else -> "●"
-                    },
-                    color = if (selected) Accent else TextDim,
-                    fontSize = 18.sp
-                )
+                BottomNavIcon(target = target, color = if (selected) Accent else TextDim)
                 Text(
                     label,
                     color = if (selected) Accent else TextSub,
                     fontSize = 11.sp,
                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun BottomNavIcon(target: PhoneScreen, color: Color) {
+    Canvas(Modifier.size(22.dp)) {
+        val w = size.width
+        val h = size.height
+        val stroke = Stroke(
+            width = 1.7.dp.toPx(),
+            cap = StrokeCap.Round,
+            join = StrokeJoin.Round,
+        )
+        fun p(x: Float, y: Float) = Offset(w * x, h * y)
+        when (target) {
+            PhoneScreen.Home -> {
+                // 推荐：主星芒 + 小星芒
+                val big = Path().apply {
+                    moveTo(w * 0.44f, h * 0.10f)
+                    quadraticBezierTo(w * 0.47f, h * 0.42f, w * 0.80f, h * 0.46f)
+                    quadraticBezierTo(w * 0.47f, h * 0.50f, w * 0.44f, h * 0.84f)
+                    quadraticBezierTo(w * 0.41f, h * 0.50f, w * 0.08f, h * 0.46f)
+                    quadraticBezierTo(w * 0.41f, h * 0.42f, w * 0.44f, h * 0.10f)
+                    close()
+                }
+                drawPath(big, color, style = stroke)
+                drawCircle(color, radius = w * 0.055f, center = p(0.82f, 0.20f))
+            }
+            PhoneScreen.Catalog -> {
+                // 剧集：胶片框 + 播放三角
+                drawRoundRect(
+                    color,
+                    topLeft = p(0.08f, 0.16f),
+                    size = Size(w * 0.84f, h * 0.68f),
+                    cornerRadius = CornerRadius(w * 0.16f, h * 0.16f),
+                    style = stroke,
+                )
+                val play = Path().apply {
+                    moveTo(w * 0.40f, h * 0.35f)
+                    lineTo(w * 0.66f, h * 0.50f)
+                    lineTo(w * 0.40f, h * 0.65f)
+                    close()
+                }
+                drawPath(play, color, style = stroke)
+            }
+            PhoneScreen.Local -> {
+                // 本地：下载箭头 + 托盘
+                drawLine(color, p(0.50f, 0.14f), p(0.50f, 0.62f), stroke.width, cap = StrokeCap.Round)
+                val head = Path().apply {
+                    moveTo(w * 0.30f, h * 0.44f)
+                    lineTo(w * 0.50f, h * 0.64f)
+                    lineTo(w * 0.70f, h * 0.44f)
+                }
+                drawPath(head, color, style = stroke)
+                val tray = Path().apply {
+                    moveTo(w * 0.16f, h * 0.68f)
+                    lineTo(w * 0.16f, h * 0.84f)
+                    lineTo(w * 0.84f, h * 0.84f)
+                    lineTo(w * 0.84f, h * 0.68f)
+                }
+                drawPath(tray, color, style = stroke)
+            }
+            PhoneScreen.Novel -> {
+                // 书城：翻开的书
+                val left = Path().apply {
+                    moveTo(w * 0.50f, h * 0.28f)
+                    quadraticBezierTo(w * 0.32f, h * 0.18f, w * 0.10f, h * 0.22f)
+                    lineTo(w * 0.10f, h * 0.78f)
+                    quadraticBezierTo(w * 0.32f, h * 0.74f, w * 0.50f, h * 0.84f)
+                }
+                val right = Path().apply {
+                    moveTo(w * 0.50f, h * 0.28f)
+                    quadraticBezierTo(w * 0.68f, h * 0.18f, w * 0.90f, h * 0.22f)
+                    lineTo(w * 0.90f, h * 0.78f)
+                    quadraticBezierTo(w * 0.68f, h * 0.74f, w * 0.50f, h * 0.84f)
+                }
+                drawPath(left, color, style = stroke)
+                drawPath(right, color, style = stroke)
+                drawLine(color, p(0.50f, 0.28f), p(0.50f, 0.84f), stroke.width, cap = StrokeCap.Round)
+            }
+            PhoneScreen.Shelf -> {
+                // 书架：三本竖立的书
+                drawRoundRect(
+                    color,
+                    topLeft = p(0.12f, 0.16f),
+                    size = Size(w * 0.20f, h * 0.68f),
+                    cornerRadius = CornerRadius(w * 0.06f, h * 0.06f),
+                    style = stroke,
+                )
+                drawRoundRect(
+                    color,
+                    topLeft = p(0.40f, 0.22f),
+                    size = Size(w * 0.20f, h * 0.62f),
+                    cornerRadius = CornerRadius(w * 0.06f, h * 0.06f),
+                    style = stroke,
+                )
+                val lean = Path().apply {
+                    moveTo(w * 0.72f, h * 0.22f)
+                    lineTo(w * 0.86f, h * 0.26f)
+                    lineTo(w * 0.80f, h * 0.84f)
+                    lineTo(w * 0.66f, h * 0.80f)
+                    close()
+                }
+                drawPath(lean, color, style = stroke)
+            }
+            else -> {
+                // 我的：头像 + 肩部
+                drawCircle(color, radius = w * 0.17f, center = p(0.50f, 0.32f), style = stroke)
+                val body = Path().apply {
+                    moveTo(w * 0.16f, h * 0.86f)
+                    quadraticBezierTo(w * 0.22f, h * 0.58f, w * 0.50f, h * 0.58f)
+                    quadraticBezierTo(w * 0.78f, h * 0.58f, w * 0.84f, h * 0.86f)
+                }
+                drawPath(body, color, style = stroke)
             }
         }
     }

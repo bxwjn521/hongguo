@@ -6,11 +6,17 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 
+enum class RecommendSource(val label: String) {
+    HONGGUO("红果无限流"),
+    TOMATO("番茄无限流"),
+}
+
 /** 应用级设置：下载流量策略、首页推荐来源等。 */
 object AppSettings {
     private const val PREFS = "hongguo_app_settings_v1"
     private const val KEY_DOWNLOAD_MOBILE = "download_mobile_data"
     private const val KEY_PERSONALIZED_FEED = "personalized_feed"
+    private const val KEY_RECOMMEND_SOURCE = "recommend_source"
     private var prefs: SharedPreferences? = null
     private var loaded = false
 
@@ -22,6 +28,10 @@ object AppSettings {
     var personalizedFeed by mutableStateOf(true)
         private set
 
+    /** 首页「推荐」标签的无限流来源：红果账号或番茄账号，默认红果。 */
+    var recommendSource by mutableStateOf(RecommendSource.HONGGUO)
+        private set
+
     fun init(context: Context) {
         if (loaded) return
         loaded = true
@@ -29,6 +39,9 @@ object AppSettings {
         val p = prefs ?: return
         allowMobileDownload = p.getBoolean(KEY_DOWNLOAD_MOBILE, true)
         personalizedFeed = p.getBoolean(KEY_PERSONALIZED_FEED, true)
+        recommendSource = runCatching {
+            RecommendSource.valueOf(p.getString(KEY_RECOMMEND_SOURCE, null) ?: RecommendSource.HONGGUO.name)
+        }.getOrDefault(RecommendSource.HONGGUO)
     }
 
     fun updateAllowMobileDownload(enabled: Boolean) {
@@ -41,5 +54,11 @@ object AppSettings {
         if (personalizedFeed == enabled) return
         personalizedFeed = enabled
         prefs?.edit()?.putBoolean(KEY_PERSONALIZED_FEED, enabled)?.apply()
+    }
+
+    fun updateRecommendSource(source: RecommendSource) {
+        if (recommendSource == source) return
+        recommendSource = source
+        prefs?.edit()?.putString(KEY_RECOMMEND_SOURCE, source.name)?.apply()
     }
 }

@@ -153,6 +153,9 @@ class RecommendationFeed(
     private val cursor: RecommendationCursor = RecommendationCursor(),
     private val category: DramaCategory? = null,
     private val playbackSession: PlaybackDeviceSession? = null,
+    /** 番茄账号 Cookie：非空时使用番茄账号身份请求官方无限流（仅推荐标签使用）。 */
+    private val tomatoCookie: String? = null,
+    private val tomatoDevice: TomatoDevice? = null,
 ) {
     private val accountHttp =
         http.newBuilder().followRedirects(false).followSslRedirects(false).build()
@@ -164,7 +167,8 @@ class RecommendationFeed(
             if (page != cursor.expectedPage) throw IOException("推荐已刷新，请重新获取")
             if (category == null && cursor.needsBootstrap) cursor.restartServer()
             repeat(3) { attempt ->
-                val signed = category == null && playbackSession != null && !cursor.unsignedFallback
+                val tomato = category == null && !tomatoCookie.isNullOrBlank()
+                val signed = !tomato && category == null && playbackSession != null && !cursor.unsignedFallback
                 val identity = if (signed) {
                     RequestScope.ensureActive()
                     playbackSession!!.profile(accountHttp).also {
@@ -244,9 +248,47 @@ class RecommendationFeed(
                             params["client_req_type"] = "2"
                             params["filter_ids"] = cursor.seenIds().joinToString(",")
                         }
-                        val url = "$host$path".toHttpUrl().newBuilder()
-                        params.forEach { (key, value) -> url.addQueryParameter(key, value) }
-                        Request.Builder().url(url.build())
+                        if (tomato) {
+                            val tomatoParams = params.toMutableMap().apply {
+                                put("aid", "8662")
+                                put("app_name", "novelread")
+                                put("channel", "update_64")
+                                put("version_code", "75132")
+                                put("version_name", "7.5.1.32")
+                                put("manifest_version_code", "75132")
+                                put("update_version_code", "75132")
+                                put("pv_player", "75132")
+                                put("device_type", "25098PN5AC")
+                                put("device_brand", "Xiaomi")
+                                put("resolution", "1220*2712")
+                                put("dpi", "440")
+                                put("os_api", "36")
+                                put("os_version", "16")
+                                put("is_android_pad_screen", "0")
+                                put("host_abi", "arm64-v8a")
+                                put("dragon_device_type", "phone")
+                                put("compliance_status", "0")
+                                put("need_personal_recommend", "1")
+                                put("player_so_load", "1")
+                                tomatoDevice?.let { dev ->
+                                    put("iid", dev.installId)
+                                    put("device_id", dev.deviceId)
+                                    put("cdid", dev.cdid)
+                                }
+                            }
+                            val signedReq = Signer(device = tomatoParams).sign("$host$path", tomatoParams)
+                            Request.Builder()
+                                .url(signedReq.url)
+                                .apply {
+                                    signedReq.headers.forEach { (key, value) ->
+                                        if (!key.equals("User-Agent", ignoreCase = true)) header(key, value)
+                                    }
+                                }
+                        } else {
+                            val url = "$host$path".toHttpUrl().newBuilder()
+                            params.forEach { (key, value) -> url.addQueryParameter(key, value) }
+                            Request.Builder().url(url.build())
+                        }
                     } else {
                         val genre =
                             if (category == DramaCategory.COMIC) "comic_series" else "short_play"
@@ -308,11 +350,16 @@ class RecommendationFeed(
                 request
                     .header(
                         "User-Agent",
-                        "com.dragon.read/73532 (Linux; U; Android 16; zh_CN; 25053RT47C)",
+                        if (tomato) TOMATO_FEED_UA
+                        else "com.dragon.read/73532 (Linux; U; Android 16; zh_CN; 25053RT47C)",
                     )
                     .header("Accept", "application/json")
                     .header("X-XS-From-Web", "0")
                     .header("Sdk-Version", "2")
+                if (tomato) {
+                    request.header("x-ss-dp", "8662")
+                    request.header("Cookie", tomatoCookie!!)
+                }
                 account?.cookie?.takeIf { it.isNotBlank() }?.let { request.header("Cookie", it) }
                 if (identity != null) {
                     RequestScope.ensureActive()
@@ -387,6 +434,9 @@ class RecommendationFeed(
          * MiB account reader must not gate this feed.
          */
         private const val FEED_RESPONSE_LIMIT = 16 * 1024 * 1024L
+
+        private const val TOMATO_FEED_UA =
+            "com.phoenix.read/75132 (Linux; U; Android 16; zh_CN; 25053RT47C; Build/BP2A.250605.031.A3)"
 
         /** 推荐可用的同族域名；首选项沿用原来的 fqnovel 端点。 */
         private val FEED_HOSTS =

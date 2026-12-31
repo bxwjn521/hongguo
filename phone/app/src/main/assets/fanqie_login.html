@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>登录番茄账号</title>
+<style>
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html,body{margin:0;min-height:100%;font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;background:#fff;color:#222}
+  .wrap{padding:20px 18px 28px}
+  .title{font-size:20px;font-weight:700;margin-bottom:4px}
+  .sub{font-size:12px;color:#999;margin-bottom:18px}
+  .field{margin-bottom:14px}
+  label{display:block;font-size:13px;color:#666;margin-bottom:6px}
+  input{width:100%;height:48px;border:1px solid #ddd;border-radius:12px;padding:0 14px;font-size:16px;outline:none;background:#fff;color:#222}
+  input:focus{border-color:#ff6b35}
+  button{width:100%;height:48px;border:0;border-radius:12px;background:#ff6b35;color:#fff;font-size:16px;font-weight:600}
+  button:disabled{opacity:.55}
+  .status{font-size:13px;color:#555;background:#f7f7f9;border-radius:10px;padding:10px 12px;margin-bottom:14px;line-height:1.5;word-break:break-all}
+  .status.ok{background:#e8f8ee;color:#127a3d;font-weight:600}
+  .status.err{background:#fff0f0;color:#c33}
+  .hidden{display:none}
+  .link{font-size:12px;color:#999;text-align:center;margin-top:14px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="title">登录番茄小说</div>
+  <div class="sub">使用手机号验证码登录（官方安全验证）</div>
+  <div id="status" class="status">输入手机号，点击发送验证码，按提示完成滑块验证后输入短信验证码登录。</div>
+  <div class="field"><label>手机号</label><input id="phone" type="tel" inputmode="numeric" maxlength="11" placeholder="请输入手机号"></div>
+  <button id="sendBtn">发送验证码</button>
+  <div id="codeWrap" class="hidden">
+    <div class="field" style="margin-top:14px"><label>短信验证码</label><input id="code" type="tel" inputmode="numeric" maxlength="8" placeholder="请输入验证码"></div>
+    <button id="loginBtn">登录</button>
+  </div>
+  <div class="link">登录态仅保存在本机，用于番茄原著、书架与消息</div>
+</div>
+<script src="https://lf-c-flwb.bytetos.com/obj/rc-client-security/sec_sdk_build/3.8.0/captcha/index.js"></script>
+<script>
+(function(){
+  function xorHex(s){ const b=new TextEncoder().encode(String(s)); let o=''; for(const x of b) o+=(x^5).toString(16).padStart(2,'0'); return o; }
+  function getCookie(n){ const m=document.cookie.match(new RegExp('(?:^|; )'+n+'=([^;]+)')); return m?decodeURIComponent(m[1]):''; }
+  async function initSession(){
+    try{
+      const q=new URLSearchParams({aid:'2503',passport_jssdk_version:'3.4.10',passport_jssdk_type:'normal',account_sdk_source:'web',is_from_ttaccountsdk:'1',language:'zh',next:'https://fanqienovel.com/'});
+      await fetch('/passport/web/get_qrcode/?'+q.toString(),{credentials:'include'});
+    }catch(e){}
+    return getCookie('passport_csrf_token')||getCookie('passport_csrf_token_default')||'';
+  }
+  function commonQuery(fp, extra){
+    return new URLSearchParams(Object.assign({aid:'2503',appName:'muye',region:'cn',isOversea:'false',isBoe:'false',printLog:'false',passport_jssdk_version:'3.4.10',passport_jssdk_type:'normal',account_sdk_source:'web',is_from_ttaccountsdk:'1',language:'zh',next:'https://fanqienovel.com/',verifyFp:fp||'',fp:fp||''},extra||{}));
+  }
+  function setStatus(text, cls){ const el=document.getElementById('status'); el.className='status'+(cls?' '+cls:''); el.textContent=text; }
+  async function getFp(){ try{ if(window.TTGCaptcha&&window.TTGCaptcha.getFp) return await window.TTGCaptcha.getFp(); }catch(e){} return ''; }
+  let csrf='';
+  let phone='', lastMode='send';
+  async function postForm(path, query, obj){
+    const res=await fetch(path+'?'+query.toString(),{method:'POST',credentials:'include',headers:{'Content-Type':'application/x-www-form-urlencoded; charset=UTF-8','Accept':'application/json, text/javascript','x-tt-passport-csrf-token':csrf},body:new URLSearchParams(obj).toString()});
+    const text=await res.text(); let j=null; try{j=JSON.parse(text);}catch{}
+    return {status:res.status,text,j};
+  }
+  async function sendCode(isResend, fp){
+    if(!phone) phone=document.getElementById('phone').value.trim();
+    if(!/^1\d{10}$/.test(phone)){ setStatus('请输入 11 位手机号','err'); return; }
+    if(!csrf) csrf=await initSession();
+    setStatus(isResend?'已完成滑块验证，正在发送验证码…':'正在发送验证码…');
+    const extra=isResend?{isResend:'true'}:{};
+    const q=commonQuery(fp,extra);
+    const body={mobile:xorHex(phone),type:xorHex('24'),mix_mode:'1',fixed_mix_mode:'1'};
+    const r=await postForm('/passport/web/send_code/', q, body);
+    const j=r.j||{}; const d=j.data||{};
+    if(j.message==='success' || d.error_code===0){
+      setStatus('验证码已发送到 '+phone.slice(0,3)+'****'+phone.slice(-4)+'，请查收短信并输入验证码。','ok');
+      document.getElementById('codeWrap').classList.remove('hidden');
+      document.getElementById('sendBtn').disabled=true;
+      return;
+    }
+    if(d.error_code===1105 && d.verify_center_decision_conf){
+      setStatus('请完成安全验证（滑动滑块），完成后会自动发送验证码。');
+      try{
+        const verifyData=JSON.parse(d.verify_center_decision_conf);
+        window.__lastSendBody=body;
+        if(!window.TTGCaptcha){ setStatus('验证码组件加载失败，请刷新页面重试','err'); return; }
+        window.TTGCaptcha.render({
+          verify_data: verifyData,
+          captchaOptions: {
+            successCb: async function(){
+              try{
+                const nfp=await getFp();
+                await sendCode(true, nfp);
+              }catch(e){ setStatus('发送验证码失败：'+e.message,'err'); }
+            },
+            closeCb: function(){ setStatus('已取消安全验证，请重新点击发送验证码'); }
+          },
+          secondVerifyWebOptions: {
+            callBack: function(){ setStatus('需要二次验证，请重试'); },
+            closeCallBack: function(){}
+          }
+        });
+      }catch(e){ setStatus('拉起滑块验证失败：'+e.message,'err'); }
+      return;
+    }
+    setStatus('发送验证码失败：'+(d.description||j.message||('HTTP '+r.status))+(d.error_code?('（'+d.error_code+'）'):''),'err');
+  }
+  async function doLogin(){
+    const code=document.getElementById('code').value.trim();
+    if(!/^\d{4,8}$/.test(code)){ setStatus('请输入短信验证码','err'); return; }
+    if(!csrf) csrf=await initSession();
+    setStatus('正在登录…');
+    const fp=await getFp();
+    const q=commonQuery(fp,{});
+    const body={mobile:xorHex(phone),code:xorHex(code),mix_mode:'1',fixed_mix_mode:'1'};
+    const r=await postForm('/passport/web/sms_login/', q, body);
+    const j=r.j||{}; const d=j.data||{};
+    if(j.message==='success' || d.error_code===0){
+      setStatus('✅ 登录成功，正在保存登录态…','ok');
+      setTimeout(function(){ setStatus('✅ 登录成功，窗口即将自动关闭。','ok'); }, 600);
+      return;
+    }
+    if(d.error_code===1105 && d.verify_center_decision_conf){
+      setStatus('登录需要安全验证，请按提示完成滑块');
+      try{
+        const verifyData=JSON.parse(d.verify_center_decision_conf);
+        window.TTGCaptcha.render({
+          verify_data: verifyData,
+          captchaOptions: {
+            successCb: async function(){ await doLogin(); },
+            closeCb: function(){ setStatus('已取消安全验证'); }
+          },
+          secondVerifyWebOptions:{callBack:function(){},closeCallBack:function(){}}
+        });
+      }catch(e){ setStatus('拉起滑块验证失败：'+e.message,'err'); }
+      return;
+    }
+    setStatus('登录失败：'+(d.description||j.message||('HTTP '+r.status))+(d.error_code?('（'+d.error_code+'）'):''),'err');
+  }
+  function boot(){
+    try{ if(window.TTGCaptcha && window.TTGCaptcha.init) window.TTGCaptcha.init({commonOptions:{aid:2503,iid:'0',did:'0'},captchaOptions:{sideSlide:'disabled',lang:'zh',showMode:'mask',region:'cn',app_name:'muye'}}); }catch(e){}
+    document.getElementById('phone').addEventListener('input',function(){ phone=this.value.trim(); });
+    document.getElementById('sendBtn').addEventListener('click',function(){ phone=document.getElementById('phone').value.trim(); sendCode(false,''); });
+    document.getElementById('loginBtn').addEventListener('click',doLogin);
+    initSession();
+  }
+  if(document.readyState==='loading') document.addEventListener('DOMContentLoaded',boot); else boot();
+})();
+</script>
+</body>
+</html>

@@ -53,6 +53,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -62,6 +63,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -88,6 +90,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.hongguotv.core.AppCommentPages
@@ -100,6 +103,7 @@ import com.hongguotv.core.RecommendationCursor
 import com.hongguotv.core.RecommendationFeed
 import com.hongguotv.core.Series
 import com.hongguotv.core.TrialHint
+import com.hongguotv.core.TomatoBook
 import com.hongguotv.core.formatCount
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -140,6 +144,14 @@ class HomeFeedState(private val repository: ContentRepository) {
 
     fun state(tab: FeedTab) = tabs.getValue(tab)
 
+    /** 推荐标签的红果/番茄来源使用独立缓存，避免切换来源后串用分页快照。 */
+    private fun cacheKey(tab: FeedTab): String =
+        if (tab == FeedTab.RECOMMEND && AppSettings.recommendSource == RecommendSource.TOMATO) {
+            "RECOMMEND_TOMATO"
+        } else {
+            tab.name
+        }
+
     fun hintFor(seriesId: String): TrialHint? = hints[seriesId]
 
     suspend fun ensureLoaded(tab: FeedTab) {
@@ -147,7 +159,7 @@ class HomeFeedState(private val repository: ContentRepository) {
         if (st.loaded || st.loading || st.items.isNotEmpty()) return
         // 启动时不再重复展示上次缓存的首部剧集：把缓存里的已看过的剧标记为已刷，
         // 尽量续接上次游标，然后直接请求新的一批账号推荐。
-        val cached = FeedCache.load(tab.name)
+        val cached = FeedCache.load(cacheKey(tab))
         if (cached != null) {
             cached.items.forEach { SwipedSeriesStore.markSwiped(it.id) }
             cached.hints.forEach { (id, hint) -> hints[id] = hint }
@@ -163,7 +175,7 @@ class HomeFeedState(private val repository: ContentRepository) {
         val st = state(tab)
         if (st.items.isEmpty()) return
         val tail = st.items.takeLast(30)
-        FeedCache.save(tab.name, tail, st.cursor.snapshot(), st.nextPage, st.hasMore, hints)
+        FeedCache.save(cacheKey(tab), tail, st.cursor.snapshot(), st.nextPage, st.hasMore, hints)
     }
 
     suspend fun refresh(tab: FeedTab) {
@@ -197,12 +209,19 @@ class HomeFeedState(private val repository: ContentRepository) {
                     st.hasMore = true
                 }
                 val page = withContext(Dispatchers.IO) {
+                    val useTomatoSource =
+                        tab == FeedTab.RECOMMEND && AppSettings.recommendSource == RecommendSource.TOMATO
+                    val tomatoSession =
+                        if (useTomatoSource && AppSettings.personalizedFeed) TomatoAccountManager.currentSession() else null
+                    val tomatoFeed = tomatoSession != null && tomatoSession.cookie.isNotBlank()
                     RecommendationFeed(
                         repository.http,
-                        if (AppSettings.personalizedFeed) AccountManager.currentCredentials() else null,
+                        if (AppSettings.personalizedFeed && !tomatoFeed) AccountManager.currentCredentials() else null,
                         st.cursor,
                         tab.category,
-                        playbackSession = PlaybackDeviceSession.shared,
+                        playbackSession = if (tomatoFeed) null else PlaybackDeviceSession.shared,
+                        tomatoCookie = if (tomatoFeed) tomatoSession?.cookie else null,
+                        tomatoDevice = if (tomatoFeed) tomatoSession?.device else null,
                     ).page(st.nextPage)
                 }
                 page.trialHints.forEach { (sid, hint) -> hints[sid] = hint }
@@ -232,7 +251,7 @@ class HomeFeedState(private val repository: ContentRepository) {
                 val cacheHasMore = st.hasMore
                 val cacheHints = hints.toMap()
                 withContext(Dispatchers.IO) {
-                    FeedCache.save(tab.name, cacheItems, cacheCursor, cacheNextPage, cacheHasMore, cacheHints)
+                    FeedCache.save(cacheKey(tab), cacheItems, cacheCursor, cacheNextPage, cacheHasMore, cacheHints)
                 }
             }
         } catch (e: Exception) {
@@ -301,17 +320,23 @@ fun HomeFeedScreen(
     onOpenSearch: () -> Unit,
     onPlay: (Series, Detail, Int) -> Unit,
     onCommentOpenChanged: (Boolean) -> Unit,
+    autoPlayEnabled: Boolean = true,
+    onAutoPlayEnabled: (Boolean) -> Unit = {},
     onOpenPlayDrag: (Float) -> Unit = {},
     onOpenPlayDragEnd: (Float, Float) -> Unit = { _, _ -> },
     onOpenPlayDragCancel: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var commentsFor by remember { mutableStateOf<Series?>(null) }
+    val autoPlayEnabledState = rememberUpdatedState(autoPlayEnabled)
     var commentTotal by remember { mutableStateOf(0L) }
     var commentComposerActive by remember { mutableStateOf(false) }
     var commentCollapseTick by remember { mutableStateOf(0) }
     var commentEmojiOpen by remember { mutableStateOf(false) }
     var commentPanelHeightPx by remember { mutableIntStateOf(0) }
+    var novelDetailBook by remember { mutableStateOf<TomatoBook?>(null) }
+    var novelPanelHeightPx by remember { mutableIntStateOf(0) }
+    var novelReaderBook by remember { mutableStateOf<TomatoBook?>(null) }
     var homeRootWidthPx by remember { mutableIntStateOf(0) }
     var homeRootHeightPx by remember { mutableIntStateOf(0) }
     var panelBarDragging by remember { mutableStateOf(false) }
@@ -335,23 +360,32 @@ fun HomeFeedScreen(
     }
     BackHandler(enabled = commentsFor != null) { commentsFor = null }
     val commentsOpen = commentsFor != null
+    val novelOpen = novelDetailBook != null
+    val panelOpen = commentsOpen || novelOpen
     val homeCfg = LocalConfiguration.current
     val homeDensity = LocalDensity.current
     val homeScreenWpx = with(homeDensity) { homeCfg.screenWidthDp.dp.toPx() }
     val homeScreenHpx = with(homeDensity) { homeCfg.screenHeightDp.dp.toPx() }
     val homeAspect = player.currentVideoRatio() ?: (9f / 16f)
     val homeHorizontalVideo = homeAspect > 1.05f
-    val homePanelPx = if (commentPanelHeightPx > 0) commentPanelHeightPx.toFloat() else homeScreenHpx * 0.60f
+    val novelNavPx = with(homeDensity) { LocalBottomNavHeight.current.toPx() }
+    val homePanelPx =
+        when {
+            commentsOpen -> if (commentPanelHeightPx > 0) commentPanelHeightPx.toFloat() else homeScreenHpx * 0.60f
+            novelOpen ->
+                (if (novelPanelHeightPx > 0) novelPanelHeightPx.toFloat() else homeScreenHpx * 0.60f) + novelNavPx
+            else -> 0f
+        }
     val homeTopAreaPx = (homeScreenHpx - homePanelPx).coerceAtLeast(homeScreenHpx * 0.12f)
-    val homeTargetScale = if (commentsOpen && !homeHorizontalVideo) {
+    val homeTargetScale = if (panelOpen && !homeHorizontalVideo) {
         ((homeTopAreaPx * 0.90f) / homeScreenHpx).coerceIn(0.18f, 0.8f)
     } else 1f
-    val homeTargetTransY = if (commentsOpen && !homeHorizontalVideo) {
+    val homeTargetTransY = if (panelOpen && !homeHorizontalVideo) {
         homeTopAreaPx / 2f - homeScreenHpx / 2f
     } else 0f
     val feedScale by animateFloatAsState(homeTargetScale, label = "feedShrink")
     val feedTransY by animateFloatAsState(homeTargetTransY, label = "feedShrinkY")
-    val homeCommentBottomPad = if (commentsOpen && homeHorizontalVideo) {
+    val homeCommentBottomPad = if (panelOpen && homeHorizontalVideo) {
         with(homeDensity) { homePanelPx.toDp() }
     } else 0.dp
 
@@ -510,19 +544,20 @@ fun HomeFeedScreen(
                     if (player.currentSeries?.id == series.id && player.currentVid.isNotBlank()) {
                         return@collectLatest
                     }
-                    kotlinx.coroutines.withTimeoutOrNull(1500L) { AccountManager.refreshCloudHistory() }
+                    // 云端历史在后台刷新，不阻塞首屏推荐短剧起播。
+                    scope.launch { runCatching { AccountManager.refreshCloudHistory() } }
                     val hist = LocalStore.historyFor(series.id)
                     val cached = player.cachedDetail(series.id)
                     if (cached != null) {
                         val idx = hist?.episodeIndex?.coerceIn(0, (cached.episodes.size - 1).coerceAtLeast(0)) ?: 0
                         val pos = if (idx == (hist?.episodeIndex ?: -1)) hist?.positionMs ?: 0L else 0L
-                        player.play(series, cached, idx, pos, autoPlay = true)
+                        player.play(series, cached, idx, pos, autoPlay = autoPlayEnabledState.value)
                     } else {
                         val hint = homeState.hintFor(series.id)
                         if (hint != null && (hist == null || hist.episodeIndex == 0)) {
                             player.rememberHint(series, hint.episodeId)
                             val placeholder = Detail(series, listOf(hint.episodeId))
-                            player.play(series, placeholder, 0, hist?.positionMs ?: 0L, autoPlay = true)
+                            player.play(series, placeholder, 0, hist?.positionMs ?: 0L, autoPlay = autoPlayEnabledState.value)
                             scope.launch {
                                 runCatching { homeState.detail(series) }.onSuccess { full ->
                                     player.rememberDetail(series, full)
@@ -534,7 +569,7 @@ fun HomeFeedScreen(
                             player.rememberDetail(series, detail)
                             val idx = hist?.episodeIndex?.coerceIn(0, (detail.episodes.size - 1).coerceAtLeast(0)) ?: 0
                             val pos = if (idx == (hist?.episodeIndex ?: -1)) hist?.positionMs ?: 0L else 0L
-                            player.play(series, detail, idx, pos, autoPlay = true)
+                            player.play(series, detail, idx, pos, autoPlay = autoPlayEnabledState.value)
                         }
                     }
                 }
@@ -550,13 +585,13 @@ fun HomeFeedScreen(
                 beyondViewportPageCount = 1
             ) { page ->
                 val series = st.items.getOrNull(page)
-                if (series != null) {
+                if (series != null && (!panelOpen || page == pagerState.currentPage)) {
                     FeedPageOverlay(
                         series = series,
                         isCurrent = page == pagerState.currentPage,
                         player = player,
-                        showOverlay = !commentsOpen,
-                        horizontalTopCanvas = commentsOpen && homeHorizontalVideo,
+                        showOverlay = !panelOpen,
+                        horizontalTopCanvas = panelOpen && homeHorizontalVideo,
                         onRetry = { scope.launch { homeState.refresh(tab) } },
                         onOpenPlay = {
                             scope.launch {
@@ -575,10 +610,15 @@ fun HomeFeedScreen(
                             commentComposerActive = false
                             commentsFor = series
                         },
+                        onOpenNovel = { book ->
+                            novelPanelHeightPx = 0
+                            novelDetailBook = book
+                        },
                         onOpenPlayDrag = onOpenPlayDrag,
                         onOpenPlayDragEnd = onOpenPlayDragEnd,
                         onOpenPlayDragCancel = onOpenPlayDragCancel,
-                        danmakuTopInsetPx = tabsBottomPx
+                        danmakuTopInsetPx = tabsBottomPx,
+                        onUserStartPlayback = { onAutoPlayEnabled(true) },
                     )
                 }
             }
@@ -587,7 +627,7 @@ fun HomeFeedScreen(
         }
 
         // 主页竖屏打开评论时，画布缩放/收窄后进度条固定显示在画布下方
-        if (commentsOpen && homeRootWidthPx > 0 && homeRootHeightPx > 0) {
+        if (panelOpen && homeRootWidthPx > 0 && homeRootHeightPx > 0) {
             val od = LocalDensity.current
             val rw = homeRootWidthPx.toFloat()
             val rh = homeRootHeightPx.toFloat()
@@ -633,12 +673,12 @@ fun HomeFeedScreen(
             )
         }
 
-        if (!commentsOpen) {
+        if (!panelOpen) {
         // 顶部栏目切换
         Row(
             modifier = Modifier
                 .align(Alignment.TopCenter)
-                .padding(top = 37.dp)
+                .padding(top = 47.dp)
                 .onGloballyPositioned { coords -> tabsBottomPx = coords.boundsInRoot().bottom },
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -669,7 +709,7 @@ fun HomeFeedScreen(
         Box(
             modifier = Modifier
                 .align(Alignment.TopEnd)
-                .padding(top = 34.dp, end = 14.dp)
+                .padding(top = 44.dp, end = 14.dp)
                 .size(40.dp)
                 .clickable(onClick = onOpenSearch),
             contentAlignment = Alignment.Center
@@ -760,6 +800,28 @@ fun HomeFeedScreen(
                 )
             }
         }
+        novelDetailBook?.let { book ->
+            TomatoBookDetailSheet(
+                book = book,
+                onDismiss = {
+                    novelDetailBook = null
+                    novelPanelHeightPx = 0
+                },
+                onRead = { target ->
+                    novelDetailBook = null
+                    novelPanelHeightPx = 0
+                    novelReaderBook = target
+                },
+                onDeleted = {},
+                onHeightChanged = { novelPanelHeightPx = it },
+            )
+        }
+    }
+    novelReaderBook?.let { book ->
+        NovelReaderDialog(
+            book = book,
+            onDismiss = { novelReaderBook = null },
+        )
     }
 }
 
@@ -793,12 +855,43 @@ private fun FeedPageOverlay(
     onRetry: () -> Unit,
     onOpenPlay: () -> Unit,
     onOpenComments: () -> Unit,
+    onOpenNovel: (TomatoBook) -> Unit = {},
     onOpenPlayDrag: (Float) -> Unit = {},
     onOpenPlayDragEnd: (Float, Float) -> Unit = { _, _ -> },
     onOpenPlayDragCancel: () -> Unit = {},
     danmakuTopInsetPx: Float = 0f,
+    onUserStartPlayback: () -> Unit = {},
 ) {
     var descExpanded by remember(series.id) { mutableStateOf(false) }
+    var novelBook by remember(series.id) { mutableStateOf<com.hongguotv.core.TomatoBook?>(null) }
+    var novelBookId by remember(series.id) { mutableStateOf<String?>(null) }
+    var novelResolveTick by remember(series.id) { mutableIntStateOf(0) }
+    var showTomatoLogin by remember(series.id) { mutableStateOf(false) }
+    var openNovelAfterLogin by remember(series.id) { mutableStateOf(false) }
+    LaunchedEffect(series.id, isCurrent, showOverlay, TomatoAccountManager.signedIn, novelResolveTick) {
+        if (!isCurrent || !showOverlay) return@LaunchedEffect
+        if (TomatoAccountManager.signedIn) {
+            val book =
+                withContext(Dispatchers.IO) {
+                    runCatching { TomatoAccountManager.resolveRelatedBook(series.id) }.getOrNull()
+                }
+            novelBook = book
+            novelBookId = book?.id
+            if (book != null && openNovelAfterLogin) {
+                openNovelAfterLogin = false
+                onOpenNovel(book)
+            } else if (book == null) {
+                openNovelAfterLogin = false
+            }
+        } else {
+            val id =
+                withContext(Dispatchers.IO) {
+                    runCatching { TomatoAccountManager.relatedBookId(series.id) }.getOrNull()
+                }
+            novelBookId = id
+            novelBook = null
+        }
+    }
     var fastForwarding by remember(series.id) { mutableStateOf(false) }
     var dragging by remember(series.id) { mutableStateOf(false) }
     var dragValue by remember(series.id) { mutableFloatStateOf(0f) }
@@ -1006,7 +1099,10 @@ private fun FeedPageOverlay(
                 }
             }
             .clickable {
-                if (isCurrent && showOverlay) player.togglePlay()
+                if (isCurrent && showOverlay) {
+                    if (!player.playing && !player.loading) onUserStartPlayback()
+                    player.togglePlay()
+                }
             }
     ) {
         // 每页自己持有并固定绑定一个播放器的视频视图：切页不拆挂/不重绑 TextureView（对齐官包）
@@ -1111,7 +1207,7 @@ private fun FeedPageOverlay(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                FeedActionButton("观看", onClick = onOpenPlay) { PlayActionIcon() }
+                FeedActionButton("播放", onClick = onOpenPlay) { PlayActionIcon() }
                 FeedActionButton(if (commentCount > 0) formatCount(commentCount) else "评论", onClick = onOpenComments) { CommentActionIcon() }
                 FeedActionButton(if (favoriteCount > 0) formatCount(favoriteCount) else "收藏", onClick = {
                     if (!AccountManager.signedIn) {
@@ -1173,6 +1269,21 @@ private fun FeedPageOverlay(
                 )
                     }
                     Spacer(Modifier.height(8.dp))
+                }
+                if (novelBook != null || novelBookId != null) {
+                    FeedActionButton("原著", onClick = {
+                        if (TomatoAccountManager.signedIn) {
+                            val book = novelBook
+                            if (book != null) {
+                                onOpenNovel(book)
+                            } else {
+                                novelResolveTick++
+                            }
+                        } else {
+                            Toast.makeText(context, "请先登录番茄账号", Toast.LENGTH_SHORT).show()
+                        }
+                    }) { NovelActionIcon() }
+                    Spacer(Modifier.height(2.dp))
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(modifier = Modifier.weight(1f).clickable { onOpenPlay() }) {
@@ -1438,24 +1549,36 @@ private fun FeedPageOverlay(
             }
         }
     }
+    if (showTomatoLogin) {
+        TomatoLoginDialog(
+            onDismiss = { showTomatoLogin = false },
+            onSuccess = { novelResolveTick++ },
+        )
+    }
 }
 
 @Composable
 internal fun FeedActionButton(
     label: String,
     onClick: () -> Unit,
+    scale: Float = 1f,
     icon: @Composable () -> Unit,
 ) {
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = Modifier
-            .clip(RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 3.dp, vertical = 2.dp)
+    val d = LocalDensity.current
+    CompositionLocalProvider(
+        LocalDensity provides Density(d.density * scale, d.fontScale)
     ) {
-        Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) { icon() }
-        Spacer(Modifier.height(1.dp))
-        Text(label, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier
+                .clip(RoundedCornerShape(12.dp))
+                .clickable(onClick = onClick)
+                .padding(horizontal = 3.dp, vertical = 2.dp)
+        ) {
+            Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) { icon() }
+            Spacer(Modifier.height(1.dp))
+            Text(label, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+        }
     }
 }
 
@@ -1471,6 +1594,36 @@ private fun PlayActionIcon() {
             close()
         }
         drawPath(p, Color.White)
+    }
+}
+
+@Composable
+internal fun NovelActionIcon(iconSize: androidx.compose.ui.unit.Dp = 32.dp) {
+    Canvas(Modifier.size(iconSize)) {
+        val w = size.width
+        val h = size.height
+        val stroke = Stroke(width = w * 0.075f, join = StrokeJoin.Round, cap = StrokeCap.Round)
+        val left = Path().apply {
+            moveTo(w * 0.50f, h * 0.26f)
+            lineTo(w * 0.16f, h * 0.18f)
+            lineTo(w * 0.10f, h * 0.22f)
+            lineTo(w * 0.10f, h * 0.76f)
+            lineTo(w * 0.16f, h * 0.80f)
+            lineTo(w * 0.50f, h * 0.88f)
+            close()
+        }
+        val right = Path().apply {
+            moveTo(w * 0.50f, h * 0.26f)
+            lineTo(w * 0.84f, h * 0.18f)
+            lineTo(w * 0.90f, h * 0.22f)
+            lineTo(w * 0.90f, h * 0.76f)
+            lineTo(w * 0.84f, h * 0.80f)
+            lineTo(w * 0.50f, h * 0.88f)
+            close()
+        }
+        drawPath(left, Color.White)
+        drawPath(right, Color.White)
+        drawLine(Color(0xFF151821), Offset(w * 0.50f, h * 0.25f), Offset(w * 0.50f, h * 0.90f), strokeWidth = w * 0.07f, cap = StrokeCap.Round)
     }
 }
 

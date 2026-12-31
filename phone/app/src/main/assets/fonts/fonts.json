@@ -1,0 +1,58 @@
+[
+  {
+    "id": 3,
+    "title": "思源宋体",
+    "file": "font_3.otf",
+    "size": 11257480,
+    "regularName": "SourceHanSerifCN-Regular"
+  },
+  {
+    "id": 201,
+    "title": "方正字迹-范笑歌行书",
+    "file": "font_201.ttf",
+    "size": 19000356,
+    "regularName": "FZZJ-FXGXSJW"
+  },
+  {
+    "id": 202,
+    "title": "方正品尚黑",
+    "file": "font_202.ttf",
+    "size": 2359540,
+    "regularName": "FZPinShangHeiS-DB-GB"
+  },
+  {
+    "id": 203,
+    "title": "方正朝歌圆",
+    "file": "font_203.ttf",
+    "size": 3900848,
+    "regularName": "FZZhaoGeYuanS ExtraBold"
+  },
+  {
+    "id": 204,
+    "title": "思源黑体",
+    "file": "font_204.ttf",
+    "size": 10553244,
+    "regularName": "Noto Sans SC Medium"
+  },
+  {
+    "id": 205,
+    "title": "Oswald-Medium",
+    "file": "font_205.ttf",
+    "size": 87592,
+    "regularName": "Oswald-Medium"
+  },
+  {
+    "id": 228,
+    "title": "DSEG7 经典粗体",
+    "file": "font_228.ttf",
+    "size": 35080,
+    "regularName": "DSEG7Classic-Bold"
+  },
+  {
+    "id": 300,
+    "title": "方正兰亭大黑简体",
+    "file": "font_300.ttf",
+    "size": 2173872,
+    "regularName": "FZLTDHJW--GB1-0"
+  }
+]

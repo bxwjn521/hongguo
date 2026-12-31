@@ -338,6 +338,11 @@ class PhonePlayer(
             return
         }
         val targetPos = positionMs.coerceAtLeast(0L)
+        // 播放页内切换剧集、选集或从相关推荐打开新短剧时也立即上报历史；
+        // 首页信息流自动起播（playContext == HOME）不在这里记，避免刷过即写历史。
+        if (playContext == PlayContext.PLAYER) {
+            recordOpenedHistory(series, detail, index, targetPos)
+        }
         // 已缓存到本地的剧集直接播放本地 MP4
         val localFile = DownloadManager.localFile(series.id, index)
         if (localFile != null && localFile.exists()) {
@@ -848,6 +853,29 @@ class PhonePlayer(
             prefetchingSeries.clear()
             prefetchFailedAt.clear()
         }
+    }
+
+    private var lastOpenHistoryKey = ""
+    private var lastOpenHistoryAt = 0L
+
+    /**
+     * 打开短剧即写入并上报历史记录（不依赖是否已产生播放进度），
+     * 让从列表、书城、搜索、播放页相关推荐等入口进入的短剧都出现在历史里。
+     */
+    fun recordOpenedHistory(series: Series, detail: Detail, episodeIndex: Int, positionMs: Long = 0L) {
+        val episodes = detail.episodes
+        if (episodes.isEmpty()) return
+        val idx = episodeIndex.coerceIn(0, episodes.size - 1)
+        val pos = positionMs.coerceAtLeast(0L)
+        LocalStore.recordHistory(series, idx, pos)
+        val vid = episodes.getOrNull(idx).orEmpty()
+        if (!vid.matches(Regex("[0-9]{1,30}"))) return
+        val now = System.currentTimeMillis()
+        val key = "${series.id}:$idx:$pos"
+        if (key == lastOpenHistoryKey && now - lastOpenHistoryAt < 1500L) return
+        lastOpenHistoryKey = key
+        lastOpenHistoryAt = now
+        AccountManager.uploadProgress(series, vid, idx, pos, 0L, episodes.size)
     }
 
     fun saveProgress() {

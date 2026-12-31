@@ -8,6 +8,7 @@ import com.hongguotv.core.QrAuthorizeInfo
 import com.journeyapps.barcodescanner.ScanOptions
 import com.journeyapps.barcodescanner.ScanContract
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.core.content.ContextCompat
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -50,6 +51,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -244,7 +246,7 @@ private fun ChipRow(items: List<Pair<String, Boolean>>, onSelect: (Int) -> Unit)
 }
 
 @Composable
-fun RankScreen(repository: ContentRepository, onOpenDetail: (Series, List<Series>) -> Unit, onOpenSearch: () -> Unit) {
+fun RankScreen(repository: ContentRepository, onOpenDetail: (Series, List<Series>) -> Unit, onOpenSearch: () -> Unit, embedded: Boolean = false) {
     var meta by remember { mutableStateOf<RankingMeta?>(null) }
     var group by remember { mutableStateOf("all") }
     var board by remember { mutableStateOf("") }
@@ -270,12 +272,12 @@ fun RankScreen(repository: ContentRepository, onOpenDetail: (Series, List<Series
         try {
             val m = withContext(Dispatchers.IO) { repository.rankingMeta() }
             meta = m
-            val firstGroup = m.groups.firstOrNull { it.id == "all" } ?: m.groups.firstOrNull()
+            val firstGroup = m.groups.firstOrNull()
             if (firstGroup != null) {
                 group = firstGroup.id
-                board = (firstGroup.boards.firstOrNull { it.id == "ranklist_hot_play_sc" }
-                    ?: firstGroup.boards.firstOrNull())?.id.orEmpty()
-                gender = ""
+                val firstBoard = firstGroup.boards.firstOrNull()
+                board = firstBoard?.id.orEmpty()
+                gender = firstBoard?.genders?.firstOrNull()?.id.orEmpty()
             }
         } catch (e: Exception) {
             if (e is kotlinx.coroutines.CancellationException) throw e
@@ -344,20 +346,22 @@ fun RankScreen(repository: ContentRepository, onOpenDetail: (Series, List<Series
     val genders = currentBoard?.genders.orEmpty()
 
     Column(Modifier.fillMaxSize().background(AppBg)) {
-        ScreenHeader("榜单")
+        if (!embedded) ScreenHeader("榜单")
         if (m != null && m.groups.isNotEmpty()) {
             ChipRow(m.groups.map { it.label to (it.id == group) }) { index ->
                 val g = m.groups[index]
                 group = g.id
-                board = (g.boards.firstOrNull { it.id == "ranklist_hot_play_sc" } ?: g.boards.firstOrNull())?.id.orEmpty()
-                gender = ""
+                val firstBoard = g.boards.firstOrNull()
+                board = firstBoard?.id.orEmpty()
+                gender = firstBoard?.genders?.firstOrNull()?.id.orEmpty()
             }
         }
         if (currentGroup != null && currentGroup.boards.isNotEmpty()) {
             Spacer(Modifier.height(6.dp))
             ChipRow(currentGroup.boards.map { it.label to (it.id == board) }) { index ->
-                board = currentGroup.boards[index].id
-                gender = ""
+                val b = currentGroup.boards[index]
+                board = b.id
+                gender = b.genders.firstOrNull()?.id.orEmpty()
             }
         }
         if (genders.isNotEmpty()) {
@@ -559,9 +563,9 @@ private fun ActorWorksDialog(
 }
 
 @Composable
-fun FilterScreen(repository: ContentRepository, onOpenDetail: (Series, List<Series>) -> Unit, onOpenSearch: () -> Unit) {
+fun FilterScreen(repository: ContentRepository, onOpenDetail: (Series, List<Series>) -> Unit, onOpenSearch: () -> Unit, embedded: Boolean = false) {
     var selection by remember {
-        mutableStateOf(DiscoverySelection(values = mapOf("genre" to "short_play", "sort" to "hot_score")))
+        mutableStateOf(DiscoverySelection())
     }
     var groups by remember { mutableStateOf<List<DiscoveryGroup>>(emptyList()) }
     val items = remember { mutableStateListOf<Series>() }
@@ -579,9 +583,23 @@ fun FilterScreen(repository: ContentRepository, onOpenDetail: (Series, List<Seri
             val sel = overrideSelection ?: selection
             val cursor = if (reset) null else nextCursor
             val result = withContext(Dispatchers.IO) { repository.filteredDiscovery(sel, cursor) }
-            if (reset) {
+            if (reset && result.groups.isNotEmpty()) {
+                groups = result.groups
+                // 默认选中每行第一个选项：有「全部」的行保持全部，无「全部」的行选中第一项
+                var defaults = sel
+                for (g in result.groups) {
+                    val showsAll = g.type != "sort" && g.label != "推荐"
+                    if (!showsAll && defaults.selected(g.type).isEmpty() && g.options.isNotEmpty()) {
+                        defaults = defaults.choose(g.type, g.options.first().id)
+                    }
+                }
+                if (defaults != sel) {
+                    selection = defaults
+                    return@load
+                }
                 items.clear()
-                if (result.groups.isNotEmpty()) groups = result.groups
+            } else if (reset) {
+                items.clear()
             }
             val existing = items.map { it.id }.toSet()
             items.addAll(result.items.filter { it.id !in existing })
@@ -608,7 +626,7 @@ fun FilterScreen(repository: ContentRepository, onOpenDetail: (Series, List<Seri
     }
 
     Column(Modifier.fillMaxSize().background(AppBg)) {
-        ScreenHeader("筛选")
+        if (!embedded) ScreenHeader("筛选")
         Box(Modifier.fillMaxSize()) {
             if (items.isEmpty() && loading) {
                 CircularProgressIndicator(Modifier.align(Alignment.Center), color = Accent)
@@ -706,10 +724,84 @@ fun FilterScreen(repository: ContentRepository, onOpenDetail: (Series, List<Seri
 }
 
 @Composable
+fun SeriesScreen(repository: ContentRepository, onOpenDetail: (Series, List<Series>) -> Unit, onOpenSearch: () -> Unit) {
+    var tab by remember { mutableStateOf(0) }
+    var dragTotal by remember { mutableStateOf(0f) }
+    val threshold = with(LocalDensity.current) { 56.dp.toPx() }
+    Column(Modifier.fillMaxSize().background(AppBg)) {
+        PageTopSpacer()
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            listOf("榜单", "筛选").forEachIndexed { index, label ->
+                val selected = tab == index
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(if (selected) Color.White else CardBg)
+                        .clickable { tab = index }
+                        .padding(vertical = 8.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        label,
+                        color = if (selected) Color(0xFF14161D) else TextSub,
+                        fontSize = 14.sp,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .pointerInput(Unit) {
+                    detectHorizontalDragGestures(
+                        onDragStart = { dragTotal = 0f },
+                        onHorizontalDrag = { change, dragAmount ->
+                            change.consume()
+                            dragTotal += dragAmount
+                        },
+                        onDragEnd = {
+                            if (kotlin.math.abs(dragTotal) >= threshold) tab = 1 - tab
+                            dragTotal = 0f
+                        },
+                        onDragCancel = { dragTotal = 0f }
+                    )
+                }
+        ) {
+            if (tab == 0) {
+                RankScreen(repository, onOpenDetail, onOpenSearch, embedded = true)
+            } else {
+                FilterScreen(repository, onOpenDetail, onOpenSearch, embedded = true)
+            }
+        }
+    }
+}
+
+@Composable
+fun NovelPlaceholderScreen() {
+    Box(
+        modifier = Modifier.fillMaxSize().background(AppBg),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text("小说功能即将开放", color = TextSub, fontSize = 15.sp)
+    }
+}
+
+@Composable
 fun MineScreen(player: PhonePlayer, onOpenDetail: (Series, List<Series>) -> Unit, onOpenSearch: () -> Unit) {
     val scope = rememberCoroutineScope()
     val pagerState = rememberPagerState(initialPage = 0) { 5 }
     var reserveTab by remember { mutableStateOf(0) }
+    var historySelecting by remember { mutableStateOf(false) }
+    var selectedHistory by remember { mutableStateOf(setOf<String>()) }
     var reserveSelecting by remember { mutableStateOf(false) }
     var selectedReserve by remember { mutableStateOf(setOf<String>()) }
     var favoriteSelecting by remember { mutableStateOf(false) }
@@ -717,17 +809,47 @@ fun MineScreen(player: PhonePlayer, onOpenDetail: (Series, List<Series>) -> Unit
     val labels = listOf("历史", "预约", "收藏", "设置")
     fun isOnlineReservation(entry: SavedDrama): Boolean =
         !entry.series.id.startsWith("reservation:") && entry.series.badge != "待上线"
+    // 早期从短剧搜索列表进入播放时未保存海报，这里对历史中缺海报的条目做一次详情回填。
+    val attemptedCoverFixes = remember { mutableSetOf<String>() }
+    val missingHistoryCoverIds = LocalStore.history.filter { it.series.cover.isBlank() }.map { it.series.id }
+    LaunchedEffect(missingHistoryCoverIds) {
+        if (missingHistoryCoverIds.isEmpty()) return@LaunchedEffect
+        for (id in missingHistoryCoverIds.take(30)) {
+            if (!attemptedCoverFixes.add(id)) continue
+            val entry = LocalStore.historyFor(id) ?: continue
+            if (entry.series.cover.isNotBlank()) continue
+            val cached = player.cachedDetail(id)?.series?.takeIf { it.cover.isNotBlank() }
+            val resolved =
+                cached ?: withContext(Dispatchers.IO) {
+                    runCatching { player.repository.detail(entry.series) }.getOrNull()?.series
+                        ?.takeIf { it.cover.isNotBlank() }
+                }
+            if (resolved != null) {
+                LocalStore.touchSeries(
+                    resolved.copy(
+                        id = id,
+                        title = entry.series.title.ifBlank { resolved.title },
+                        officialBadge = "",
+                    )
+                )
+            }
+        }
+    }
     val currentPage = pagerState.currentPage
     val tab = when (currentPage) { 0 -> 0; 1, 2 -> 1; 3 -> 2; else -> 3 }
     val activeReserve = if (currentPage == 2) 1 else if (currentPage == 1) 0 else reserveTab
     LaunchedEffect(currentPage) {
         if (currentPage == 1) reserveTab = 0 else if (currentPage == 2) reserveTab = 1
+        historySelecting = false
+        selectedHistory = emptySet()
         reserveSelecting = false
         selectedReserve = emptySet()
         favoriteSelecting = false
         selectedFavorites = emptySet()
     }
-    BackHandler(enabled = reserveSelecting || favoriteSelecting) {
+    BackHandler(enabled = historySelecting || reserveSelecting || favoriteSelecting) {
+        historySelecting = false
+        selectedHistory = emptySet()
         reserveSelecting = false
         selectedReserve = emptySet()
         favoriteSelecting = false
@@ -1035,10 +1157,17 @@ fun MineScreen(player: PhonePlayer, onOpenDetail: (Series, List<Series>) -> Unit
                         }.orEmpty()
                         // 账号接口没有下发官方角标时就不显示，不再额外补查
                         val labelText = entry.series.officialBadge
+                        val historyPage = page == 0
                         val reservPage = page == 1 || page == 2
                         val favoritePage = page == 3
-                        val selecting = if (reservPage) reserveSelecting else favoritePage && favoriteSelecting
+                        val selecting = when {
+                            historyPage -> historySelecting
+                            reservPage -> reserveSelecting
+                            favoritePage -> favoriteSelecting
+                            else -> false
+                        }
                         val selected = when {
+                            historyPage -> entry.series.id in selectedHistory
                             reservPage -> entry.series.id in selectedReserve
                             favoritePage -> entry.series.id in selectedFavorites
                             else -> false
@@ -1047,15 +1176,22 @@ fun MineScreen(player: PhonePlayer, onOpenDetail: (Series, List<Series>) -> Unit
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(10.dp))
                             .background(CardBg)
-                        val interactiveModifier = if (reservPage || favoritePage) {
+                        val interactiveModifier = if (historyPage || reservPage || favoritePage) {
                             cardModifier.pointerInput(page, selecting, selected, entry.series.id) {
                                 detectTapGestures(
                                     onTap = {
                                         if (selecting) {
-                                            if (reservPage) {
-                                                selectedReserve = if (selected) selectedReserve - entry.series.id else selectedReserve + entry.series.id
-                                            } else {
-                                                selectedFavorites = if (selected) selectedFavorites - entry.series.id else selectedFavorites + entry.series.id
+                                            when {
+                                                historyPage -> {
+                                                    selectedHistory =
+                                                        if (selected) selectedHistory - entry.series.id else selectedHistory + entry.series.id
+                                                }
+                                                reservPage -> {
+                                                    selectedReserve = if (selected) selectedReserve - entry.series.id else selectedReserve + entry.series.id
+                                                }
+                                                else -> {
+                                                    selectedFavorites = if (selected) selectedFavorites - entry.series.id else selectedFavorites + entry.series.id
+                                                }
                                             }
                                         } else if (page != 2) {
                                             // 未上线预约海报仅支持长按进入选择模式，普通点击不做反应
@@ -1063,12 +1199,19 @@ fun MineScreen(player: PhonePlayer, onOpenDetail: (Series, List<Series>) -> Unit
                                         }
                                     },
                                     onLongPress = {
-                                        if (reservPage) {
-                                            reserveSelecting = true
-                                            selectedReserve = selectedReserve + entry.series.id
-                                        } else {
-                                            favoriteSelecting = true
-                                            selectedFavorites = selectedFavorites + entry.series.id
+                                        when {
+                                            historyPage -> {
+                                                historySelecting = true
+                                                selectedHistory = selectedHistory + entry.series.id
+                                            }
+                                            reservPage -> {
+                                                reserveSelecting = true
+                                                selectedReserve = selectedReserve + entry.series.id
+                                            }
+                                            else -> {
+                                                favoriteSelecting = true
+                                                selectedFavorites = selectedFavorites + entry.series.id
+                                            }
                                         }
                                     }
                                 )
@@ -1157,19 +1300,26 @@ fun MineScreen(player: PhonePlayer, onOpenDetail: (Series, List<Series>) -> Unit
                 }
             }
         }
+        val selectingHistory = currentPage == 0 && historySelecting
         val selectingFavorites = currentPage == 3 && favoriteSelecting
         val selectingReservations = (currentPage == 1 || currentPage == 2) && reserveSelecting
-        if (selectingFavorites || selectingReservations) {
-            val selectableIds = if (selectingFavorites) {
-                LocalStore.favorites.map { it.series.id }.toSet()
-            } else {
-                when (currentPage) {
-                    1 -> LocalStore.reservations.filter { isOnlineReservation(it) }
-                    2 -> LocalStore.reservations.filter { !isOnlineReservation(it) }
-                    else -> emptyList()
-                }.map { it.series.id }.toSet()
+        if (selectingHistory || selectingFavorites || selectingReservations) {
+            val selectableIds = when {
+                selectingHistory -> LocalStore.history.map { it.series.id }.toSet()
+                selectingFavorites -> LocalStore.favorites.map { it.series.id }.toSet()
+                else -> {
+                    when (currentPage) {
+                        1 -> LocalStore.reservations.filter { isOnlineReservation(it) }
+                        2 -> LocalStore.reservations.filter { !isOnlineReservation(it) }
+                        else -> emptyList()
+                    }.map { it.series.id }.toSet()
+                }
             }
-            val selectedCount = if (selectingFavorites) selectedFavorites.size else selectedReserve.size
+            val selectedCount = when {
+                selectingHistory -> selectedHistory.size
+                selectingFavorites -> selectedFavorites.size
+                else -> selectedReserve.size
+            }
             Row(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -1188,8 +1338,11 @@ fun MineScreen(player: PhonePlayer, onOpenDetail: (Series, List<Series>) -> Unit
                         .clip(RoundedCornerShape(999.dp))
                         .background(Color(0xFF2A2E3A))
                         .clickable {
-                            if (selectingFavorites) selectedFavorites = selectableIds
-                            else selectedReserve = selectableIds
+                            when {
+                                selectingHistory -> selectedHistory = selectableIds
+                                selectingFavorites -> selectedFavorites = selectableIds
+                                else -> selectedReserve = selectableIds
+                            }
                         }
                         .padding(horizontal = 10.dp, vertical = 6.dp)
                 ) { Text("全选", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium) }
@@ -1198,12 +1351,19 @@ fun MineScreen(player: PhonePlayer, onOpenDetail: (Series, List<Series>) -> Unit
                         .clip(RoundedCornerShape(999.dp))
                         .background(Color(0xFF2A2E3A))
                         .clickable {
-                            if (selectingFavorites) {
-                                favoriteSelecting = false
-                                selectedFavorites = emptySet()
-                            } else {
-                                reserveSelecting = false
-                                selectedReserve = emptySet()
+                            when {
+                                selectingHistory -> {
+                                    historySelecting = false
+                                    selectedHistory = emptySet()
+                                }
+                                selectingFavorites -> {
+                                    favoriteSelecting = false
+                                    selectedFavorites = emptySet()
+                                }
+                                else -> {
+                                    reserveSelecting = false
+                                    selectedReserve = emptySet()
+                                }
                             }
                         }
                         .padding(horizontal = 10.dp, vertical = 6.dp)
@@ -1213,38 +1373,51 @@ fun MineScreen(player: PhonePlayer, onOpenDetail: (Series, List<Series>) -> Unit
                         .clip(RoundedCornerShape(999.dp))
                         .background(Accent)
                         .clickable {
-                            if (selectingFavorites) {
-                                val ids = selectedFavorites
-                                if (ids.isNotEmpty()) {
-                                    ids.forEach { id ->
-                                        val entry = LocalStore.favorites.firstOrNull { it.series.id == id }
-                                        if (entry != null) {
-                                            LocalStore.toggleFavorite(entry.series)
-                                            AccountManager.onFavoriteChanged(entry.series, false)
+                            when {
+                                selectingHistory -> {
+                                    val ids = selectedHistory
+                                    if (ids.isNotEmpty()) LocalStore.removeHistory(ids)
+                                    historySelecting = false
+                                    selectedHistory = emptySet()
+                                }
+                                selectingFavorites -> {
+                                    val ids = selectedFavorites
+                                    if (ids.isNotEmpty()) {
+                                        ids.forEach { id ->
+                                            val entry = LocalStore.favorites.firstOrNull { it.series.id == id }
+                                            if (entry != null) {
+                                                LocalStore.toggleFavorite(entry.series)
+                                                AccountManager.onFavoriteChanged(entry.series, false)
+                                            }
                                         }
                                     }
+                                    favoriteSelecting = false
+                                    selectedFavorites = emptySet()
                                 }
-                                favoriteSelecting = false
-                                selectedFavorites = emptySet()
-                            } else {
-                                val ids = selectedReserve
-                                if (ids.isNotEmpty()) {
-                                    ids.forEach { id ->
-                                        val entry = LocalStore.reservations.firstOrNull { it.series.id == id }
-                                        if (entry != null) {
-                                            LocalStore.toggleReservation(entry.series)
-                                            AccountManager.onReserve(entry.series, false)
+                                else -> {
+                                    val ids = selectedReserve
+                                    if (ids.isNotEmpty()) {
+                                        ids.forEach { id ->
+                                            val entry = LocalStore.reservations.firstOrNull { it.series.id == id }
+                                            if (entry != null) {
+                                                LocalStore.toggleReservation(entry.series)
+                                                AccountManager.onReserve(entry.series, false)
+                                            }
                                         }
                                     }
+                                    reserveSelecting = false
+                                    selectedReserve = emptySet()
                                 }
-                                reserveSelecting = false
-                                selectedReserve = emptySet()
                             }
                         }
                         .padding(horizontal = 12.dp, vertical = 6.dp)
                 ) {
                     Text(
-                        if (selectingFavorites) "取消收藏" else "取消预约",
+                        when {
+                            selectingHistory -> "删除记录"
+                            selectingFavorites -> "取消收藏"
+                            else -> "取消预约"
+                        },
                         color = Color.White,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold

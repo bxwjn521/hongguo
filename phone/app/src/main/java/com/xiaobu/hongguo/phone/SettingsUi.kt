@@ -134,7 +134,30 @@ fun MineSettingsPage(player: PhonePlayer, modifier: Modifier = Modifier) {
                     color = TextDim,
                     fontSize = 12.sp
                 )
+                SettingsDivider()
+                Text("推荐流来源", color = TextMain, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    SettingsSourceOption(
+                        label = RecommendSource.HONGGUO.label,
+                        selected = AppSettings.recommendSource == RecommendSource.HONGGUO,
+                        enabled = AccountManager.signedIn,
+                        modifier = Modifier.weight(1f),
+                        onClick = { AppSettings.updateRecommendSource(RecommendSource.HONGGUO) }
+                    )
+                    SettingsSourceOption(
+                        label = RecommendSource.TOMATO.label,
+                        selected = AppSettings.recommendSource == RecommendSource.TOMATO,
+                        enabled = TomatoAccountManager.signedIn,
+                        modifier = Modifier.weight(1f),
+                        onClick = { AppSettings.updateRecommendSource(RecommendSource.TOMATO) }
+                    )
+                }
             }
+
+            TomatoSettingsCard()
 
             SettingsSection("关于") {
                 Row(
@@ -179,6 +202,41 @@ private fun SettingsSection(title: String, content: @Composable ColumnScope.() -
     ) {
         Text(title, color = TextMain, fontSize = 15.sp, fontWeight = FontWeight.Bold)
         content()
+    }
+}
+
+@Composable
+private fun SettingsSourceOption(
+    label: String,
+    selected: Boolean,
+    enabled: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val background = when {
+        !enabled -> Color(0xFF242733)
+        selected -> Color.White
+        else -> Color(0xFF2A2E3A)
+    }
+    val textColor = when {
+        !enabled -> Color(0xFF565C6B)
+        selected -> Color(0xFF14161D)
+        else -> Color.White
+    }
+    Box(
+        modifier = modifier
+            .height(40.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(background)
+            .clickable(enabled = enabled, onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            label,
+            color = textColor,
+            fontSize = 13.sp,
+            fontWeight = if (selected && enabled) FontWeight.Bold else FontWeight.Normal
+        )
     }
 }
 
