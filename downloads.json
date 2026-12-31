@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "updatedAt": "2026-12-31T16:31:14Z",
+  "updatedAt": "2026-12-31T16:31:16Z",
   "platforms": {
     "tv": {
       "label": "TV端",
@@ -26,14 +26,14 @@
     },
     "tablet": {
       "label": "平板端",
-      "version": "0.1.10",
-      "versionCode": 11,
-      "tag": "tablet-v0.1.10",
-      "apkName": "Hongguo-Tablet-v0.1.10.apk",
-      "apkUrl": "https://github.com/bxwjn521/hongguo/releases/download/tablet-v0.1.10/Hongguo-Tablet-v0.1.10.apk",
-      "sha256": "46bd4b14d9ab1b915928eade8c40b4d958e7feed9ec4fea48810632e2a53a226",
-      "notes": "红果 平板端 v0.1.10 更新内容：\n1. 修复播放页打开选集、相关剧集、评论等弹窗缩放画布时，进度条跑到画布中央的问题，改为固定显示在画布下方。\n2. 画布缩放与进度条定位统一按实际根布局尺寸计算，兼容不同分辨率、DPI 及系统栏机型。",
-      "publishedAt": "2026-12-31T15:27:47Z"
+      "version": "0.1.11",
+      "versionCode": 12,
+      "tag": "tablet-v0.1.11",
+      "apkName": "Hongguo-Tablet-v0.1.11.apk",
+      "apkUrl": "https://github.com/bxwjn521/hongguo/releases/download/tablet-v0.1.11/Hongguo-Tablet-v0.1.11.apk",
+      "sha256": "fccb2fb2e27a0c6547003d8e633a8c85b148b62a61961f9c57fa96959ec49b7e",
+      "notes": "红果 平板端 v0.1.11 更新内容：\n1. 同步手机端历史记录上报逻辑：首页自动流起播不写历史、不上报云端、不计已看。\n2. 进入播放页或切换剧集立即写入并上报历史（不依赖是否已有播放进度），播放中本地进度持续保存、云端每 10 秒节流上报。\n3. 首页自动流播完自动进入下一集时只记录新一集，不补记首页自动流播放的上一集。",
+      "publishedAt": "2026-12-31T16:31:16Z"
     }
   }
 }
