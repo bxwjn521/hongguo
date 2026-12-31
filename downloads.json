@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "updatedAt": "2026-12-31T15:06:21Z",
+  "updatedAt": "2026-12-31T15:06:24Z",
   "platforms": {
     "tv": {
       "label": "TV端",
@@ -15,25 +15,25 @@
     },
     "phone": {
       "label": "手机端",
-      "version": "0.1.10",
-      "versionCode": 11,
-      "tag": "phone-v0.1.10",
-      "apkName": "Hongguo-Phone-v0.1.10.apk",
-      "apkUrl": "https://github.com/bxwjn521/hongguo/releases/download/phone-v0.1.10/Hongguo-Phone-v0.1.10.apk",
-      "sha256": "05459b2a1b43b8042b2e0d0aa9375ef1c3d8e5c9f79a899578d19e777b6e13ce",
-      "notes": "红果 手机端 v0.1.10 更新内容：\n1. 新增本机真实已看集合，选集按真实看过的集数灰显（未连接 NAS 也可本地记录）；打开一集即计入，首页自动起播不计入；旧历史只把当前续播集视为已看。\n2. 设置新增“多端同步”，支持填写 NAS 地址（HTTP/HTTPS、公网地址、端口可留空），连接检查成功并完成同步后才保存；同红果账号多端共享已看集合并自动合并未登录期间记录。\n3. 支持 NAS 公网入口随机端口变化后自动跟随最新跳转地址重试。\n4. 新增 NAS 在线设备上报（设备串号、设备名、平台、红果昵称和当前播放信息）。\n5. 删除或清空观看历史不会删除已看集合。",
-      "publishedAt": "2026-12-31T15:06:21Z"
+      "version": "0.1.9",
+      "versionCode": 10,
+      "tag": "phone-v0.1.9",
+      "apkName": "Hongguo-Phone-v0.1.9.apk",
+      "apkUrl": "https://github.com/bxwjn521/hongguo/releases/download/phone-v0.1.9/Hongguo-Phone-v0.1.9.apk",
+      "sha256": "9542c8d74feff2a93537d3c519961e13a54a083c6de4e6981128bed9c80656fa",
+      "notes": "红果 手机端 v0.1.9 更新内容：\n1. 新增番茄书城、分类、榜单、搜索与番茄原著阅读，支持番茄账号登录和阅读历史。\n2. 新增推荐流来源切换（红果无限流 / 番茄无限流），按登录状态灰显对应选项。\n3. 打开短剧与书籍即上报历史记录（回复定位评论除外），历史记录支持长按批量删除与海报补齐。\n4. 更换手机应用图标及开屏番茄图标，调整首页顶部栏目位置。\n5. 启动后后台异步预热书城、书架、剧集榜单与筛选数据，不阻塞首页推荐短剧默认自动播放。\n6. 番茄未登录时统一提示先登录，不可切换书城/书架或打开原著。",
+      "publishedAt": "2026-12-31T13:51:14Z"
     },
     "tablet": {
       "label": "平板端",
-      "version": "0.1.8",
-      "versionCode": 9,
-      "tag": "tablet-v0.1.8",
-      "apkName": "Hongguo-Tablet-v0.1.8.apk",
-      "apkUrl": "https://github.com/bxwjn521/hongguo/releases/download/tablet-v0.1.8/Hongguo-Tablet-v0.1.8.apk",
-      "sha256": "fe18eb54651d0c005b26904e0af2bc38556b88a7c9a0bd1edafff9c979b11ee1",
-      "notes": "红果 平板端 v0.1.8 更新内容：\n1. 移除播放页自定义右滑返回手势及横屏右滑退出横屏手势，返回仅走系统手势与返回按键。\n2. 包含 0.1.7 全部功能：选集已播放灰显等。",
-      "publishedAt": "2026-12-30T11:46:52Z"
+      "version": "0.1.9",
+      "versionCode": 10,
+      "tag": "tablet-v0.1.9",
+      "apkName": "Hongguo-Tablet-v0.1.9.apk",
+      "apkUrl": "https://github.com/bxwjn521/hongguo/releases/download/tablet-v0.1.9/Hongguo-Tablet-v0.1.9.apk",
+      "sha256": "9844addb6e23152f2b02d3edea93d7dadb505e2f13b670a08e699487f2b4d579",
+      "notes": "红果 平板端 v0.1.9 更新内容：\n1. 新增本机真实已看集合，选集按真实看过的集数灰显（未连接 NAS 也可本地记录）；打开一集即计入，首页自动起播不计入；旧历史只把当前续播集视为已看。\n2. 设置新增“多端同步”，支持填写 NAS 地址（HTTP/HTTPS、公网地址、端口可留空），连接检查成功并完成同步后才保存；同红果账号多端共享已看集合并自动合并未登录期间记录。\n3. 支持 NAS 公网入口随机端口变化后自动跟随最新跳转地址重试。\n4. 新增 NAS 在线设备上报（设备串号、设备名、平台、红果昵称和当前播放信息）。\n5. 删除或清空观看历史不会删除已看集合；更新平板端应用图标。",
+      "publishedAt": "2026-12-31T15:06:24Z"
     }
   }
 }
