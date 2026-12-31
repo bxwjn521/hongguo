@@ -3420,6 +3420,11 @@ const app = createApp({
     // ================= 正常自动起播（不自动静音） =================
     function attemptAutoplay(video) {
       if (!video) return;
+      if (isPageHidden() || playbackPauseReasons.has('background')) {
+        // 后台期间不启动播放但保留起播意图，回到前台后恢复
+        overlayPausedVideoWasPlaying = true;
+        return;
+      }
       try {
         const playResult = video.play();
         if (playResult && typeof playResult.catch === 'function') {
@@ -6276,12 +6281,14 @@ const app = createApp({
                   bytevc2FallbackActive = true;
                   video.src = streamUrl.replace(/([?&])mse=1(?=&|$)/, '$1mse=buffered');
                   video.load();
-                  video.play().catch(() => {});
+                  if (isPageHidden()) overlayPausedVideoWasPlaying = true;
+                  else video.play().catch(() => {});
                 };
                 try {
                   bytevc2Session = window.Bytevc2Stream.start(video, progressiveUrl, Number(errData.duration), bytevc2Fallback);
                 } catch (_) { bytevc2Fallback(); return; }
-                video.play().catch(() => {});
+                if (isPageHidden()) overlayPausedVideoWasPlaying = true;
+                else video.play().catch(() => {});
               } else if (errData?.code === 'EMPTY_RESPONSE' || /返回空响应/.test(errData?.error || '')) {
                 videoErrorMessage.value = '上游接口返回空响应，可能是当前设备鉴权受限；请稍后重试';
               } else if (errData?.code === 'RATE_LIMIT_COOLDOWN' || /风控冷却/.test(errData?.error || '')) {
@@ -6733,9 +6740,18 @@ const app = createApp({
       closePlayerPopupsOutside(null);
     }
 
+    function isPageHidden() {
+      return typeof document !== 'undefined' &&
+        (document.visibilityState === 'hidden' || document.hidden === true);
+    }
+
     function handleVisibilityChange() {
-      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+      if (isPageHidden()) {
         closePlayerPopupsOutside(null);
+        // 切到后台立即暂停播放；只有切后台前正在播放时，回到前台才恢复
+        applyPlaybackPauseState('background', true);
+      } else {
+        applyPlaybackPauseState('background', false);
       }
     }
 
