@@ -1638,13 +1638,13 @@
                         <span v-if="v.current" class="account-session-current">当前设备</span>
                       </template>
                     </div>
-                    <div class="account-session-meta">{{ v.platform || '未知端' }} · 最近上报 {{ formatCommentTime(v.updated_at) }}</div>
+                    <div class="account-session-meta">{{ v.user_nickname ? v.user_nickname + ' · ' : '' }}{{ viewerPlatformLabel(v.platform) }} · 最近上报 {{ formatCommentTime(v.updated_at) }}</div>
                     <div class="account-session-meta">
                       {{ v.series_title ? ((v.playing ? '正在观看' : '已暂停') + '《' + v.series_title + '》' + (v.episode_index ? ' 第 ' + v.episode_index + ' 集' : '')) : (v.playing ? '正在观看' : '在线，未播放') }}
                     </div>
                   </div>
                 </div>
-                <div class="account-session-traffic">
+                <div v-if="viewerShowTraffic(v)" class="account-session-traffic">
                   <span>总流量 {{ formatTrafficVolume(v.total_bytes) }}</span>
                   <span class="traffic-sep">·</span>
                   <span>上行 {{ formatTrafficSpeed(v.upload_bps) }}</span>

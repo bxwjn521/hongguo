@@ -2349,6 +2349,33 @@ function createAccountService({
       return publicAccount(parseLikesPage(raw, cleanCover));
     },
 
+    async likeSeriesIds() {
+      await ensureRestored();
+      const current = credentials;
+      if (!current || !profile) return { success: false, signedIn: false, error: '请先登录红果账号' };
+      const ids = new Set();
+      let offset = 0;
+      for (let page = 0; page < 20; page += 1) {
+        const raw = await accountJson(current, '/reading/ugc/action/mget/v', {
+          object_type_list: '6,15,10',
+          action_type: '3',
+          offset: String(offset),
+          count: '100',
+        }, { host: 'api5-normal-lq.fqnovel.com' });
+        const parsed = parseLikesPage(raw, cleanCover);
+        for (const item of parsed.items) ids.add(String(item.series_id));
+        if (!parsed.hasMore || !parsed.items.length) break;
+        const next = Number(parsed.nextOffset) || 0;
+        if (next <= offset) break;
+        offset = next;
+      }
+      const list = [...ids];
+      return publicAccount({
+        results: list.map(series_id => ({ series_id })),
+        series_ids: list,
+      });
+    },
+
     async setSeriesLike({ seriesId, videoId = '', liked = true } = {}) {
       await ensureRestored();
       const current = credentials;

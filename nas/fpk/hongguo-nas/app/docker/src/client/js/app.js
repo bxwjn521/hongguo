@@ -128,14 +128,15 @@ const app = createApp({
     const showBackToTop = ref(false);
     const BACK_TO_TOP_AFTER_COUNT = 20;
     let catalogRequest = 0;
+    let filterDefaultsReload = false;
     let submittedKeyword = '';
 
     // 官方榜单页状态
     const rankingMeta = ref({ groups: [] });
     const rankingMetaLoading = ref(false);
     const rankingMetaError = ref('');
-    const rankingGroup = ref('all');
-    const rankingBoard = ref('ranklist_hot_play_sc');
+    const rankingGroup = ref('');
+    const rankingBoard = ref('');
     const rankingGender = ref('');
     // 官方筛选页状态
     const filterRows = ref([]);
@@ -219,6 +220,12 @@ const app = createApp({
     const activeEpisodes = ref([]);
     const activeEpisodeIndex = ref(1);
     const isFavorited = ref(false);
+    const isLiked = ref(false);
+    const likeBusy = ref(false);
+    const likeCount = ref(0);
+    const favoriteCount = ref(0);
+    let likeTouched = false;
+    let favoriteTouched = false;
     const isPlaying = ref(false);
     const isBuffering = ref(false);
     const loadingSeries = ref(false);
@@ -376,6 +383,7 @@ const app = createApp({
     let progressReady = false;
     let lastNearEndPrefetch = 0;
     let prefetchedMediaVid = '';
+    let progressSavePending = false;
     const comments = ref([]);
     const commentsTotal = ref(0);
     const commentsCursor = ref('');
@@ -1164,6 +1172,18 @@ const app = createApp({
       const custom = id ? viewerNames.value[id] : '';
       return (custom && String(custom).trim()) || v?.device_name || v?.platform || '未知设备';
     }
+    function viewerPlatformLabel(platform) {
+      const key = String(platform || '').trim().toLowerCase();
+      if (key === 'phone') return '手机端';
+      if (key === 'tablet') return '平板端';
+      if (key === 'android' || key === 'tv') return 'TV端';
+      if (key === 'web') return '网页端';
+      return platform || '未知端';
+    }
+    function viewerShowTraffic(v) {
+      const key = String(v?.platform || '').trim().toLowerCase();
+      return key !== 'phone' && key !== 'tablet';
+    }
     const sortedViewers = computed(() => [...viewers.value].sort((a, b) => {
       const byName = viewerDisplayName(a).localeCompare(viewerDisplayName(b), 'zh-Hans-CN', { numeric: true, sensitivity: 'base' });
       if (byName !== 0) return byName;
@@ -1313,6 +1333,55 @@ const app = createApp({
       }
     }
 
+    let accountLikesCache = { key: '', at: 0, items: null };
+    let accountLikesPrompt = null;
+
+    function invalidateAccountLikesCache() {
+      accountLikesCache = { key: '', at: 0, items: null };
+      accountLikesPrompt = null;
+    }
+
+    async function loadAccountLikes({ force = false } = {}) {
+      const key = currentAccountFavoritesKey();
+      if (!key) return [];
+      if (!force && accountLikesCache.key === key && Array.isArray(accountLikesCache.items) && Date.now() - accountLikesCache.at < 60000) {
+        return accountLikesCache.items;
+      }
+      if (!force && accountLikesPrompt && accountLikesPrompt.key === key) return accountLikesPrompt.promise;
+      const prompt = { key, promise: null };
+      prompt.promise = fetch('/api/account/likes', { headers: accountAuthHeaders(), cache: 'no-store' })
+        .then(async res => {
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok || data?.success === false) throw new Error(data?.error || '读取点赞失败');
+          const ids = Array.isArray(data.series_ids)
+            ? data.series_ids
+            : (Array.isArray(data.results) ? data.results.map(item => item?.series_id) : []);
+          const items = ids.map(String).filter(Boolean).map(series_id => ({ series_id }));
+          if (currentAccountFavoritesKey() === key) {
+            accountLikesCache = { key, at: Date.now(), items };
+          }
+          return items;
+        })
+        .finally(() => {
+          if (accountLikesPrompt === prompt) accountLikesPrompt = null;
+        });
+      accountLikesPrompt = prompt;
+      return prompt.promise;
+    }
+
+    function updateAccountLikesCache(seriesId, liked) {
+      const key = currentAccountFavoritesKey();
+      if (!key || accountLikesCache.key !== key || !Array.isArray(accountLikesCache.items)) return;
+      const id = String(seriesId);
+      if (liked) {
+        if (!accountLikesCache.items.some(item => String(item.series_id) === id)) {
+          accountLikesCache.items = [{ series_id: id }, ...accountLikesCache.items];
+        }
+      } else {
+        accountLikesCache.items = accountLikesCache.items.filter(item => String(item.series_id) !== id);
+      }
+    }
+
     const LOCAL_HISTORY_KEY = 'hongguo_web_history_v1';
     function readLocalHistory() {
       try {
@@ -1443,7 +1512,7 @@ const app = createApp({
       accountProgressInFlight = true;
       fetch('/api/account/progress', {
         method: 'POST',
-        keepalive: true,
+        keepalive: !periodic,
         headers: accountAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           series_id: payload.series_id,
@@ -1515,6 +1584,7 @@ const app = createApp({
       clearLegacyStoredAccountToken();
       account.value = data.account || { id: '', nickname: '红果用户' };
       invalidateAccountFavoritesCache();
+      invalidateAccountLikesCache();
       invalidateAccountHistoryCache();
       stopAccountPolling();
       resetLoginState();
@@ -1536,6 +1606,7 @@ const app = createApp({
           account.value = data.account;
           clearLegacyStoredAccountToken();
           invalidateAccountFavoritesCache();
+          invalidateAccountLikesCache();
           invalidateAccountHistoryCache();
           preloadAccountSyncData();
         } else {
@@ -1543,6 +1614,7 @@ const app = createApp({
           account.value = null;
           clearLegacyStoredAccountToken();
           invalidateAccountFavoritesCache();
+          invalidateAccountLikesCache();
           invalidateAccountHistoryCache();
         }
       } catch {}
@@ -1788,7 +1860,7 @@ const app = createApp({
 
     async function reportPresence() {
       if (typeof document !== 'undefined' && document.hidden) return;
-      const payload = { playing: false };
+      const payload = { playing: false, user_nickname: account.value?.nickname || '' };
       if (viewMode.value === 'theater' && activeSeries.value?.series_id) {
         payload.series_id = String(activeSeries.value.series_id);
         payload.series_title = activeSeries.value.series_title || '';
@@ -1958,6 +2030,7 @@ const app = createApp({
       accountSessions.value = [];
       clearLegacyStoredAccountToken();
       invalidateAccountFavoritesCache();
+      invalidateAccountLikesCache();
       invalidateAccountHistoryCache();
       showAccountModal.value = false;
       showDeviceModal.value = false;
@@ -1996,11 +2069,17 @@ const app = createApp({
       accountSessions.value = [];
       clearLegacyStoredAccountToken();
       invalidateAccountFavoritesCache();
+      invalidateAccountLikesCache();
       invalidateAccountHistoryCache();
       accountBusy.value = false;
       showAccountModal.value = false;
       showDeviceModal.value = false;
       isFavorited.value = false;
+      isLiked.value = false;
+      likeCount.value = 0;
+      favoriteCount.value = 0;
+      likeTouched = false;
+      favoriteTouched = false;
       if (viewMode.value === 'catalog' && ['history', 'favorites', 'reservations'].includes(currentTab.value)) loadCatalog();
       notify('已清空本机登录信息');
     }
@@ -2921,6 +3000,28 @@ const app = createApp({
       return value === id;
     }
 
+    function filterRowShowsAll(row) {
+      return row.type !== 'sort' && row.label !== '推荐';
+    }
+
+    function seedFilterDefaults(rows) {
+      const next = { ...(filterSelections.value || {}) };
+      let changed = false;
+      for (const row of Array.isArray(rows) ? rows : []) {
+        if (filterRowShowsAll(row)) continue;
+        const items = Array.isArray(row.items) ? row.items : [];
+        if (!items.length) continue;
+        const current = next[row.type];
+        const has = Array.isArray(current) ? current.length > 0 : Boolean(current);
+        if (!has) {
+          next[row.type] = items[0].id;
+          changed = true;
+        }
+      }
+      if (changed) filterSelections.value = next;
+      return changed;
+    }
+
     function getPosterListSource() {
       const tab = currentTab.value;
       if (submittedKeyword) {
@@ -3038,6 +3139,10 @@ const app = createApp({
           }
         }
         filterSelections.value = pruned;
+        if (currentTab.value === 'filters' && seedFilterDefaults(data.selectorRows)) {
+          filterDefaultsReload = true;
+          return 0;
+        }
       }
       let items = [];
       let more = false;
@@ -3066,6 +3171,7 @@ const app = createApp({
 
     async function loadCatalog() {
       const request = ++catalogRequest;
+      filterDefaultsReload = false;
       loadingCatalog.value = true;
       loadingMoreCatalog.value = false;
       catalogError.value = null;
@@ -3117,6 +3223,11 @@ const app = createApp({
         while (catalogBuffer.length < POSTER_BATCH_SIZE && catalogServerHasMore) {
           const added = await fetchNextPosterPage(request, src);
           if (request !== catalogRequest) return;
+          if (filterDefaultsReload) {
+            filterDefaultsReload = false;
+            await loadCatalog();
+            return;
+          }
           if (!added) break;
         }
         syncPosterVisible();
@@ -3192,14 +3303,15 @@ const app = createApp({
         }
         rankingMeta.value = { groups: data.groups };
         const groups = data.groups;
-        const group = groups.find(item => item.id === rankingGroup.value) || groups.find(item => item.id === 'all') || groups[0];
+        const group = groups.find(item => item.id === rankingGroup.value) || groups[0];
         rankingGroup.value = group.id;
         const boards = group.boards || [];
-        const board = boards.find(item => item.id === rankingBoard.value) || boards.find(item => item.id === 'ranklist_hot_play_sc') || boards.find(item => item.id === 'ranklist_hot_sc') || boards[0];
+        const board = boards.find(item => item.id === rankingBoard.value) || boards[0];
         rankingBoard.value = board?.id || '';
         const genders = board?.genders || [];
         if (!genders.length) rankingGender.value = '';
-        else if (!genders.some(item => item.id === rankingGender.value)) rankingGender.value = (genders.find(item => item.id === '') || genders[0]).id;
+        else if (!genders.some(item => item.id === rankingGender.value)) rankingGender.value = genders[0].id;
+        if (currentTab.value === 'rankings') loadCatalog();
       } catch (err) {
         rankingMetaError.value = err.message || '加载榜单失败';
         rankingMeta.value = { groups: [] };
@@ -3209,16 +3321,17 @@ const app = createApp({
     }
 
     function retryRankingMeta() {
-      loadRankingMeta();
-      loadCatalog();
+      if (rankingGroups.value.length) {
+        loadRankingMeta();
+        loadCatalog();
+      } else {
+        loadRankingMeta();
+      }
     }
 
     function syncRankingGender(board) {
       const genders = board?.genders || [];
-      if (!genders.length) { rankingGender.value = ''; return; }
-      if (!genders.some(item => item.id === rankingGender.value)) {
-        rankingGender.value = (genders.find(item => item.id === '') || genders[0]).id;
-      }
+      rankingGender.value = genders.length ? genders[0].id : '';
     }
 
     function selectRankingGroup(id) {
@@ -3226,7 +3339,7 @@ const app = createApp({
       rankingGroup.value = id;
       const group = rankingGroups.value.find(item => item.id === id);
       const boards = group?.boards || [];
-      const board = boards.find(item => item.id === rankingBoard.value) || boards.find(item => item.id === 'ranklist_hot_play_sc') || boards.find(item => item.id === 'ranklist_hot_sc') || boards[0];
+      const board = boards[0];
       rankingBoard.value = board?.id || '';
       syncRankingGender(board);
       loadCatalog();
@@ -4115,8 +4228,12 @@ const app = createApp({
         actorRankingRequestId++;
         loadingActors.value = false;
         currentPage.value = 1;
-        if (tab === 'rankings') loadRankingMeta();
-        loadCatalog();
+        if (tab === 'rankings' && !rankingGroups.value.length) {
+          loadRankingMeta();
+        } else {
+          if (tab === 'rankings') loadRankingMeta();
+          loadCatalog();
+        }
       }
     }
 
@@ -4979,7 +5096,10 @@ const app = createApp({
         const data = await res.json().catch(() => ({}));
         if (!res.ok || data?.success === false) throw new Error(data?.error || '取消收藏失败');
         updateAccountFavoritesCache(id, false);
-        if (String(activeSeries.value?.series_id || '') === id) isFavorited.value = false;
+        if (String(activeSeries.value?.series_id || '') === id) {
+          if (isFavorited.value) favoriteCount.value = Math.max(0, favoriteCount.value - 1);
+          isFavorited.value = false;
+        }
         catalogBuffer = catalogBuffer.filter(item => String(item?.series_id) !== id);
         syncPosterVisible();
         notify('已取消收藏');
@@ -5298,6 +5418,11 @@ const app = createApp({
       activeEpisodes.value = [];
       activeEpisodeIndex.value = Number(drama?.watched_index) || 1;
       isFavorited.value = false;
+      isLiked.value = false;
+      likeTouched = false;
+      favoriteTouched = false;
+      likeCount.value = Number(drama?.social_info?.like_count) || 0;
+      favoriteCount.value = Number(drama?.social_info?.favorite_count) || 0;
       relatedSeasons.value = [];
       seriesBaseTitle.value = '';
       sidebarTab.value = 'episodes';
@@ -5329,6 +5454,12 @@ const app = createApp({
           .then(items => {
             if (request !== theaterRequest || String(activeSeries.value?.series_id || '') !== favoriteSeriesId) return;
             isFavorited.value = items.some(item => String(item.series_id) === favoriteSeriesId);
+          })
+          .catch(() => {});
+        loadAccountLikes()
+          .then(items => {
+            if (request !== theaterRequest || String(activeSeries.value?.series_id || '') !== favoriteSeriesId || likeTouched) return;
+            isLiked.value = items.some(item => String(item.series_id) === favoriteSeriesId);
           })
           .catch(() => {});
       }
@@ -5381,7 +5512,7 @@ const app = createApp({
         activeEpisodes.value = presetEpisodes;
         loadingSeries.value = false;
         activeEpisodeIndex.value = targetIndex;
-        markWatchedThrough(targetIndex);
+        if (shouldMarkWatchedNow()) markWatched(targetIndex);
         const groups = episodeGroups.value;
         currentGroup.value = groups.find(g => targetIndex >= g.start && targetIndex <= g.end) || groups[0] || { start: 1, end: 30 };
         pendingResumeSec = resumeSec;
@@ -5430,9 +5561,17 @@ const app = createApp({
           detail.official_badge_color = drama.official_badge_color || '';
         }
         activeSeries.value = detail;
+        if (!likeTouched) likeCount.value = Number(detail?.social_info?.like_count) || 0;
+        if (!favoriteTouched) favoriteCount.value = Number(detail?.social_info?.favorite_count) || 0;
         fetchRelatedSeasons(detail);
-        const watched = detail.saved_progress?.watched_indexes || [detail.saved_progress?.episode_index];
-        watchedMap.value.set(detail.series_id, new Set(watched.filter(index => Number.isInteger(index) && index > 0)));
+        const savedWatched = Array.isArray(detail.saved_progress?.watched_indexes) ? detail.saved_progress.watched_indexes : [];
+        const watchedSet = new Set(watchedMap.value.get(detail.series_id) || []);
+        for (const index of savedWatched) {
+          if (Number.isInteger(index) && index > 0) watchedSet.add(index);
+        }
+        const nextWatchedMap = new Map(watchedMap.value);
+        nextWatchedMap.set(detail.series_id, watchedSet);
+        watchedMap.value = nextWatchedMap;
         if (account.value && accountFavoritesCache.key === currentAccountFavoritesKey() && Array.isArray(accountFavoritesCache.items)) {
           isFavorited.value = accountFavoritesCache.items.some(item => String(item.series_id) === String(detail.series_id));
         } else {
@@ -5442,7 +5581,7 @@ const app = createApp({
         if (fastStarted) {
           // 只补齐详情元数据；不打断当前已经开始的播放/已切换的集数
           const currentIndex = activeEpisodeIndex.value;
-          markWatchedThrough(currentIndex);
+          if (shouldMarkWatchedNow()) markWatched(currentIndex);
           const detailedEpisodes = normalizedEpisodes(detail.episodes);
           if (detailedEpisodes.some(ep => ep.vid_index === currentIndex)) activeEpisodes.value = detailedEpisodes;
           loadComments();
@@ -5484,7 +5623,7 @@ const app = createApp({
           resumeSec = 0;
         }
         activeEpisodeIndex.value = targetIndex;
-        markWatchedThrough(targetIndex);
+        if (shouldMarkWatchedNow()) markWatched(targetIndex);
         showEpisodeOsd();
         resetStallWatchdog();
         loadDanmaku();
@@ -5551,6 +5690,7 @@ const app = createApp({
       streamRefreshTick.value = 0;
       isBuffering.value = true;
       activeEpisodeIndex.value = ep.vid_index;
+      if (shouldMarkWatchedNow()) markWatched(ep.vid_index);
       showEpisodeOsd();
       loadDanmaku();
       loadComments(true);
@@ -5764,8 +5904,10 @@ const app = createApp({
         return;
       }
       const seriesId = String(activeSeries.value.series_id || '');
+      favoriteTouched = true;
       try {
-        const target = !isFavorited.value;
+        const previous = isFavorited.value;
+        const target = !previous;
         const res = await fetch('/api/account/favorites/toggle', {
           method: 'POST',
           headers: accountAuthHeaders({ 'Content-Type': 'application/json' }),
@@ -5773,7 +5915,9 @@ const app = createApp({
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok || data?.success === false) throw new Error(data?.error || '收藏保存失败');
-        isFavorited.value = data.is_favorite !== false ? target : false;
+        const actual = data.is_favorite !== false ? target : false;
+        if (actual !== previous) favoriteCount.value = Math.max(0, favoriteCount.value + (actual ? 1 : -1));
+        isFavorited.value = actual;
         updateAccountFavoritesCache(seriesId, isFavorited.value);
       } catch (err) {
         console.error('收藏切换失败:', err);
@@ -5781,6 +5925,61 @@ const app = createApp({
       } finally {
         keepPlayerFocus();
       }
+    }
+
+    async function toggleLikeCurrent() {
+      if (!account.value) {
+        notify('请先登录红果账号');
+        return;
+      }
+      if (likeBusy.value) return;
+      const seriesId = String(activeSeries.value?.series_id || '');
+      if (!seriesId) return;
+      likeTouched = true;
+      const previous = isLiked.value;
+      const target = !previous;
+      const beforeCount = likeCount.value;
+      isLiked.value = target;
+      likeCount.value = Math.max(0, beforeCount + (target ? 1 : -1));
+      likeBusy.value = true;
+      try {
+        const res = await fetch('/api/account/likes/toggle', {
+          method: 'POST',
+          headers: accountAuthHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({ seriesId, liked: target }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || data?.success === false) throw new Error(data?.error || (target ? '点赞失败' : '取消点赞失败'));
+        const actual = data.is_liked !== false ? target : false;
+        if (actual !== target) {
+          isLiked.value = actual;
+          likeCount.value = Math.max(0, beforeCount + (actual ? 1 : -1));
+        }
+        updateAccountLikesCache(seriesId, actual);
+      } catch (err) {
+        isLiked.value = previous;
+        likeCount.value = beforeCount;
+        notify(err.message || '点赞失败，请稍后重试');
+      } finally {
+        likeBusy.value = false;
+        keepPlayerFocus();
+      }
+    }
+
+    function formatCount(value) {
+      const n = Math.max(0, Math.floor(Number(value) || 0));
+      if (n < 1000) return String(n);
+      if (n < 10000) {
+        const tenths = Math.floor(n / 100);
+        const whole = Math.floor(tenths / 10);
+        const frac = tenths % 10;
+        return frac === 0 ? `${whole}k` : `${whole}.${frac}k`;
+      }
+      const hundredths = Math.floor(n / 100);
+      const whole = Math.floor(hundredths / 100);
+      const frac = hundredths % 100;
+      const fracText = frac === 0 ? '' : (frac % 10 === 0 ? `.${Math.floor(frac / 10)}` : `.${String(frac).padStart(2, '0')}`);
+      return `${whole}${fracText}万`;
     }
 
     // ================= 播放器事件回调 =================
@@ -5794,7 +5993,6 @@ const app = createApp({
       loadComments();
       startDanmakuAnimation();
       danmakuEngine?.play?.();
-      markWatchedThrough(activeEpisodeIndex.value);
       if (navigator.mediaSession) navigator.mediaSession.playbackState = 'playing';
       isBuffering.value = false;
       notePlaybackProgress();
@@ -5833,6 +6031,8 @@ const app = createApp({
           height: videoEl.value.videoHeight
         };
       }
+      // 浏览器偶发自行重载同一个视频资源后会停在 paused/首帧，此时继续尝试恢复播放，避免永久卡在“正在加载视频”。
+      if (isPlaying.value && videoEl.value?.paused) attemptAutoplay(videoEl.value);
     }
 
     function onPause(event) {
@@ -5882,6 +6082,7 @@ const app = createApp({
           }
         }
         pendingResumeSec = 0;
+        if (isPlaying.value && videoEl.value.paused) attemptAutoplay(videoEl.value);
       }
     }
 
@@ -6128,7 +6329,17 @@ const app = createApp({
         return;
       }
 
-      if (video.paused) return;
+      if (video.paused) {
+        // 期望在播放却处于 paused（例如浏览器重载资源后没有重新起播）：超时后尝试重新播放。
+        if (isPlaying.value && !document.hidden && lastProgressAt > 0) {
+          const pausedMs = Date.now() - lastProgressAt;
+          if (pausedMs >= STALL_TIMEOUT_MS) {
+            lastProgressAt = Date.now();
+            attemptAutoplay(video);
+          }
+        }
+        return;
+      }
       const stalledMs = Date.now() - lastProgressAt;
       if (lastProgressAt === 0 || stalledMs < STALL_TIMEOUT_MS) return;
       // 缓冲末端仍在增长时属于正常慢速加载，不触发重试；缓冲不动且进度不动才是卡死。
@@ -6195,24 +6406,20 @@ const app = createApp({
 
     function markWatched(index) {
       if (!activeSeries.value) return;
-      const sid = activeSeries.value.series_id;
-      if (!watchedMap.value.has(sid)) {
-        watchedMap.value.set(sid, new Set());
-      }
-      watchedMap.value.get(sid).add(index);
-    }
-
-    // 已播放到第 index 集后，1..index 集在选集中灰显（仍可点击播放）
-    function markWatchedThrough(index) {
-      if (!activeSeries.value) return;
-      const max = Number(index) || 0;
-      if (max <= 0) return;
+      const idx = Number(index) || 0;
+      if (idx <= 0) return;
       const sid = activeSeries.value.series_id;
       const next = new Set(watchedMap.value.get(sid) || []);
-      for (let i = 1; i <= max; i++) next.add(i);
+      if (next.has(idx)) return;
+      next.add(idx);
       const map = new Map(watchedMap.value);
       map.set(sid, next);
       watchedMap.value = map;
+    }
+
+    // 首页推荐流自动起播/自动连播不记入已看；主动打开播放页、点击选集、普通连播计入
+    function shouldMarkWatchedNow() {
+      return !(autoFlowActive.value && !flowDetailOpen.value);
     }
 
     function isEpisodeWatched(index) {
@@ -6235,22 +6442,32 @@ const app = createApp({
         episode_count: activeEpisodes.value.length || Number(activeSeries.value.total) || activeEpisodeIndex.value,
         watched_indexes: [...(watchedMap.value.get(activeSeries.value.series_id) || [])]
       };
-      fetch('/api/progress', {
-        keepalive: true,
+      const periodicSave = options?.periodic === true;
+      if (periodicSave && progressSavePending) {
+        if (account.value) {
+          updateAccountHistoryCacheProgress(progressPayload);
+          syncAccountProgress(progressPayload, true);
+        }
+        return;
+      }
+      const body = JSON.stringify({
+        series_id: progressPayload.series_id,
+        series_title: progressPayload.series_title,
+        cover: progressPayload.cover,
+        episode_index: progressPayload.episode_index,
+        vid: progressPayload.vid,
+        position_sec: progressPayload.position_sec,
+        duration_sec: progressPayload.duration_sec,
+        episode_count: progressPayload.episode_count,
+        watched_indexes: progressPayload.watched_indexes,
+        cloud_synced: true
+      });
+      const headers = accountAuthHeaders({ 'Content-Type': 'application/json' });
+      const send = useKeepalive => fetch('/api/progress', {
+        keepalive: useKeepalive,
         method: 'POST',
-        headers: accountAuthHeaders({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify({
-          series_id: progressPayload.series_id,
-          series_title: progressPayload.series_title,
-          cover: progressPayload.cover,
-          episode_index: progressPayload.episode_index,
-          vid: progressPayload.vid,
-          position_sec: progressPayload.position_sec,
-          duration_sec: progressPayload.duration_sec,
-          episode_count: progressPayload.episode_count,
-          watched_indexes: progressPayload.watched_indexes,
-          cloud_synced: true
-        })
+        headers,
+        body
       }).then(async response => {
         if (!response.ok) {
           let detail = '';
@@ -6260,7 +6477,15 @@ const app = createApp({
           } catch (_) {}
           throw new Error(detail || `请求失败 (${response.status})`);
         }
-      }).catch(err => notify(`观看进度保存失败：${err?.message || '网络异常，请稍后重试'}`));
+      });
+      progressSavePending = true;
+      // 周期保存不带 keepalive（避免 keepalive 请求限额/并发问题），失败静默等下一次；非周期失败用普通请求重试一次。
+      send(!periodicSave)
+        .catch(err => {
+          if (periodicSave) return;
+          return send(false).catch(err2 => notify(`观看进度保存失败：${err2?.message || err?.message || '网络异常，请稍后重试'}`));
+        })
+        .finally(() => { progressSavePending = false; });
       if (account.value) {
         updateAccountHistoryCacheProgress(progressPayload);
         syncAccountProgress(progressPayload, options?.periodic === true);
@@ -6776,6 +7001,12 @@ const app = createApp({
       activeEpisodes,
       activeEpisodeIndex,
       isFavorited,
+      isLiked,
+      likeBusy,
+      likeCount,
+      favoriteCount,
+      formatCount,
+      toggleLikeCurrent,
       isPlaying,
       isBuffering,
       loadingSeries,
@@ -6916,7 +7147,7 @@ const app = createApp({
       openAccountModal, closeAccountModal, switchAccountTab, startQrLogin, sendSmsCode, loginWithSms,
       logoutAccount, accountAvatarProxy, onAccountAvatarError,
       showDeviceModal, openDeviceModal, closeDeviceModal, openLoginFromDeviceModal,
-      viewers, sortedViewers, viewersLoading, loadViewers, viewerDisplayName, startEditViewerName, saveViewerName, cancelEditViewerName,
+      viewers, sortedViewers, viewersLoading, loadViewers, viewerDisplayName, viewerPlatformLabel, viewerShowTraffic, startEditViewerName, saveViewerName, cancelEditViewerName,
       revokeAllDevices, clearLocalLoginInfo,
       deviceId, accountSessions, accountSessionsLoading, deviceCopied,
       loadAccountSessions, revokeAccountSession, copyDeviceId, clearClientLocalDataAndReload,

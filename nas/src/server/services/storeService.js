@@ -13,7 +13,8 @@ class StoreService {
       searchHistory: [],
       preferences: {},
       favorites: Object.create(null), // series_id -> { series_id, series_title, cover, updated_at }
-      buckets: Object.create(null) // 按账号 / 设备串号隔离的本地数据桶
+      buckets: Object.create(null), // 按账号 / 设备串号隔离的本地数据桶
+      watchedMigrated: false // 旧历史记录没有已看集合时的一次性迁移标记
     };
     this.pending = Promise.resolve();
     this.lastLoadedMtime = 0;
@@ -30,19 +31,51 @@ class StoreService {
       history: Object.create(null),
       favorites: Object.create(null),
       searchHistory: [],
-      preferences: {}
+      preferences: {},
+      watched: Object.create(null)
     };
+  }
+
+  normalizeWatchedIndexes(value, maxCount = 10000) {
+    if (!Array.isArray(value)) return [];
+    return [...new Set(value
+      .map(index => Math.floor(Number(index)))
+      .filter(index => Number.isInteger(index) && index > 0 && index <= 100000))]
+      .sort((a, b) => a - b)
+      .slice(0, maxCount);
+  }
+
+  normalizeWatchedMap(raw) {
+    const watched = Object.create(null);
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return watched;
+    for (const [sid, indexes] of Object.entries(raw)) {
+      const seriesId = String(sid || '').trim();
+      if (!/^\d{1,30}$/.test(seriesId)) continue;
+      const normalized = this.normalizeWatchedIndexes(indexes);
+      if (normalized.length) watched[seriesId] = normalized;
+    }
+    return watched;
   }
 
   normalizeBucket(raw) {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
     if (!raw.history || typeof raw.history !== 'object' || Array.isArray(raw.history)) return null;
     if (!raw.favorites || typeof raw.favorites !== 'object' || Array.isArray(raw.favorites)) return null;
+    const history = Object.assign(Object.create(null), raw.history);
+    const watched = this.normalizeWatchedMap(raw.watched);
+    // 兼容旧数据：历史记录里携带的 watched_indexes 合并进独立已看集合
+    for (const [sid, item] of Object.entries(history)) {
+      const legacy = this.normalizeWatchedIndexes(item?.watched_indexes);
+      if (!legacy.length) continue;
+      const existing = watched[sid] || [];
+      watched[sid] = this.normalizeWatchedIndexes([...existing, ...legacy]);
+    }
     return {
-      history: Object.assign(Object.create(null), raw.history),
+      history,
       favorites: Object.assign(Object.create(null), raw.favorites),
       searchHistory: Array.isArray(raw.searchHistory) ? raw.searchHistory.filter(x => typeof x === 'string').slice(0, 10) : [],
-      preferences: this.validPreferences(raw.preferences)
+      preferences: this.validPreferences(raw.preferences),
+      watched
     };
   }
 
@@ -82,6 +115,7 @@ class StoreService {
           return {
             ...base,
             buckets: this.normalizeBuckets(parsed.buckets),
+            watchedMigrated: parsed.watchedMigrated === true,
             mtimeMs: stats.mtimeMs
           };
         }
@@ -97,7 +131,7 @@ class StoreService {
       if (stat.mtimeMs !== this.lastLoadedMtime) {
         const disk = this.readDiskState();
         if (disk) {
-          this.state = { history: disk.history, favorites: disk.favorites, searchHistory: disk.searchHistory, preferences: disk.preferences, buckets: disk.buckets };
+          this.state = { history: disk.history, favorites: disk.favorites, searchHistory: disk.searchHistory, preferences: disk.preferences, buckets: disk.buckets, watchedMigrated: disk.watchedMigrated === true };
           this.lastLoadedMtime = disk.mtimeMs;
         }
       }
@@ -122,6 +156,7 @@ class StoreService {
   init() {
     fs.mkdirSync(this.dataDir, { recursive: true });
     const corruptFiles = [];
+    let loaded = false;
     for (const file of [this.dataFile, `${this.dataFile}.bak`]) {
       if (!fs.existsSync(file)) continue;
       try {
@@ -133,18 +168,63 @@ class StoreService {
         this.state.searchHistory = base.searchHistory;
         this.state.preferences = base.preferences;
         this.state.buckets = this.normalizeBuckets(parsed.buckets);
+        this.state.watchedMigrated = parsed.watchedMigrated === true;
         this.lastLoadedMtime = stats.mtimeMs;
         // 已经从这份文件恢复；把之前遇到的坏文件隔离掉，避免下次启动再次报错。
         for (const bad of corruptFiles) this.quarantineFile(bad);
-        return;
+        loaded = true;
+        break;
       } catch (_) {
         corruptFiles.push(file);
       }
     }
-    // 主数据与备份都不可用：隔离坏文件后以空状态继续运行。
-    // 旧实现会保留 loadError 并让 save() 永久抛错，导致进度/收藏/搜索历史/设置全部无法保存。
-    for (const bad of corruptFiles) this.quarantineFile(bad);
-    this.lastLoadedMtime = 0;
+    if (!loaded) {
+      // 主数据与备份都不可用：隔离坏文件后以空状态继续运行。
+      // 旧实现会保留 loadError 并让 save() 永久抛错，导致进度/收藏/搜索历史/设置全部无法保存。
+      for (const bad of corruptFiles) this.quarantineFile(bad);
+      this.lastLoadedMtime = 0;
+    }
+    this.migrateLegacyWatched();
+  }
+
+  /** 旧历史记录没有已看集合：一次性把当前续播集视为已看，之后不再重复迁移。 */
+  migrateLegacyWatched() {
+    if (this.state.watchedMigrated === true) return;
+    let changed = false;
+    for (const bucket of Object.values(this.state.buckets || {})) {
+      if (!bucket || typeof bucket !== 'object') continue;
+      if (!bucket.watched || typeof bucket.watched !== 'object') bucket.watched = Object.create(null);
+      for (const [sid, item] of Object.entries(bucket.history || {})) {
+        const existing = this.normalizeWatchedIndexes(bucket.watched[sid]);
+        const legacy = this.normalizeWatchedIndexes(item?.watched_indexes);
+        let merged = this.normalizeWatchedIndexes([...existing, ...legacy]);
+        if (!merged.length) {
+          const current = Math.floor(Number(item?.episode_index) || 0);
+          if (current > 0) merged = [current];
+        }
+        if (merged.length) {
+          const before = existing.join(',');
+          if (before !== merged.join(',')) {
+            bucket.watched[sid] = merged;
+            item.watched_indexes = merged;
+            changed = true;
+          }
+        }
+      }
+    }
+    this.state.watchedMigrated = true;
+    this.pending = Promise.resolve()
+      .then(() => this.save(this.state))
+      .catch(() => {});
+  }
+
+  /** 读取时把旧 watched_indexes 与独立集合合并，避免页面看到过期集合。 */
+  effectiveWatched(bucket, seriesId) {
+    if (!bucket) return [];
+    const sid = String(seriesId || '');
+    const fromStore = this.normalizeWatchedIndexes(bucket.watched?.[sid]);
+    const fromHistory = this.normalizeWatchedIndexes(bucket.history?.[sid]?.watched_indexes);
+    return this.normalizeWatchedIndexes([...fromStore, ...fromHistory]);
   }
 
   async rename(source, destination) {
@@ -267,23 +347,39 @@ class StoreService {
       }
     }
     const sid = String(item.series_id);
-    const progress = {
-      series_id: sid,
-      series_title: item.series_title || '',
-      cover: normalizeCover(item.cover),
-      episode_index: Number(item.episode_index) || 1,
-      vid: String(item.vid || ''),
-      position_sec: Number(item.position_sec) || 0,
-      duration_sec: Number(item.duration_sec) || 0,
-      watched_indexes: Array.isArray(item.watched_indexes) ? [...new Set(item.watched_indexes.filter(index => Number.isInteger(index) && index > 0))].slice(0, 10000) : [],
-      updated_at: Date.now()
-    };
+    const providedWatched = Array.isArray(item.watched_indexes) ? this.normalizeWatchedIndexes(item.watched_indexes) : null;
+    let savedProgress = null;
     return this.mutate(state => {
-      const nextState = this.writeBucket(state, identity, bucket => ({
-        ...bucket,
-        history: { ...bucket.history, [sid]: progress }
-      }));
-      return { state: nextState, result: progress };
+      const nextState = this.writeBucket(state, identity, bucket => {
+        const prevHistory = bucket.history[sid] || null;
+        const prevWatched = this.effectiveWatched(bucket, sid);
+        // 已看集合只增不减；请求未携带 watched_indexes 时保留原集合，避免旧客户端清空
+        const watched = this.normalizeWatchedIndexes([
+          ...prevWatched,
+          ...(providedWatched || []),
+        ]);
+        const progress = {
+          series_id: sid,
+          series_title: item.series_title || prevHistory?.series_title || '',
+          cover: normalizeCover(item.cover || prevHistory?.cover || ''),
+          episode_index: Number(item.episode_index) || prevHistory?.episode_index || 1,
+          vid: String(item.vid || prevHistory?.vid || ''),
+          position_sec: Number(item.position_sec) || 0,
+          duration_sec: Number(item.duration_sec) || 0,
+          watched_indexes: watched,
+          updated_at: Date.now()
+        };
+        savedProgress = progress;
+        const watchedMap = { ...(bucket.watched || {}) };
+        if (watched.length) watchedMap[sid] = watched;
+        else delete watchedMap[sid];
+        return {
+          ...bucket,
+          watched: watchedMap,
+          history: { ...bucket.history, [sid]: progress }
+        };
+      });
+      return { state: nextState, result: savedProgress };
     });
   }
 
@@ -295,7 +391,11 @@ class StoreService {
     const bucket = this.readBucket(this.state, identity);
     if (!bucket) return [];
     return Object.values(bucket.history)
-      .map(item => ({ ...item, cover: normalizeCover(item.cover) }))
+      .map(item => ({
+        ...item,
+        watched_indexes: this.effectiveWatched(bucket, item.series_id),
+        cover: normalizeCover(item.cover),
+      }))
       .sort((a, b) => (b.updated_at || 0) - (a.updated_at || 0));
   }
 
@@ -306,7 +406,106 @@ class StoreService {
     if (!seriesId) return null;
     this.reloadDiskStateIfNeeded();
     const bucket = this.readBucket(this.state, identity);
-    return bucket && Object.hasOwn(bucket.history, String(seriesId)) ? bucket.history[String(seriesId)] : null;
+    if (!bucket || !Object.hasOwn(bucket.history, String(seriesId))) return null;
+    const item = bucket.history[String(seriesId)];
+    return { ...item, watched_indexes: this.effectiveWatched(bucket, seriesId) };
+  }
+
+  /** 获取指定身份的独立已看集合（series_id -> [集数]） */
+  getWatchedMap(identity = '') {
+    this.reloadDiskStateIfNeeded();
+    const bucket = this.readBucket(this.state, identity);
+    if (!bucket) return {};
+    const map = {};
+    for (const sid of Object.keys(bucket.watched || {})) {
+      const indexes = this.effectiveWatched(bucket, sid);
+      if (indexes.length) map[sid] = indexes;
+    }
+    // 兼容旧历史里尚未合并进独立集合的 watched_indexes
+    for (const [sid, item] of Object.entries(bucket.history || {})) {
+      if (map[sid]) continue;
+      const indexes = this.normalizeWatchedIndexes(item?.watched_indexes);
+      if (indexes.length) map[sid] = indexes;
+    }
+    return map;
+  }
+
+  getWatchedSet(seriesId, identity = '') {
+    if (!seriesId) return [];
+    this.reloadDiskStateIfNeeded();
+    const bucket = this.readBucket(this.state, identity);
+    return this.effectiveWatched(bucket, seriesId);
+  }
+
+  /** 合并客户端上报的已看集合（并集），返回该身份合并后的全量集合 */
+  mergeWatched(identity = '', seriesMap = {}) {
+    const incoming = this.normalizeWatchedMap(seriesMap);
+    return this.mutate(state => {
+      let mergedMap = {};
+      const nextState = this.writeBucket(state, identity, bucket => {
+        const watched = Object.assign(Object.create(null), this.normalizeWatchedMap(bucket.watched));
+        for (const [sid, item] of Object.entries(bucket.history || {})) {
+          const legacy = this.normalizeWatchedIndexes(item?.watched_indexes);
+          if (!legacy.length) continue;
+          watched[sid] = this.normalizeWatchedIndexes([...this.normalizeWatchedIndexes(watched[sid]), ...legacy]);
+        }
+        for (const [sid, indexes] of Object.entries(incoming)) {
+          watched[sid] = this.normalizeWatchedIndexes([...this.normalizeWatchedIndexes(watched[sid]), ...indexes]);
+        }
+        const history = { ...bucket.history };
+        for (const [sid, indexes] of Object.entries(watched)) {
+          if (history[sid]) history[sid] = { ...history[sid], watched_indexes: indexes };
+        }
+        mergedMap = {};
+        for (const [sid, indexes] of Object.entries(watched)) {
+          if (indexes.length) mergedMap[sid] = indexes;
+        }
+        return { ...bucket, watched, history };
+      });
+      return { state: nextState, result: mergedMap };
+    });
+  }
+
+  /** 将 source 身份的已看集合并入 target 身份并清空 source（登录时合并未登录集合） */
+  mergeWatchedInto(sourceIdentity = '', targetIdentity = '') {
+    const sourceKey = this.normalizeIdentity(sourceIdentity);
+    const targetKey = this.normalizeIdentity(targetIdentity);
+    if (!sourceKey || !targetKey || sourceKey === targetKey) return Promise.resolve(0);
+    return this.mutate(state => {
+      const sourceBucket = this.readBucket(state, sourceKey);
+      const sourceMap = {};
+      if (sourceBucket) {
+        for (const sid of new Set([...Object.keys(sourceBucket.watched || {}), ...Object.keys(sourceBucket.history || {})])) {
+          const indexes = this.effectiveWatched(sourceBucket, sid);
+          if (indexes.length) sourceMap[sid] = indexes;
+        }
+      }
+      const entries = Object.entries(sourceMap);
+      if (!entries.length) return { state, result: 0 };
+      let merged = 0;
+      const nextState = this.writeBucket(state, targetKey, bucket => {
+        const watched = Object.assign(Object.create(null), this.normalizeWatchedMap(bucket.watched));
+        for (const [sid, indexes] of entries) {
+          watched[sid] = this.normalizeWatchedIndexes([...this.normalizeWatchedIndexes(watched[sid]), ...indexes]);
+          merged++;
+        }
+        const history = { ...bucket.history };
+        for (const [sid, indexes] of entries) {
+          if (history[sid]) history[sid] = { ...history[sid], watched_indexes: watched[sid] };
+        }
+        return { ...bucket, watched, history };
+      });
+      const clearedState = this.writeBucket(nextState, sourceKey, bucket => {
+        const history = Object.assign(Object.create(null), bucket.history);
+        for (const [sid, item] of Object.entries(history)) {
+          if (Array.isArray(item?.watched_indexes) && item.watched_indexes.length) {
+            history[sid] = { ...item, watched_indexes: [] };
+          }
+        }
+        return { ...bucket, watched: Object.create(null), history };
+      });
+      return { state: clearedState, result: merged };
+    });
   }
 
   /**
@@ -385,12 +584,17 @@ class StoreService {
       let merged = 0;
       const nextState = this.writeBucket(state, identity, bucket => {
         const history = { ...bucket.history };
+        const watched = Object.assign(Object.create(null), this.normalizeWatchedMap(bucket.watched));
         for (const raw of list) {
           const sid = String(raw?.series_id || '');
           if (!/^\d{1,30}$/.test(sid)) continue;
           const updatedAt = Number(raw?.updated_at) || 0;
           const prev = history[sid];
           if (prev && (Number(prev.updated_at) || 0) >= updatedAt) continue;
+          const incomingWatched = this.normalizeWatchedIndexes(raw?.watched_indexes);
+          if (incomingWatched.length) {
+            watched[sid] = this.normalizeWatchedIndexes([...this.normalizeWatchedIndexes(watched[sid]), ...incomingWatched]);
+          }
           history[sid] = {
             series_id: sid,
             series_title: raw.series_title || '',
@@ -399,14 +603,12 @@ class StoreService {
             vid: String(raw.vid || ''),
             position_sec: Number(raw.position_sec) || 0,
             duration_sec: Number(raw.duration_sec) || 0,
-            watched_indexes: Array.isArray(raw.watched_indexes)
-              ? [...new Set(raw.watched_indexes.filter(index => Number.isInteger(index) && index > 0))].slice(0, 10000)
-              : [],
+            watched_indexes: this.effectiveWatched({ ...bucket, watched }, sid),
             updated_at: updatedAt
           };
           merged++;
         }
-        return { ...bucket, history };
+        return { ...bucket, history, watched };
       });
       return { state: nextState, result: merged };
     });

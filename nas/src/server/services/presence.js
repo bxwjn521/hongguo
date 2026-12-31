@@ -46,6 +46,7 @@ function report(input = {}) {
       first_seen: now,
       platform: '',
       device_name: '',
+      user_nickname: '',
       user_agent: '',
       series_id: '',
       series_title: '',
@@ -57,6 +58,7 @@ function report(input = {}) {
   entry.updated_at = now;
   if (input.platform !== undefined) entry.platform = decodeText(input.platform, 24) || entry.platform;
   if (input.deviceName !== undefined) entry.device_name = decodeText(input.deviceName, 80) || entry.device_name;
+  if (input.userNickname !== undefined) entry.user_nickname = decodeText(input.userNickname, 40) || entry.user_nickname;
   if (input.userAgent !== undefined) entry.user_agent = decodeText(input.userAgent, 200) || entry.user_agent;
   if (input.seriesId !== undefined) {
     entry.series_id = decodeText(input.seriesId, 64);
@@ -79,8 +81,9 @@ function touch(req) {
   if (!deviceId) return;
   const platform = decodeText(req.headers?.['x-client-type'], 24);
   const deviceName = decodeText(req.headers?.['x-device-name'], 80);
+  const userNickname = decodeText(req.headers?.['x-user-nickname'], 40);
   const userAgent = decodeText(req.headers?.['user-agent'], 200);
-  report({ deviceId, platform, deviceName, userAgent });
+  report({ deviceId, platform, deviceName, ...(userNickname ? { userNickname } : {}), userAgent });
 }
 
 function offline(deviceId) {
@@ -99,6 +102,7 @@ function list(currentDeviceId = '') {
         device_id: entry.device_id,
         device_name: entry.device_name || '',
         platform: entry.platform || '',
+        user_nickname: entry.user_nickname || '',
         series_id: entry.series_id || '',
         series_title: entry.series_title || '',
         episode_index: entry.episode_index || 0,

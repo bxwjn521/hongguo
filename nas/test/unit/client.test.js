@@ -4404,7 +4404,7 @@ test('rankings tab loads official groups and reloads posters when board/group ch
   await new Promise(r => setImmediate(r));
   await new Promise(r => setImmediate(r));
   assert.equal(state.rankingGroups.value.length, 2);
-  assert.ok(requests.some(url => url.startsWith('/api/rankings/list?group=all&board=ranklist_hot_play_sc')));
+  assert.ok(requests.some(url => url.startsWith('/api/rankings/list?group=all&board=ranklist_hot_sc')));
   assert.equal(state.currentDramas.value[0].series_title, '榜单剧');
 
   state.selectRankingGroup('human');

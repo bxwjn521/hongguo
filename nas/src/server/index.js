@@ -110,11 +110,13 @@ app.post('/api/presence', (req, res) => {
   if (!deviceId) return res.status(400).json({ success: false, error: '缺少设备串号' });
   const platform = String(req.headers['x-client-type'] || body.platform || '').trim();
   const deviceName = String(req.headers['x-device-name'] || body.device_name || body.deviceName || '').trim();
+  const userNickname = String(body.user_nickname || body.userNickname || req.headers['x-user-nickname'] || '').trim();
   const hasSeries = body.series_id !== undefined || body.seriesId !== undefined;
   presence.report({
     deviceId,
     platform,
     deviceName,
+    userNickname,
     userAgent: String(req.headers['user-agent'] || ''),
     ...(hasSeries ? {
       seriesId: body.series_id ?? body.seriesId ?? '',
@@ -263,13 +265,16 @@ app.get('/api/system/downloads', async (req, res) => {
     const platforms = data.platforms.map(item => {
       const path = appDownloads.stableDownloadPath(item.id);
       const stableUrl = `${base}${path}`;
+      // 直接返回 downloads.json 维护的最新版安装包直链（GitHub Release 资产地址），
+      // 页面展示和二维码都使用该直链，不再经过 /api/download/:platform 跳转。
+      const directUrl = String(item.downloadUrl || appDownloads.RELEASE_PAGE_URL || '').trim();
       return {
         ...item,
         stablePath: path,
         stableUrl,
-        downloadUrl: stableUrl,
+        downloadUrl: directUrl,
         latestUrl: item.downloadUrl,
-        qrSvg: appDownloads.renderQrSvg(stableUrl),
+        qrSvg: appDownloads.renderQrSvg(directUrl),
       };
     });
     res.json({ ...data, platforms });
@@ -509,8 +514,16 @@ function clearAccountCookie(req, res) {
     secure: isHttpsRequest(req),
   });
 }
-function sendAuthResponse(req, res, data) {
-  if (data && typeof data.token === 'string' && data.token) setAccountCookie(req, res, data.token);
+async function sendAuthResponse(req, res, data) {
+  if (data && typeof data.token === 'string' && data.token) {
+    setAccountCookie(req, res, data.token);
+    try {
+      // 未登录期间在该设备记录的已看集合，登录同一红果账号后合并进账号集合并清空设备集合
+      const accountId = accountService.getAccountId(data.token) || String(data?.account?.id || '').trim();
+      const deviceId = accountService.normalizeDeviceId(req.headers['x-device-id']);
+      if (accountId && deviceId) await storeService.mergeWatchedInto(`device:${deviceId}`, `account:${accountId}`);
+    } catch {}
+  }
   res.json(data);
 }
 
@@ -1187,6 +1200,12 @@ app.get('/api/series/:seriesId', async (req, res) => {
         };
       }
     }
+    const watchedIndexes = storeService.getWatchedSet(seriesId, identity);
+    if (savedProgress) {
+      savedProgress = { ...savedProgress, watched_indexes: watchedIndexes };
+    } else if (watchedIndexes.length) {
+      savedProgress = { series_id: String(seriesId), episode_index: 0, position_sec: 0, watched_indexes: watchedIndexes };
+    }
     const isFav = storeService.isFavorite(seriesId, identity);
     res.json({
       ...detail,
@@ -1303,6 +1322,25 @@ app.post('/api/search-history', async (req, res) => {
 
 app.get('/api/history', (req, res) => {
   res.json(storeService.getHistory(requestIdentity(req)));
+});
+
+// 多端已看集合同步（手机/平板直连红果，按红果用户 ID 自动建配置并合并；私人 NAS 不做鉴权）
+app.post('/api/watched/sync', async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  try {
+    const body = req.body || {};
+    const userId = String(body.user_id ?? body.userId ?? '').trim();
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(userId)) {
+      return res.status(400).json({ success: false, error: '无效的红果用户 ID' });
+    }
+    const incoming = body.series && typeof body.series === 'object' && !Array.isArray(body.series)
+      ? body.series
+      : {};
+    const merged = await storeService.mergeWatched(`account:${userId}`, incoming);
+    res.json({ success: true, user_id: userId, series: merged, updated_at: Date.now() });
+  } catch (err) {
+    res.status(400).json({ success: false, error: err?.message || '同步已看集合失败' });
+  }
 });
 
 app.post('/api/reservations', async (req, res) => {
