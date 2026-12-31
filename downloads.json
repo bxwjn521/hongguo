@@ -1,17 +1,17 @@
 {
   "schema": 1,
-  "updatedAt": "2026-12-31T13:51:14Z",
+  "updatedAt": "2026-12-31T15:06:18Z",
   "platforms": {
     "tv": {
       "label": "TV端",
-      "version": "0.3.8",
-      "versionCode": 11,
-      "tag": "tv-v0.3.8",
-      "apkName": "Hongguo-TV-v0.3.8.apk",
-      "apkUrl": "https://github.com/bxwjn521/hongguo/releases/download/tv-v0.3.8/Hongguo-TV-v0.3.8.apk",
-      "sha256": "1d97097c74a0f48e005526101833398fd1bc3f4e2cef0ed8b3b0db37df909431",
-      "notes": "红果 TV端 v0.3.8 更新内容：\n1. 所有剧集海报改为完整显示不裁剪。\n2. 角色榜与演员榜点击后显示详情与参演剧集，不再跳转搜索；点击参演作品直接播放。\n3. 包含 0.3.7 全部功能：选集已播放灰显等。",
-      "publishedAt": "2026-12-30T09:43:16Z"
+      "version": "0.3.9",
+      "versionCode": 12,
+      "tag": "tv-v0.3.9",
+      "apkName": "Hongguo-TV-v0.3.9.apk",
+      "apkUrl": "https://github.com/bxwjn521/hongguo/releases/download/tv-v0.3.9/Hongguo-TV-v0.3.9.apk",
+      "sha256": "727904bb768bde3b5bdef22f3930f0f585991b14eeb4762b6305c47c0375c039",
+      "notes": "红果 TV端 v0.3.9 更新内容：\n1. 选集改为按真实已看集合灰显，打开/切换/普通连播计入，首页自动播放流不计入；当前播放集不高亮为灰显。\n2. 已看集合随进度上报 NAS，按红果账号多端共享；删除历史不删除已看集合；旧历史只把当前续播集视为已看。\n3. 在线设备上报附带红果昵称；更新 TV 端应用图标。",
+      "publishedAt": "2026-12-31T15:06:18Z"
     },
     "phone": {
       "label": "手机端",
