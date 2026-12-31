@@ -260,10 +260,7 @@ private fun LandscapeHomeInfoPanel(
     val selectedIndex = if (series != null && player.currentSeries?.id == series.id && detail != null) {
         player.currentEpisodeIndex.coerceIn(0, (detail.episodes.size - 1).coerceAtLeast(0))
     } else historyIndex
-    val watchedThrough = maxOf(
-        historyIndex ?: -1,
-        if (series != null && player.currentSeries?.id == series.id) player.currentEpisodeIndex else -1
-    )
+    val watchedSet = if (series != null) LocalStore.watchedFor(series.id) else emptySet()
 
     Column(
         modifier = Modifier
@@ -451,7 +448,7 @@ private fun LandscapeHomeInfoPanel(
             ) {
                 detail.episodes.forEachIndexed { idx, _ ->
                     val active = series.id == player.currentSeries?.id && idx == player.currentEpisodeIndex
-                    val watched = !active && idx <= watchedThrough
+                    val watched = !active && (idx + 1) in watchedSet
                     Box(
                         modifier = Modifier
                             .widthIn(min = 48.dp)

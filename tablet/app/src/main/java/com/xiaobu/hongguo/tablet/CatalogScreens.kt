@@ -270,12 +270,12 @@ fun RankScreen(repository: ContentRepository, onOpenDetail: (Series, List<Series
         try {
             val m = withContext(Dispatchers.IO) { repository.rankingMeta() }
             meta = m
-            val firstGroup = m.groups.firstOrNull { it.id == "all" } ?: m.groups.firstOrNull()
+            val firstGroup = m.groups.firstOrNull()
             if (firstGroup != null) {
                 group = firstGroup.id
-                board = (firstGroup.boards.firstOrNull { it.id == "ranklist_hot_play_sc" }
-                    ?: firstGroup.boards.firstOrNull())?.id.orEmpty()
-                gender = ""
+                val firstBoard = firstGroup.boards.firstOrNull()
+                board = firstBoard?.id.orEmpty()
+                gender = firstBoard?.genders?.firstOrNull()?.id.orEmpty()
             }
         } catch (e: Exception) {
             if (e is kotlinx.coroutines.CancellationException) throw e
@@ -349,15 +349,17 @@ fun RankScreen(repository: ContentRepository, onOpenDetail: (Series, List<Series
             ChipRow(m.groups.map { it.label to (it.id == group) }) { index ->
                 val g = m.groups[index]
                 group = g.id
-                board = (g.boards.firstOrNull { it.id == "ranklist_hot_play_sc" } ?: g.boards.firstOrNull())?.id.orEmpty()
-                gender = ""
+                val firstBoard = g.boards.firstOrNull()
+                board = firstBoard?.id.orEmpty()
+                gender = firstBoard?.genders?.firstOrNull()?.id.orEmpty()
             }
         }
         if (currentGroup != null && currentGroup.boards.isNotEmpty()) {
             Spacer(Modifier.height(6.dp))
             ChipRow(currentGroup.boards.map { it.label to (it.id == board) }) { index ->
-                board = currentGroup.boards[index].id
-                gender = ""
+                val b = currentGroup.boards[index]
+                board = b.id
+                gender = b.genders.firstOrNull()?.id.orEmpty()
             }
         }
         if (genders.isNotEmpty()) {
@@ -561,7 +563,7 @@ private fun ActorWorksDialog(
 @Composable
 fun FilterScreen(repository: ContentRepository, onOpenDetail: (Series, List<Series>) -> Unit, onOpenSearch: () -> Unit) {
     var selection by remember {
-        mutableStateOf(DiscoverySelection(values = mapOf("genre" to "short_play", "sort" to "hot_score")))
+        mutableStateOf(DiscoverySelection())
     }
     var groups by remember { mutableStateOf<List<DiscoveryGroup>>(emptyList()) }
     val items = remember { mutableStateListOf<Series>() }
@@ -579,9 +581,23 @@ fun FilterScreen(repository: ContentRepository, onOpenDetail: (Series, List<Seri
             val sel = overrideSelection ?: selection
             val cursor = if (reset) null else nextCursor
             val result = withContext(Dispatchers.IO) { repository.filteredDiscovery(sel, cursor) }
-            if (reset) {
+            if (reset && result.groups.isNotEmpty()) {
+                groups = result.groups
+                // 默认选中每行第一个选项：有「全部」的行保持全部，无「全部」的行选中第一项
+                var defaults = sel
+                for (g in result.groups) {
+                    val showsAll = g.type != "sort" && g.label != "推荐"
+                    if (!showsAll && defaults.selected(g.type).isEmpty() && g.options.isNotEmpty()) {
+                        defaults = defaults.choose(g.type, g.options.first().id)
+                    }
+                }
+                if (defaults != sel) {
+                    selection = defaults
+                    return@load
+                }
                 items.clear()
-                if (result.groups.isNotEmpty()) groups = result.groups
+            } else if (reset) {
+                items.clear()
             }
             val existing = items.map { it.id }.toSet()
             items.addAll(result.items.filter { it.id !in existing })
@@ -1493,6 +1509,7 @@ fun DetailScreen(
     LaunchedEffect(series.id, retry) {
         loading = true
         error = null
+        WatchSyncManager.scheduleSync()
         try {
             val d = player.cachedDetail(series.id) ?: withContext(Dispatchers.IO) { repository.detail(series) }
             detail = d
@@ -1516,7 +1533,7 @@ fun DetailScreen(
     val d = detail
     val display = d?.series ?: series
     val history = LocalStore.historyFor(series.id)
-    val watchedThrough = history?.episodeIndex ?: -1
+    val watchedSet = LocalStore.watchedFor(series.id)
     val favorite = LocalStore.isFavorite(series.id)
     val reserved = LocalStore.isReserved(series.id)
     var likeCount by remember(series.id) { mutableStateOf(0L) }
@@ -1716,7 +1733,7 @@ fun DetailScreen(
         if (d != null) {
             items(d.episodes.size) { idx ->
                 val active = history?.episodeIndex == idx
-                val watched = !active && idx <= watchedThrough
+                val watched = !active && (idx + 1) in watchedSet
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()

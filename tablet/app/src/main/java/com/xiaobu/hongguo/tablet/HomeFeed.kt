@@ -1124,7 +1124,7 @@ private fun FeedPageOverlay(
         LaunchedEffect(series.id, overlayDetail?.likeCount) { likeCount = overlayDetail?.likeCount ?: 0L }
         LaunchedEffect(series.id, overlayDetail?.favoriteCount) { favoriteCount = overlayDetail?.favoriteCount ?: 0L }
         if (showOverlay) {
-            // 竖屏右下角竖排操作按钮：观看 / 评论 / 收藏 / 点赞；横屏已移到右侧详情页
+            // 竖屏右下角竖排操作按钮：播放 / 评论 / 收藏 / 点赞；横屏已移到右侧详情页
             if (!landscapePane) {
                 val fav = LocalStore.isFavorite(series.id)
                 val liked = series.id in AccountManager.likedIds
@@ -1136,7 +1136,7 @@ private fun FeedPageOverlay(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    FeedActionButton("观看", onClick = onOpenPlay) { PlayActionIcon() }
+                    FeedActionButton("播放", onClick = onOpenPlay) { PlayActionIcon() }
                     FeedActionButton(if (commentCount > 0) formatCount(commentCount) else "评论", onClick = onOpenComments) { CommentActionIcon() }
                     FeedActionButton(if (favoriteCount > 0) formatCount(favoriteCount) else "收藏", onClick = {
                         if (!AccountManager.signedIn) {

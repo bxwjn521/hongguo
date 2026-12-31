@@ -24,6 +24,7 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -61,7 +62,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -158,13 +166,16 @@ private fun PhoneApp(debugScreen: String? = null) {
 
     val lifecycleOwner = LocalLifecycleOwner.current
     var resumeOnForeground by remember { mutableStateOf(false) }
+    var appInForeground by remember { mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) }
     DisposableEffect(lifecycleOwner, player) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_PAUSE -> {
+                    appInForeground = false
                     resumeOnForeground = player.pauseForBackground()
                 }
                 Lifecycle.Event.ON_RESUME -> {
+                    appInForeground = true
                     if (resumeOnForeground) {
                         resumeOnForeground = false
                         player.resumeFromBackground()
@@ -172,6 +183,7 @@ private fun PhoneApp(debugScreen: String? = null) {
                     scope.launch {
                         kotlinx.coroutines.withTimeoutOrNull(2500L) { AccountManager.refreshCloudHistory() }
                     }
+                    WatchSyncManager.scheduleSync()
                 }
                 else -> Unit
             }
@@ -179,12 +191,27 @@ private fun PhoneApp(debugScreen: String? = null) {
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
+    // 连接 NAS 后在 App 前台每 5 秒上报一次在线设备信息（串号、设备名、红果昵称和当前播放内容）
+    LaunchedEffect(appInForeground) {
+        if (!appInForeground) return@LaunchedEffect
+        var beats = 0
+        while (appInForeground) {
+            NasPresenceReporter.report(player)
+            if (beats % 6 == 0) WatchSyncManager.scheduleSync()
+            beats++
+            delay(5000)
+        }
+    }
 
     LaunchedEffect(Unit) {
         while (true) {
             delay(250)
             player.tick()
         }
+    }
+
+    LaunchedEffect(Unit) {
+        WatchSyncManager.scheduleSync()
     }
 
     var screen by remember { mutableStateOf<PhoneScreen>(if (debugScreen == "rank") PhoneScreen.Rank else PhoneScreen.Home) }
@@ -727,9 +754,10 @@ private fun PlayerEntry(
     onSwitchOrientation: (Int) -> Unit = {},
 ) {
     LaunchedEffect(screen) {
+        val idx = screen.episodeIndex.coerceIn(0, (screen.detail.episodes.size - 1).coerceAtLeast(0))
+        if (LocalStore.markWatched(screen.series.id, idx + 1)) WatchSyncManager.scheduleSync()
         if (player.currentSeries?.id != screen.series.id || player.currentVid != screen.detail.episodes.getOrNull(screen.episodeIndex)) {
             val hist = LocalStore.historyFor(screen.series.id)
-            val idx = screen.episodeIndex.coerceIn(0, (screen.detail.episodes.size - 1).coerceAtLeast(0))
             val pos = if (hist?.episodeIndex == idx) hist.positionMs else 0L
             player.play(screen.series, screen.detail, idx, pos, autoPlay = true)
         }
@@ -773,17 +801,7 @@ private fun BottomNav(
                     .clickable { if (!selected) onSelect(target) }
                     .padding(horizontal = 18.dp, vertical = 4.dp)
             ) {
-                Text(
-                    when (target) {
-                        PhoneScreen.Home -> "▣"
-                        PhoneScreen.Local -> "⇩"
-                        PhoneScreen.Rank -> "▤"
-                        PhoneScreen.Filter -> "▦"
-                        else -> "●"
-                    },
-                    color = if (selected) Accent else TextDim,
-                    fontSize = 18.sp
-                )
+                TabletNavIcon(target = target, color = if (selected) Accent else TextDim)
                 Text(
                     label,
                     color = if (selected) Accent else TextSub,
@@ -889,16 +907,10 @@ private fun LandscapeNavRail(
                         .background(if (selected) AccentSoft else Color.Transparent),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text(
-                        when (target) {
-                            PhoneScreen.Home -> "▣"
-                            PhoneScreen.Local -> "⇩"
-                            PhoneScreen.Rank -> "▤"
-                            PhoneScreen.Filter -> "▦"
-                            else -> "●"
-                        },
+                    TabletNavIcon(
+                        target = target,
                         color = if (selected) Accent else TextDim,
-                        fontSize = 21.sp
+                        modifier = Modifier.size(24.dp),
                     )
                 }
                 Spacer(Modifier.height(4.dp))
@@ -908,6 +920,97 @@ private fun LandscapeNavRail(
                     fontSize = 12.sp,
                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TabletNavIcon(
+    target: PhoneScreen,
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier.size(22.dp)) {
+        val w = size.width
+        val h = size.height
+        val stroke = Stroke(
+            width = 1.7.dp.toPx(),
+            cap = StrokeCap.Round,
+            join = StrokeJoin.Round,
+        )
+        fun p(x: Float, y: Float) = Offset(w * x, h * y)
+        when (target) {
+            PhoneScreen.Home -> {
+                // 首页：房屋
+                val roof = Path().apply {
+                    moveTo(w * 0.10f, h * 0.46f)
+                    lineTo(w * 0.50f, h * 0.12f)
+                    lineTo(w * 0.90f, h * 0.46f)
+                }
+                drawPath(roof, color, style = stroke)
+                val house = Path().apply {
+                    moveTo(w * 0.20f, h * 0.42f)
+                    lineTo(w * 0.20f, h * 0.86f)
+                    lineTo(w * 0.80f, h * 0.86f)
+                    lineTo(w * 0.80f, h * 0.42f)
+                }
+                drawPath(house, color, style = stroke)
+                drawRoundRect(
+                    color,
+                    topLeft = p(0.42f, 0.60f),
+                    size = Size(w * 0.16f, h * 0.26f),
+                    cornerRadius = CornerRadius(w * 0.05f, h * 0.05f),
+                    style = stroke,
+                )
+            }
+            PhoneScreen.Local -> {
+                // 本地：下载箭头 + 托盘
+                drawLine(color, p(0.50f, 0.14f), p(0.50f, 0.62f), stroke.width, cap = StrokeCap.Round)
+                val head = Path().apply {
+                    moveTo(w * 0.30f, h * 0.44f)
+                    lineTo(w * 0.50f, h * 0.64f)
+                    lineTo(w * 0.70f, h * 0.44f)
+                }
+                drawPath(head, color, style = stroke)
+                val tray = Path().apply {
+                    moveTo(w * 0.16f, h * 0.68f)
+                    lineTo(w * 0.16f, h * 0.84f)
+                    lineTo(w * 0.84f, h * 0.84f)
+                    lineTo(w * 0.84f, h * 0.68f)
+                }
+                drawPath(tray, color, style = stroke)
+            }
+            PhoneScreen.Rank -> {
+                // 榜单：柱状排行 + 基线
+                val ratios = listOf(0.34f to 0.50f, 0.50f to 0.32f, 0.66f to 0.14f)
+                ratios.forEach { (x, top) ->
+                    drawRoundRect(
+                        color,
+                        topLeft = p(x, top),
+                        size = Size(w * 0.18f, h * (0.84f - top)),
+                        cornerRadius = CornerRadius(w * 0.05f, h * 0.05f),
+                        style = stroke,
+                    )
+                }
+                drawLine(color, p(0.10f, 0.86f), p(0.90f, 0.86f), stroke.width, cap = StrokeCap.Round)
+            }
+            PhoneScreen.Filter -> {
+                // 筛选：两条滑杆 + 圆形滑块
+                drawLine(color, p(0.10f, 0.34f), p(0.90f, 0.34f), stroke.width, cap = StrokeCap.Round)
+                drawLine(color, p(0.10f, 0.68f), p(0.90f, 0.68f), stroke.width, cap = StrokeCap.Round)
+                drawCircle(color, radius = w * 0.11f, center = p(0.34f, 0.34f), style = stroke)
+                drawCircle(color, radius = w * 0.11f, center = p(0.66f, 0.68f), style = stroke)
+            }
+            else -> {
+                // 我的：头像 + 肩部
+                drawCircle(color, radius = w * 0.17f, center = p(0.50f, 0.32f), style = stroke)
+                val body = Path().apply {
+                    moveTo(w * 0.16f, h * 0.86f)
+                    quadraticBezierTo(w * 0.22f, h * 0.58f, w * 0.50f, h * 0.58f)
+                    quadraticBezierTo(w * 0.78f, h * 0.58f, w * 0.84f, h * 0.86f)
+                }
+                drawPath(body, color, style = stroke)
             }
         }
     }

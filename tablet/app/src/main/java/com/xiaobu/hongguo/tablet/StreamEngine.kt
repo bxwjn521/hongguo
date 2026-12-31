@@ -338,6 +338,10 @@ class PhonePlayer(
             return
         }
         val targetPos = positionMs.coerceAtLeast(0L)
+        // 播放页打开/切换某集即记入已看集合；首页推荐流自动起播（HOME）不记
+        if (playContext == PlayContext.PLAYER) {
+            if (LocalStore.markWatched(series.id, index + 1)) WatchSyncManager.scheduleSync()
+        }
         // 已缓存到本地的剧集直接播放本地 MP4
         val localFile = DownloadManager.localFile(series.id, index)
         if (localFile != null && localFile.exists()) {

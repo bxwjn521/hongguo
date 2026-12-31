@@ -71,6 +71,7 @@ private class LocalAccountStore(context: Context) {
 /** 红果账号本地直连：手机端直接与红果接口通信，不经过 NAS 服务端。 */
 object AccountManager {
     private var store: LocalAccountStore? = null
+    private var profileCache: android.content.SharedPreferences? = null
     private val executor = Executors.newSingleThreadExecutor()
     private val http by lazy {
         OkHttpClient.Builder()
@@ -105,19 +106,58 @@ object AccountManager {
 
     fun init(context: Context) {
         if (store != null) return
-        store = LocalAccountStore(context.applicationContext)
+        val appContext = context.applicationContext
+        store = LocalAccountStore(appContext)
+        profileCache = appContext.getSharedPreferences("hongguo_account_profile_cache_v1", Context.MODE_PRIVATE)
         val saved = store?.read()
+        val cachedProfile = readCachedProfile()
         if (saved != null) {
             credentials = saved
+            profile = cachedProfile
             signedIn = true
+            // 先用缓存的账号资料恢复已看集合同步上下文，避免启动后把账号数据误记到未登录空间
+            LocalStore.ensureWatchedMigration()
+            if (cachedProfile != null && cachedProfile.id.isNotBlank()) {
+                LocalStore.mergeAnonymousWatchedIntoUser(cachedProfile.id)
+                WatchSyncManager.scheduleSync()
+            }
             executor.execute {
                 runCatching { cloud.profile(saved) }.onSuccess { p ->
-                    profile = p
+                    Handler(Looper.getMainLooper()).post {
+                        profile = p
+                        saveCachedProfile(p)
+                        LocalStore.ensureWatchedMigration()
+                        if (p.id.isNotBlank()) LocalStore.mergeAnonymousWatchedIntoUser(p.id)
+                        WatchSyncManager.scheduleSync()
+                    }
                 }
                 // 历史 / 收藏 / 预约同步放在后台延后执行，不抢占首页推荐流首屏请求
                 runCatching { Thread.sleep(2500) }
                 runCatching { syncCloudToLocal(saved) }
             }
+        } else {
+            LocalStore.ensureWatchedMigration()
+        }
+    }
+
+    private fun readCachedProfile(): CloudProfile? {
+        val p = profileCache ?: return null
+        val id = p.getString("id", "").orEmpty().trim()
+        val nickname = p.getString("nickname", "").orEmpty()
+        if (id.isBlank()) return null
+        return CloudProfile(id, nickname.ifBlank { "红果用户" }, p.getString("avatar", "").orEmpty())
+    }
+
+    private fun saveCachedProfile(profile: CloudProfile?) {
+        val p = profileCache ?: return
+        if (profile == null) {
+            p.edit().clear().apply()
+        } else {
+            p.edit()
+                .putString("id", profile.id)
+                .putString("nickname", profile.nickname)
+                .putString("avatar", profile.avatar)
+                .apply()
         }
     }
 
@@ -149,12 +189,19 @@ object AccountManager {
         store?.save(creds)
         signedIn = true
         profile = p
+        saveCachedProfile(p)
         statusMessage = ""
         cachedCloudHistory = emptyList()
         cloudHistorySyncedAt = 0L
         likedIds = emptySet()
-        // 未登录期间积攒的本地历史在登录后直接删除，不与云端历史合并
-        Handler(Looper.getMainLooper()).post { LocalStore.clearHistory() }
+        // 未登录期间积攒的本地历史在登录后直接删除，不与云端历史合并；
+        // 未登录期间记录的已看集合则并入当前红果账号，并触发 NAS 同步
+        Handler(Looper.getMainLooper()).post {
+            LocalStore.ensureWatchedMigration()
+            LocalStore.clearHistory()
+            if (p.id.isNotBlank()) LocalStore.mergeAnonymousWatchedIntoUser(p.id)
+            WatchSyncManager.scheduleSync()
+        }
         runCatching { syncCloudToLocal(creds) }
         currentLogin = null
         return p
@@ -187,6 +234,7 @@ object AccountManager {
     fun logout() {
         credentials = null
         profile = null
+        saveCachedProfile(null)
         signedIn = false
         statusMessage = ""
         cachedCloudHistory = emptyList()

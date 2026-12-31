@@ -2329,10 +2329,7 @@ private fun PanelContent(
                 val detail = player.currentDetail
                 val series = player.currentSeries
                 if (detail != null && series != null) {
-                    val watchedThrough = maxOf(
-                        LocalStore.historyFor(series.id)?.episodeIndex ?: -1,
-                        if (player.currentSeries?.id == series.id) player.currentEpisodeIndex else -1
-                    )
+                    val watchedSet = LocalStore.watchedFor(series.id)
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
                         AsyncImage(
                             model = series.cover,
@@ -2389,7 +2386,7 @@ private fun PanelContent(
                     ) {
                         items(detail.episodes.size) { idx ->
                             val active = idx == player.currentEpisodeIndex
-                            val watched = !active && idx <= watchedThrough
+                            val watched = !active && (idx + 1) in watchedSet
                             Box(
                                 modifier = Modifier
                                     .height(42.dp)
@@ -3194,10 +3191,7 @@ private fun LandscapeEpisodesSidebar(
     Column(modifier = modifier.landscapeSidebar(end = true)) {
         LandscapeSidebarHeader("选集 (${detail?.episodes?.size ?: 0})")
         if (detail != null && series != null) {
-            val watchedThrough = maxOf(
-                LocalStore.historyFor(series.id)?.episodeIndex ?: -1,
-                if (player.currentSeries?.id == series.id) player.currentEpisodeIndex else -1
-            )
+            val watchedSet = LocalStore.watchedFor(series.id)
             // 顶部剧集信息：海报、标题、集数状态与简介，和竖屏播放页选集面板保持一致
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
@@ -3259,7 +3253,7 @@ private fun LandscapeEpisodesSidebar(
             ) {
                 items(detail.episodes.size) { idx ->
                     val active = idx == player.currentEpisodeIndex
-                    val watched = !active && idx <= watchedThrough
+                    val watched = !active && (idx + 1) in watchedSet
                     Box(
                         modifier = Modifier
                             .height(42.dp)
