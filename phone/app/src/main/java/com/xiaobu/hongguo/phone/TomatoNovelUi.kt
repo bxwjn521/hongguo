@@ -4585,6 +4585,13 @@ internal fun TomatoBookDetailSheet(
             book.creationStatus == "0" -> "完结"
             else -> "连载中"
         }
+    val updateLabel =
+        when {
+            book.creationStatus == "4" || book.updateStop == "1" -> "断更"
+            book.creationStatus == "0" -> "完结"
+            book.keepUpdateDays > 0 -> "连续更新${book.keepUpdateDays}天"
+            else -> "连载中"
+        }
     val nowMs = System.currentTimeMillis()
     val readMs =
         if (book.lastReadTime in 1..9_999_999_999L) book.lastReadTime * 1000 else book.lastReadTime
@@ -4730,6 +4737,10 @@ internal fun TomatoBookDetailSheet(
                         bottom = if (book.chapterCount > 0) "共${book.chapterCount}章" else "",
                     )
                     DetailStatColumn(
+                        top = formatHomeWordCount(book.wordCount),
+                        bottom = updateLabel,
+                    )
+                    DetailStatColumn(
                         top =
                             when {
                                 readMs <= 0 -> "--"
@@ -4808,9 +4819,9 @@ internal fun TomatoBookDetailSheet(
 @Composable
 private fun DetailStatColumn(top: String, bottom: String) {
     Column(horizontalAlignment = Alignment.Start) {
-        Text(top, color = TextMain, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+        Text(top, color = TextMain, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Spacer(Modifier.height(4.dp))
-        Text(bottom, color = TextDim, fontSize = 11.sp)
+        Text(bottom, color = TextDim, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
