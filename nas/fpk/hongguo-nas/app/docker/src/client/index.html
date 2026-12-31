@@ -468,6 +468,19 @@
                   @click.stop="cancelReservationItem(drama)"
                 >{{ reservationBusyId === String(drama.series_id) ? '处理中...' : '取消预约' }}</button>
               </div>
+              <div v-else-if="currentTab === 'history'" class="cover-overlay reservation-cover-overlay history-cover-overlay">
+                <button
+                  type="button"
+                  class="reservation-action-btn primary"
+                  @click.stop="openTheater(drama)"
+                >立即播放</button>
+                <button
+                  type="button"
+                  class="reservation-action-btn"
+                  :disabled="historyBusyId === String(drama.series_id)"
+                  @click.stop="deleteHistoryItem(drama)"
+                >{{ historyBusyId === String(drama.series_id) ? '删除中...' : '删除历史' }}</button>
+              </div>
               <div v-else-if="currentTab === 'favorites'" class="cover-overlay reservation-cover-overlay favorite-cover-overlay">
                 <button
                   type="button"

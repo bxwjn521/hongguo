@@ -200,6 +200,13 @@ private fun AppRoot() {
         ApiClient.setAccountNickname(account?.nickname.orEmpty())
     }
 
+    // 离开主页进入详情/连接页时暂停画布播放；返回主页后由 HomeScreen 恢复
+    LaunchedEffect(screen) {
+        if (screen is AppScreen.Detail || screen == AppScreen.Connect) {
+            runCatching { exoPlayer.pause() }
+        }
+    }
+
     // 进入主页时恢复已保存的红果账号登录态（TV 本机直连红果账号，不再使用 NAS 账号 token）
     LaunchedEffect(screen, TVAccountManager.profile) {
         if (screen == AppScreen.Home && account == null) {

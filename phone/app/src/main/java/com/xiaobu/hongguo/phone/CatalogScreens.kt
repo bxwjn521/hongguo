@@ -57,7 +57,11 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -795,11 +799,30 @@ fun NovelPlaceholderScreen() {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MineScreen(player: PhonePlayer, onOpenDetail: (Series, List<Series>) -> Unit, onOpenSearch: () -> Unit) {
     val scope = rememberCoroutineScope()
     val pagerState = rememberPagerState(initialPage = 0) { 5 }
     var reserveTab by remember { mutableStateOf(0) }
+    var historyRefreshing by remember { mutableStateOf(false) }
+    fun refreshHistory() {
+        if (historyRefreshing) return
+        historyRefreshing = true
+        scope.launch {
+            try {
+                if (AccountManager.signedIn) {
+                    kotlinx.coroutines.withTimeoutOrNull(6000L) {
+                        AccountManager.refreshCloudHistory(force = true)
+                    }
+                } else {
+                    delay(350)
+                }
+            } finally {
+                historyRefreshing = false
+            }
+        }
+    }
     var historySelecting by remember { mutableStateOf(false) }
     var selectedHistory by remember { mutableStateOf(setOf<String>()) }
     var reserveSelecting by remember { mutableStateOf(false) }
@@ -1123,17 +1146,24 @@ fun MineScreen(player: PhonePlayer, onOpenDetail: (Series, List<Series>) -> Unit
             }
             if (page == 4) {
                 MineSettingsPage(player)
-            } else if (pageItems.isEmpty()) {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    val emptyText = when (page) {
-                        0 -> "暂无历史记录"
-                        1 -> "暂无已上线预约"
-                        2 -> "暂无未上线预约"
-                        else -> "暂无收藏记录"
-                    }
-                    Text(emptyText, color = TextSub, fontSize = 14.sp)
-                }
             } else {
+                val pageContent: @Composable () -> Unit = {
+                if (pageItems.isEmpty()) {
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .then(if (page == 0) Modifier.verticalScroll(rememberScrollState()) else Modifier),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        val emptyText = when (page) {
+                            0 -> "暂无历史记录"
+                            1 -> "暂无已上线预约"
+                            2 -> "暂无未上线预约"
+                            else -> "暂无收藏记录"
+                        }
+                        Text(emptyText, color = TextSub, fontSize = 14.sp)
+                    }
+                } else {
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(3),
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 12.dp, end = 12.dp, bottom = 84.dp),
@@ -1298,6 +1328,19 @@ fun MineScreen(player: PhonePlayer, onOpenDetail: (Series, List<Series>) -> Unit
                         }
                     }
                 }
+                }
+                }
+                if (page == 0) {
+                    PullToRefreshBox(
+                        isRefreshing = historyRefreshing,
+                        onRefresh = { refreshHistory() },
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        pageContent()
+                    }
+                } else {
+                    pageContent()
+                }
             }
         }
         val selectingHistory = currentPage == 0 && historySelecting
@@ -1376,9 +1419,23 @@ fun MineScreen(player: PhonePlayer, onOpenDetail: (Series, List<Series>) -> Unit
                             when {
                                 selectingHistory -> {
                                     val ids = selectedHistory
-                                    if (ids.isNotEmpty()) LocalStore.removeHistory(ids)
-                                    historySelecting = false
-                                    selectedHistory = emptySet()
+                                    if (ids.isEmpty()) {
+                                        historySelecting = false
+                                        selectedHistory = emptySet()
+                                    } else {
+                                        AccountManager.deleteHistory(ids) { ok, err ->
+                                            if (ok) {
+                                                historySelecting = false
+                                                selectedHistory = emptySet()
+                                            } else {
+                                                android.widget.Toast.makeText(
+                                                    context,
+                                                    err ?: "删除历史失败，请稍后重试",
+                                                    android.widget.Toast.LENGTH_LONG
+                                                ).show()
+                                            }
+                                        }
+                                    }
                                 }
                                 selectingFavorites -> {
                                     val ids = selectedFavorites

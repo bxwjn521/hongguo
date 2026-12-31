@@ -268,6 +268,63 @@ object AccountManager {
         }
     }
 
+    /**
+     * 删除观看历史：已登录时必须先在红果云端真实删除并回读确认，再删除本机记录；
+     * 未登录时历史仅在本机，直接删除本机记录。
+     */
+    fun deleteHistory(ids: Collection<String>, onDone: (Boolean, String?) -> Unit = { _, _ -> }) {
+        val targets = ids.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        if (targets.isEmpty()) {
+            onDone(true, null)
+            return
+        }
+        val creds = credentials
+        if (creds == null) {
+            Handler(Looper.getMainLooper()).post {
+                LocalStore.removeHistory(targets)
+                onDone(true, null)
+            }
+            return
+        }
+        executor.execute {
+            val result = runCatching {
+                val cached = cachedCloudHistory
+                val knownIds = cached.map { it.series.id }.toSet()
+                val missing = targets.filter { it !in knownIds }
+                val fetched = if (missing.isNotEmpty()) {
+                    runCatching { cloud.history(creds) }.getOrNull().orEmpty()
+                } else emptyList()
+                val pool = (cached + fetched).associateBy { it.series.id }
+                val entries = targets.mapNotNull { pool[it] }
+                val extra = targets.filter { it !in pool }
+                cloud.deleteHistory(creds, entries, extra)
+                val after = runCatching { cloud.history(creds) }.getOrNull()
+                    ?: throw java.io.IOException("删除后无法确认云端历史，请稍后重试")
+                val still = after.filter { it.series.id in targets }
+                    .map { it.series.title.ifBlank { it.series.id } }
+                if (still.isNotEmpty()) {
+                    throw java.io.IOException("云端历史删除未生效：${still.joinToString("、")}")
+                }
+                after
+            }
+            Handler(Looper.getMainLooper()).post {
+                result.onSuccess { after ->
+                    if (credentials != creds) {
+                        onDone(false, "账号已切换，请重试")
+                        return@post
+                    }
+                    LocalStore.removeHistory(targets)
+                    cachedCloudHistory = after
+                    cloudHistorySyncedAt = android.os.SystemClock.elapsedRealtime()
+                    LocalStore.mergeCloudHistory(after)
+                    onDone(true, null)
+                }.onFailure { err ->
+                    onDone(false, err.message ?: "删除历史失败，请稍后重试")
+                }
+            }
+        }
+    }
+
     fun onFavoriteChanged(series: Series, add: Boolean) {
         val creds = credentials ?: return
         executor.execute { runCatching { cloud.setFavorite(creds, series.id, add) } }

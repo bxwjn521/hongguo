@@ -293,6 +293,39 @@ object TVAccountManager {
     suspend fun refreshCloudHistory(force: Boolean = false): List<CloudProgress> =
         withContext(Dispatchers.IO) { refreshCloudHistoryBlocking(force) }
 
+    /** 删除观看历史：已登录时必须先在红果云端真实删除并回读确认；未登录时仅删除本机记录。 */
+    fun deleteHistoryBlocking(ids: Collection<String>): Boolean {
+        val targets = ids.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        if (targets.isEmpty()) return true
+        val creds = credentials
+        if (creds == null) {
+            TvLocalStore.removeHistory(targets)
+            return true
+        }
+        val cached = cachedCloudHistory
+        val knownIds = cached.map { it.series.id }.toSet()
+        val missing = targets.filter { it !in knownIds }
+        val fetched = if (missing.isNotEmpty()) {
+            runCatching { cloud.history(creds) }.getOrNull().orEmpty()
+        } else emptyList()
+        val pool = (cached + fetched).associateBy { it.series.id }
+        val entries = targets.mapNotNull { pool[it] }
+        val extra = targets.filter { it !in pool }
+        cloud.deleteHistory(creds, entries, extra)
+        val after = runCatching { cloud.history(creds) }.getOrNull()
+            ?: throw java.io.IOException("删除后无法确认云端历史，请稍后重试")
+        val still = after.filter { it.series.id in targets }.map { it.series.title.ifBlank { it.series.id } }
+        if (still.isNotEmpty()) throw java.io.IOException("云端历史删除未生效：${still.joinToString("、")}")
+        TvLocalStore.removeHistory(targets)
+        cachedCloudHistory = after
+        cloudHistorySyncedAt = SystemClock.elapsedRealtime()
+        TvLocalStore.mergeCloudHistory(after)
+        return true
+    }
+
+    suspend fun deleteHistory(ids: Collection<String>): Boolean =
+        withContext(Dispatchers.IO) { deleteHistoryBlocking(ids) }
+
     fun cloudHistory(): List<CloudProgress> = cachedCloudHistory
 
     fun favorites(): List<CloudFavorite> = cloud.favorites(credsOrThrow())

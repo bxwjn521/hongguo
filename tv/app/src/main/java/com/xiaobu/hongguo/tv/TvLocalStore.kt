@@ -72,6 +72,14 @@ object TvLocalStore {
     fun historyList(): List<LocalHistory> = history.sortedByDescending { it.updatedAt }
 
     @Synchronized
+    fun removeHistory(seriesIds: Collection<String>) {
+        val targets = seriesIds.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        if (targets.isEmpty()) return
+        val removed = history.removeAll { it.seriesId in targets }
+        if (removed) persistHistory()
+    }
+
+    @Synchronized
     fun mergeCloudHistory(items: List<CloudProgress>): Boolean {
         var changed = false
         for (item in items) {
@@ -95,12 +103,16 @@ object TvLocalStore {
             )
             changed = true
         }
-        if (changed) {
+        // 云端历史为账号历史最终依据：云端已删除且本机较早的记录同步移除（保留最近 60 秒刚写入、可能还在上传的记录）
+        val cloudIds = items.map { it.series.id }.toSet()
+        val cutoff = System.currentTimeMillis() - 60_000L
+        val removed = history.removeAll { it.seriesId !in cloudIds && it.updatedAt < cutoff }
+        if (changed || removed) {
             history.sortByDescending { it.updatedAt }
             while (history.size > 500) history.removeAt(history.lastIndex)
             persistHistory()
         }
-        return changed
+        return changed || removed
     }
 
     @Synchronized

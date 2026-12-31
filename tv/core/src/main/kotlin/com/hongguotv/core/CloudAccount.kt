@@ -120,6 +120,7 @@ class CloudAccountClient(private val http: OkHttpClient) {
         body: ByteArray? = null,
         gzip: Boolean = false,
         host: String = "api5-normal-sinfonlinea.fqnovel.com",
+        allowEmptyResponse: Boolean = false,
     ): JSONObject {
         val device =
             VendorConstants.device.toMutableMap().apply {
@@ -158,6 +159,7 @@ class CloudAccountClient(private val http: OkHttpClient) {
             val text = try {
                 cloudResponse(response)
             } catch (error: EmptyAccountResponseException) {
+                if (allowEmptyResponse) return@use JSONObject().put("code", 0)
                 // 只暴露固定阶段与传输结果，不携带请求地址、账号、Cookie 或设备身份。
                 val stage = when (path) {
                     "/reading/user/info/v1/" -> "账号资料"
@@ -190,6 +192,8 @@ class CloudAccountClient(private val http: OkHttpClient) {
     }
 
     fun history(credentials: AccountCredentials): List<CloudProgress> {
+        var recordsReadable = false
+        var progressReadable = false
         val fromRecords = runCatching {
             val raw =
                 json(
@@ -211,6 +215,7 @@ class CloudAccountClient(private val http: OkHttpClient) {
                 ?: raw.optJSONArray("data_list")
                 ?: raw.optJSONArray("video_data")
                 ?: return@runCatching emptyList()
+            recordsReadable = true
             parseHistoryRecords(rows)
         }.getOrDefault(emptyList())
         val fromProgress = runCatching {
@@ -220,13 +225,21 @@ class CloudAccountClient(private val http: OkHttpClient) {
                     "/reading/bookapi/read_progress/list/v1/",
                     mapOf("book_types" to "2", "limit" to "50"),
                 )
+            progressReadable = true
             val rows =
                 data.optJSONArray("video_data")
                     ?: data.optJSONObject("data")?.optJSONArray("video_data")
                     ?: return@runCatching emptyList()
             parseProgress(rows)
         }.getOrDefault(emptyList())
-        val progress = (fromRecords + fromProgress)
+        if (!recordsReadable && !progressReadable) {
+            throw IOException("云端历史暂时无法读取，请稍后重试")
+        }
+        // 官方删除观看记录只会从 read_history 软删除，read_progress 可能残留旧进度；
+        // read_history 可读时以它为准，仅在对应记录仍存在时用 read_progress 覆盖进度，避免已删记录复活。
+        val recordIds = fromRecords.map { it.series.id }.toSet()
+        val effectiveProgress = if (recordsReadable) fromProgress.filter { it.series.id in recordIds } else fromProgress
+        val progress = (fromRecords + effectiveProgress)
             .groupBy { it.series.id }
             .mapNotNull { (_, list) -> list.maxByOrNull { it.updatedAt } }
             .sortedByDescending { it.updatedAt }
@@ -529,6 +542,57 @@ class CloudAccountClient(private val http: OkHttpClient) {
                 .toString()
                 .toByteArray()
         json(credentials, "/reading/bookapi/read_progress/upload/v1/", body = body)
+    }
+
+    /**
+     * 真实删除红果云端观看历史（read_history/update 软删除），与 NAS/网页端共用同一协议。
+     * entries 提供已知的集数/进度信息；extraSeriesIds 为只有剧集编号的兜底条目。
+     */
+    fun deleteHistory(
+        credentials: AccountCredentials,
+        entries: List<CloudProgress>,
+        extraSeriesIds: Collection<String> = emptyList(),
+    ) {
+        val now = System.currentTimeMillis()
+        val rows = JSONArray()
+        val seen = mutableSetOf<String>()
+        fun addRow(seriesIdRaw: String, episodeIdRaw: String, vidIndex: Int, positionMs: Long, readMs: Long) {
+            val sid = seriesIdRaw.trim()
+            if (!sid.matches(Regex("[0-9]{1,30}")) || sid.none { it in '1'..'9' } || !seen.add(sid)) return
+            val vid = episodeIdRaw.trim().takeIf { it.matches(Regex("[0-9]{1,30}")) && it.any { ch -> ch in '1'..'9' } } ?: "0"
+            val playMs = positionMs.coerceAtLeast(0L)
+            rows.put(
+                JSONObject()
+                    .put("book_id", sid.toLongOrNull() ?: sid)
+                    .put("book_type", 2)
+                    .put("vid", vid.toLongOrNull() ?: vid)
+                    .put("vid_index", vidIndex.coerceAtLeast(0))
+                    .put("current_play_position", playMs)
+                    .put("player_accumulate_total_time", playMs)
+                    .put("read_timestamp_ms", readMs.takeIf { it > 0L } ?: now)
+                    .put("update_timestamp_ms", now)
+                    .put("is_delete", true)
+                    .put("use_soft_delete", true)
+            )
+        }
+        for (item in entries) {
+            addRow(
+                item.series.id,
+                item.episodeId,
+                if (item.episodeCount > 0 || item.episodeIndex >= 0) item.episodeIndex + 1 else 0,
+                item.position,
+                item.updatedAt,
+            )
+        }
+        for (id in extraSeriesIds) addRow(id, "0", 0, 0L, now)
+        if (rows.length() == 0) throw IOException("请选择要删除的历史记录")
+        val body = JSONObject().put("update_datas", rows).toString().toByteArray()
+        json(
+            credentials,
+            "/reading/bookapi/read_history/update/v1/",
+            body = body,
+            allowEmptyResponse = true,
+        )
     }
 
     /** 上传评论图片，返回 web_uri / 尺寸信息。 */

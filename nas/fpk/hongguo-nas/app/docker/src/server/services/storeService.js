@@ -628,6 +628,30 @@ class StoreService {
   }
 
   /** 仅清空指定身份桶的观看历史，保留收藏、搜索历史与偏好设置。 */
+  deleteHistory(seriesIds, identity = '') {
+    const list = Array.isArray(seriesIds) ? seriesIds : [seriesIds];
+    const ids = [...new Set(list
+      .map(value => String(value ?? '').trim())
+      .filter(value => /^\d{1,30}$/.test(value) && /[1-9]/.test(value)))];
+    if (!ids.length) throw Object.assign(new Error('剧集编号无效'), { status: 400 });
+    const targets = new Set(ids);
+    this.reloadDiskStateIfNeeded();
+    return this.mutate(state => {
+      const nextState = this.writeBucket(state, identity, bucket => {
+        const history = { ...(bucket.history || {}) };
+        let removed = 0;
+        for (const id of targets) {
+          if (Object.prototype.hasOwnProperty.call(history, id)) {
+            delete history[id];
+            removed += 1;
+          }
+        }
+        return removed ? { ...bucket, history } : bucket;
+      });
+      return { state: nextState, result: { success: true, deletedIds: ids } };
+    });
+  }
+
   clearHistoryForIdentity(identity = '') {
     this.reloadDiskStateIfNeeded();
     const bucket = this.readBucket(this.state, identity);

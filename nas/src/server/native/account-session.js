@@ -1947,13 +1947,14 @@ function createAccountService({
         ? new Set(snapshot.cloudHistoryRows.map(row => row.series_id))
         : new Set();
       const remainingIds = snapshot.historyReadable ? ids.filter(id => remainingSet.has(id)) : [];
-      const deletedIds = snapshot.historyComplete ? ids.filter(id => !remainingSet.has(id)) : [];
-      const confirmed = !writeError && snapshot.historyComplete && remainingIds.length === 0;
+      // 官方写接口返回成功即视为删除成功；只在回读结果中明确仍能看到目标记录时判失败。
+      // read_history 返回 has_more=true（历史较多时只返回部分窗口）不能直接判定删除失败，
+      // 否则实际已删除成功仍会误报“仅读取到部分云端观看记录，未确认删除”。
+      const deletedIds = remainingIds.length === 0 ? ids : [];
+      const confirmed = !writeError && remainingIds.length === 0;
       const fallbackError = remainingIds.length > 0
         ? '部分或全部云端观看记录未确认删除，请刷新后重试'
-        : !snapshot.historyComplete
-          ? '仅读取到部分云端观看记录，未确认删除，请刷新后重试'
-          : '删除云端观看记录结果未确认，请刷新后重试';
+        : '删除云端观看记录结果未确认，请刷新后重试';
       return {
         ...after,
         success: confirmed,

@@ -218,6 +218,23 @@ private fun PhoneApp(debugScreen: String? = null) {
     var returnScreen by remember { mutableStateOf<PhoneScreen>(PhoneScreen.Home) }
     var homeTab by remember { mutableStateOf(FeedTab.RECOMMEND) }
     var showSearch by remember { mutableStateOf(false) }
+    // 首页自动播放画布不可见时（打开搜索、切换其他标签/页面）暂停视频，返回首页后继续播放
+    var resumeOnCanvasHidden by remember { mutableStateOf(false) }
+    LaunchedEffect(screen, showSearch) {
+        if (screen is PhoneScreen.Player) {
+            resumeOnCanvasHidden = false
+            return@LaunchedEffect
+        }
+        val canvasVisible = screen is PhoneScreen.Home && !showSearch
+        if (canvasVisible) {
+            if (resumeOnCanvasHidden) {
+                resumeOnCanvasHidden = false
+                player.resumeFromBackground()
+            }
+        } else if (player.playContext == PlayContext.HOME) {
+            if (player.pauseForBackground()) resumeOnCanvasHidden = true
+        }
+    }
     var homeCommentsFor by remember { mutableStateOf<Series?>(null) }
     val homeCommentsOpen = homeCommentsFor != null
     var returnToSearch by remember { mutableStateOf(false) }
@@ -466,7 +483,7 @@ private fun PhoneApp(debugScreen: String? = null) {
     }
 
     fun switchMain(target: PhoneScreen) {
-        if (screen is PhoneScreen.Home && target !is PhoneScreen.Home) player.stop()
+        // 离开首页时仅暂停播放，返回首页后继续播放（由首页画布可见性逻辑处理）
         manualOrientation = null
         homeCommentsFor = null
         screen = target

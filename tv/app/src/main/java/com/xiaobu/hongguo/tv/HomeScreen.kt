@@ -325,10 +325,11 @@ fun HomeScreen(
         }
     }
 
-    // 打开搜索页/设置弹窗时暂停自动播放，关闭后恢复
-    val pauseAutoPlay = showSearch || showSettings || showUpdateDialog
-    LaunchedEffect(pauseAutoPlay, isAutoTab) {
-        if (pauseAutoPlay) {
+    // 首页自动播放画布不可见时（打开搜索/设置/登录/更新弹窗、切换到其他标签）暂停，恢复可见后继续播放
+    val queuedTab = tab
+    val canvasVisible = isAutoTab && !showSearch && !showSettings && !showUpdateDialog && !showLoginDialog && !showAccountDialog
+    LaunchedEffect(canvasVisible, queuedTab, isAutoTab) {
+        if (!canvasVisible) {
             runCatching { exoPlayer.pause() }
         } else if (isAutoTab) {
             runCatching {
@@ -389,7 +390,7 @@ fun HomeScreen(
                 onPlay = onCanvasPlay,
                 onRequestTopBarFocus = { focusCurrentTab() },
                 searchOpen = showSearch,
-                paused = showSearch || showSettings || showUpdateDialog
+                paused = !canvasVisible
             )
         } else {
             Column(Modifier.fillMaxSize()) {
@@ -1181,7 +1182,9 @@ private fun StaticPosterGrid(
     onReturnedToTop: (() -> Unit)? = null,
     showLoadingIndicator: Boolean = true,
     restoreSeriesId: String? = null,
-    onBeforeOpen: ((String, Int, Int) -> Unit)? = null
+    onBeforeOpen: ((String, Int, Int) -> Unit)? = null,
+    selectionMode: Boolean = false,
+    selectedIds: Set<String> = emptySet()
 ) {
     val gridState = remember { LazyGridState() }
     val itemFocus = remember { mutableMapOf<String, FocusRequester>() }
@@ -1223,6 +1226,7 @@ private fun StaticPosterGrid(
                 PosterCard(
                     drama = drama,
                     modifier = Modifier.focusRequester(fr),
+                    selected = selectionMode && drama.seriesId in selectedIds,
                     onClick = {
                         onBeforeOpen?.invoke(
                             drama.seriesId,
@@ -1266,6 +1270,7 @@ private fun GridBackToTopOnBack(gridState: LazyGridState, onReturnedToTop: (() -
 fun PosterCard(
     drama: Drama,
     modifier: Modifier = Modifier,
+    selected: Boolean = false,
     onClick: () -> Unit
 ) {
     val interaction = remember { MutableInteractionSource() }
@@ -1280,8 +1285,8 @@ fun PosterCard(
             .clip(CardShape)
             .background(if (focused) CardBgHover else CardBg)
             .border(
-                width = if (focused) 3.dp else 1.dp,
-                color = if (focused) Color.White else BorderColor,
+                width = if (focused || selected) 3.dp else 1.dp,
+                color = if (focused || selected) Color.White else BorderColor,
                 shape = CardShape
             )
             .clickable(
@@ -1333,6 +1338,18 @@ fun PosterCard(
                         .padding(horizontal = 6.dp, vertical = 3.dp)
                 ) {
                     Text("已看至第 ${drama.watchedIndex} 集", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+            if (selected) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(8.dp)
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(Accent)
+                        .padding(horizontal = 6.dp, vertical = 3.dp)
+                ) {
+                    Text("✓ 已选", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
         }
@@ -1393,6 +1410,15 @@ private fun MineTabContent(
     var loadingReservations by remember { mutableStateOf(false) }
     var reservationError by remember { mutableStateOf<String?>(null) }
     var reservationOnline by remember { mutableStateOf(restoreInfo?.reservationOnline ?: true) }
+    var historyReloadTick by remember { mutableStateOf(0) }
+    var historyManageMode by remember { mutableStateOf(false) }
+    var selectedHistoryIds by remember { mutableStateOf(setOf<String>()) }
+    var historyDeleting by remember { mutableStateOf(false) }
+    var historyActionError by remember { mutableStateOf<String?>(null) }
+    val historyManageFocus = remember { FocusRequester() }
+    val historySelectAllFocus = remember { FocusRequester() }
+    val historyDeleteFocus = remember { FocusRequester() }
+    val mineScope = rememberCoroutineScope()
     val clickHolder = remember { arrayOfNulls<PosterReturnInfo>(1) }
     val historyRestore = restoreInfo?.takeIf { it.mineSub == "HISTORY" }
     val favoriteRestore = restoreInfo?.takeIf { it.mineSub == "FAVORITE" }
@@ -1415,20 +1441,30 @@ private fun MineTabContent(
     val reservationOnlineFocus = remember { FocusRequester() }
     val reservationOfflineFocus = remember { FocusRequester() }
 
-    LaunchedEffect(signedIn) {
+    LaunchedEffect(signedIn, historyReloadTick) {
         loadingHistory = true
         error = null
         val localResult = runCatching { ApiClient.getHistory() }
         val localHistory = localResult.getOrNull().orEmpty()
         if (signedIn) {
-            // 已登录：先把本机历史迁移到账号，再读取云端历史，并和本机记录合并（同剧取更新时间较新的）
+            // 已登录：先读取云端历史（同时核对本机旧记录），再和本机记录合并（同剧取更新时间较新的）
             runCatching { ApiClient.syncLocalHistoryToAccount() }
             val cloudResult = runCatching { ApiClient.getAccountHistory() }
             val cloudHistory = cloudResult.getOrNull()
             if (cloudHistory != null) {
+                // 云端历史为准：已在本机但云端已删除的旧记录不再显示（保留最近 60 秒刚写入的本地记录）
+                val refreshedLocal = runCatching { ApiClient.getHistory() }.getOrNull().orEmpty()
+                val cloudIds = cloudHistory.map { it.seriesId }.toSet()
+                val cutoff = System.currentTimeMillis() - 60_000L
                 val merged = LinkedHashMap<String, Drama>()
-                for (item in cloudHistory + localHistory) {
+                for (item in cloudHistory) {
                     if (item.seriesId.isBlank()) continue
+                    val prev = merged[item.seriesId]
+                    if (prev == null || item.updatedAt > prev.updatedAt) merged[item.seriesId] = item
+                }
+                for (item in refreshedLocal) {
+                    if (item.seriesId.isBlank()) continue
+                    if (item.seriesId !in cloudIds && item.updatedAt < cutoff) continue
                     val prev = merged[item.seriesId]
                     if (prev == null || item.updatedAt > prev.updatedAt) merged[item.seriesId] = item
                 }
@@ -1445,6 +1481,14 @@ private fun MineTabContent(
                 .onFailure { error = it.message; history = emptyList() }
         }
         loadingHistory = false
+    }
+
+    LaunchedEffect(sub) {
+        if (sub != MineSubTab.HISTORY) {
+            historyManageMode = false
+            selectedHistoryIds = emptySet()
+            historyActionError = null
+        }
     }
 
     LaunchedEffect(sub, signedIn, reservationOnline) {
@@ -1516,6 +1560,86 @@ private fun MineTabContent(
                 Spacer(Modifier.width(8.dp))
             }
         }
+        if (sub == MineSubTab.HISTORY && history.isNotEmpty()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 6.dp),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                fun focusHistoryTab() {
+                    runCatching { subTabFocusRequesters[MineSubTab.HISTORY]?.requestFocus() }
+                }
+                SubChip(
+                    label = if (historyManageMode) "完成" else "管理历史",
+                    selected = historyManageMode,
+                    modifier = Modifier.focusRequester(historyManageFocus),
+                    onUp = { focusHistoryTab() },
+                    onLeftEdge = { if (historyManageMode) runCatching { historyDeleteFocus.requestFocus() } },
+                    onRightEdge = { runCatching { (if (historyManageMode) historySelectAllFocus else historyManageFocus).requestFocus() } },
+                    onClick = {
+                        if (!historyDeleting) {
+                            historyActionError = null
+                            historyManageMode = !historyManageMode
+                            selectedHistoryIds = emptySet()
+                        }
+                    }
+                )
+                if (historyManageMode) {
+                    Spacer(Modifier.width(8.dp))
+                    val allSelected = history.isNotEmpty() && selectedHistoryIds.size == history.size
+                    SubChip(
+                        label = "全选",
+                        selected = allSelected,
+                        modifier = Modifier.focusRequester(historySelectAllFocus),
+                        onUp = { focusHistoryTab() },
+                        onLeftEdge = { runCatching { historyManageFocus.requestFocus() } },
+                        onRightEdge = { runCatching { historyDeleteFocus.requestFocus() } },
+                        onClick = {
+                            if (!historyDeleting) {
+                                selectedHistoryIds = if (allSelected) emptySet() else history.map { it.seriesId }.toSet()
+                            }
+                        }
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    SubChip(
+                        label = if (historyDeleting) "删除中…" else "删除选中 (${selectedHistoryIds.size})",
+                        selected = false,
+                        modifier = Modifier.focusRequester(historyDeleteFocus),
+                        onUp = { focusHistoryTab() },
+                        onLeftEdge = { runCatching { historySelectAllFocus.requestFocus() } },
+                        onRightEdge = { runCatching { historyManageFocus.requestFocus() } },
+                        onClick = {
+                            if (historyDeleting || selectedHistoryIds.isEmpty()) return@SubChip
+                            val ids = selectedHistoryIds
+                            historyDeleting = true
+                            historyActionError = null
+                            mineScope.launch {
+                                val result = runCatching { ApiClient.deleteHistory(ids) }
+                                historyDeleting = false
+                                result.onSuccess {
+                                    selectedHistoryIds = emptySet()
+                                    historyManageMode = false
+                                    historyReloadTick++
+                                }.onFailure { err ->
+                                    historyActionError = err.message ?: "删除历史失败，请稍后重试"
+                                }
+                            }
+                        }
+                    )
+                }
+            }
+            if (!historyActionError.isNullOrBlank()) {
+                Text(
+                    historyActionError.orEmpty(),
+                    color = Color(0xFFFF98A9),
+                    fontSize = 14.sp,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp)
+                )
+            }
+        }
         if (sub == MineSubTab.RESERVATION && signedIn) {
             Row(
                 modifier = Modifier
@@ -1554,10 +1678,22 @@ private fun MineTabContent(
                     loading = loadingHistory,
                     error = error,
                     emptyText = "暂无观看历史",
-                    onOpenDetail = { drama -> handleMineOpen(drama) },
+                    onOpenDetail = { drama ->
+                        if (historyManageMode) {
+                            selectedHistoryIds = if (drama.seriesId in selectedHistoryIds) {
+                                selectedHistoryIds - drama.seriesId
+                            } else {
+                                selectedHistoryIds + drama.seriesId
+                            }
+                        } else {
+                            handleMineOpen(drama)
+                        }
+                    },
                     onReturnedToTop = { runCatching { subTabFocusRequesters[sub]?.requestFocus() } },
                     showLoadingIndicator = false,
                     restoreSeriesId = historyRestore?.seriesId,
+                    selectionMode = historyManageMode,
+                    selectedIds = selectedHistoryIds,
                     onBeforeOpen = { seriesId, scrollIndex, scrollOffset ->
                         clickHolder[0] = makeMineReturnInfo(seriesId, scrollIndex, scrollOffset)
                     }

@@ -1105,6 +1105,10 @@ object ApiClient {
         true
     }
 
+    suspend fun deleteHistory(ids: Collection<String>): Boolean = runBlockingIo {
+        TVAccountManager.deleteHistoryBlocking(ids)
+    }
+
     suspend fun getHistory(): List<Drama> =
         TvLocalStore.historyList().map { h ->
             Drama(

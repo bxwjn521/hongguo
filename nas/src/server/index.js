@@ -1510,6 +1510,53 @@ app.post('/api/account/progress', async (req, res) => {
   }
 });
 
+app.post('/api/account/history/delete', async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  try {
+    const token = accountToken(req);
+    if (!token) return res.status(401).json({ success: false, error: '请先登录红果账号' });
+    const raw = req.body?.series_ids ?? req.body?.seriesIds ?? req.body?.ids ?? [];
+    const ids = [...new Set((Array.isArray(raw) ? raw : [raw])
+      .map(value => String(value ?? '').trim())
+      .filter(value => /^\d{1,30}$/.test(value) && /[1-9]/.test(value)))].slice(0, 50);
+    if (!ids.length) return res.status(400).json({ success: false, error: '请选择要删除的历史记录' });
+    const service = accountService.getAccountService(token);
+    const result = await service.deleteHistory(ids);
+    if (!result?.success) {
+      return res.status(400).json({
+        success: false,
+        error: result?.error || '删除云端观看记录失败，请稍后重试',
+        remainingIds: Array.isArray(result?.remainingIds) ? result.remainingIds : [],
+      });
+    }
+    const identity = requestIdentity(req);
+    await storeService.deleteHistory(ids, identity);
+    const accountId = accountService.getAccountId(token);
+    if (accountId) cloudProgressHistoryCache.delete(accountId);
+    res.json({
+      success: true,
+      deletedIds: Array.isArray(result?.deletedIds) && result.deletedIds.length ? result.deletedIds : ids,
+      remainingIds: Array.isArray(result?.remainingIds) ? result.remainingIds : [],
+    });
+  } catch (err) {
+    sendAuthError(res, err);
+  }
+});
+
+app.post('/api/history/delete', async (req, res) => {
+  try {
+    const raw = req.body?.series_ids ?? req.body?.seriesIds ?? req.body?.ids ?? [];
+    const ids = [...new Set((Array.isArray(raw) ? raw : [raw])
+      .map(value => String(value ?? '').trim())
+      .filter(value => /^\d{1,30}$/.test(value) && /[1-9]/.test(value)))].slice(0, 50);
+    if (!ids.length) return res.status(400).json({ success: false, error: '请选择要删除的历史记录' });
+    const result = await storeService.deleteHistory(ids, requestIdentity(req));
+    res.json({ success: true, deletedIds: result?.deletedIds || ids });
+  } catch (err) {
+    sendApiError(res, err);
+  }
+});
+
 app.post('/api/account/history/sync-local', async (req, res) => {
   res.set('Cache-Control', 'no-store');
   try {

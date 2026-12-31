@@ -229,6 +229,10 @@ object LocalStore {
     /** 合并云端历史（只在新于本机记录时覆盖）；用于跨端续播前刷新最新进度。 */
     fun mergeCloudHistory(historyIn: List<com.hongguotv.core.CloudProgress>) {
         mergeCloudHistoryInternal(historyIn)
+        // 云端历史是账号历史的最终依据：云端已删除且本机较早的记录同步移除（保留最近 60 秒刚写入、可能还在上传的记录）
+        val cloudIds = historyIn.map { it.series.id }.toSet()
+        val cutoff = System.currentTimeMillis() - 60_000L
+        history.removeAll { it.series.id !in cloudIds && it.addedAt < cutoff && it.series.id !in deletedHistoryIds }
         save()
     }
 

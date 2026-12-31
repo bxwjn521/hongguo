@@ -450,6 +450,7 @@ const app = createApp({
     const reservedSeriesIds = ref(new Set());
     const reservationBusyId = ref('');
     const favoriteBusyId = ref('');
+    const historyBusyId = ref('');
     const reservationOnline = ref(true); // true=已上线（默认），false=未上线
     const isCheckingSeasons = ref(false);
     const seriesBaseTitle = ref('');
@@ -1633,25 +1634,34 @@ const app = createApp({
       }
     }
 
-    let settingsPopupWasPlaying = false;
-    function pausePlaybackForSettingsPopup() {
-      settingsPopupWasPlaying = false;
-      try {
-        if (videoEl.value && typeof videoEl.value.pause === 'function' && !videoEl.value.paused) {
-          settingsPopupWasPlaying = true;
-          videoEl.value.pause();
-        }
-      } catch (_) {}
-    }
-    function resumePlaybackAfterSettingsPopup() {
-      const shouldResume = settingsPopupWasPlaying;
-      settingsPopupWasPlaying = false;
+    const playbackPauseReasons = new Set();
+    let overlayPausedVideoWasPlaying = false;
+    function applyPlaybackPauseState(reason, shouldPause) {
+      if (shouldPause) playbackPauseReasons.add(reason);
+      else playbackPauseReasons.delete(reason);
+      if (playbackPauseReasons.size > 0) {
+        try {
+          if (videoEl.value && typeof videoEl.value.pause === 'function' && !videoEl.value.paused) {
+            overlayPausedVideoWasPlaying = true;
+            videoEl.value.pause();
+          }
+        } catch (_) {}
+        return;
+      }
+      const shouldResume = overlayPausedVideoWasPlaying;
+      overlayPausedVideoWasPlaying = false;
       if (!shouldResume) return;
       if (viewMode.value !== 'theater' || videoErrorMessage.value || !videoEl.value) return;
       try {
         const result = videoEl.value.play();
         if (result && typeof result.catch === 'function') result.catch(() => {});
       } catch (_) {}
+    }
+    function pausePlaybackForSettingsPopup() {
+      applyPlaybackPauseState('settingsPopup', true);
+    }
+    function resumePlaybackAfterSettingsPopup() {
+      applyPlaybackPauseState('settingsPopup', false);
     }
 
     function openDeviceModal() {
@@ -5092,6 +5102,38 @@ const app = createApp({
       }
     }
 
+    async function deleteHistoryItem(drama) {
+      const id = drama?.series_id ? String(drama.series_id) : '';
+      if (!id || historyBusyId.value) return;
+      historyBusyId.value = id;
+      try {
+        const endpoint = account.value ? '/api/account/history/delete' : '/api/history/delete';
+        const res = await fetch(endpoint, {
+          method: 'POST',
+          headers: accountAuthHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({ series_ids: [id] }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || data?.success === false) throw new Error(data?.error || '删除历史失败');
+        if (account.value && hasAccountHistoryCache()) {
+          const items = accountHistoryCache.items.filter(item => String(item.series_id) !== id);
+          accountHistoryCache = {
+            ...accountHistoryCache,
+            items,
+            map: new Map(items.map(item => [String(item.series_id), item])),
+          };
+        }
+        catalogBuffer = catalogBuffer.filter(item => String(item?.series_id) !== id);
+        syncPosterVisible();
+        notify('已删除历史记录');
+        if (!currentDramas.value.length && hasMore.value) loadCatalog();
+      } catch (err) {
+        notify(err.message || '删除历史失败，请稍后重试');
+      } finally {
+        historyBusyId.value = '';
+      }
+    }
+
     async function cancelFavoriteItem(drama) {
       if (!account.value) {
         notify('请先登录红果账号');
@@ -6930,6 +6972,26 @@ const app = createApp({
       keepPlayerFocus();
     }
 
+    // 画布被搜索面板、设置菜单、登录/设备/说明等弹窗遮挡时暂停视频，关闭恢复后继续播放
+    const overlayPauseActive = computed(() => Boolean(
+      showSearchInput.value ||
+      showAppMenu.value ||
+      showAccountModal.value ||
+      showDeviceModal.value ||
+      showAboutModal.value ||
+      showDisclaimerModal.value ||
+      showShortcutsModal.value ||
+      showSoftwareUpdateModal.value ||
+      showDownloadModal.value ||
+      showDramaDetailModal.value ||
+      showSeasonsModal.value ||
+      activeActor.value ||
+      activeActorDetail.value
+    ));
+    watch(overlayPauseActive, active => {
+      applyPlaybackPauseState('overlay', active);
+    }, { immediate: true });
+
     onMounted(() => {
       fetchDeviceInfo();
       restoreAccount();
@@ -7182,7 +7244,7 @@ const app = createApp({
       closeDramaDetail,
       openActorFromDrama,
       onDramaModalKeydown,
-      relatedSeasons, reservedSeriesIds, reservationBusyId, favoriteBusyId, reservationOnline, switchReservationOnline, toggleReservation, handlePosterCardClick, cancelReservationItem, cancelFavoriteItem, reservationPublishLabel, reservationPublishTitle,
+      relatedSeasons, reservedSeriesIds, reservationBusyId, favoriteBusyId, historyBusyId, reservationOnline, switchReservationOnline, toggleReservation, handlePosterCardClick, cancelReservationItem, cancelFavoriteItem, deleteHistoryItem, reservationPublishLabel, reservationPublishTitle,
       loadAccountFavorites, loadAccountHistory, getAccountHistoryEntry, syncAccountProgress, saveProgressNow,
       isCheckingSeasons,
       seriesBaseTitle,
