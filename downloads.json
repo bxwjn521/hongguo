@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "updatedAt": "2026-12-30T11:46:52Z",
+  "updatedAt": "2026-12-31T13:51:14Z",
   "platforms": {
     "tv": {
       "label": "TV端",
@@ -15,14 +15,14 @@
     },
     "phone": {
       "label": "手机端",
-      "version": "0.1.8",
-      "versionCode": 9,
-      "tag": "phone-v0.1.8",
-      "apkName": "Hongguo-Phone-v0.1.8.apk",
-      "apkUrl": "https://github.com/bxwjn521/hongguo/releases/download/phone-v0.1.8/Hongguo-Phone-v0.1.8.apk",
-      "sha256": "3a99600a76927abd3494e8e4de59a3aeb84b00281f7ef83b628f10d443b967bd",
-      "notes": "红果 手机端 v0.1.8 更新内容：\n1. 移除播放页自定义右滑返回手势及横屏右滑退出横屏手势，返回仅走系统手势与返回按键。\n2. 包含 0.1.7 全部功能：选集已播放灰显等。",
-      "publishedAt": "2026-12-30T11:46:52Z"
+      "version": "0.1.9",
+      "versionCode": 10,
+      "tag": "phone-v0.1.9",
+      "apkName": "Hongguo-Phone-v0.1.9.apk",
+      "apkUrl": "https://github.com/bxwjn521/hongguo/releases/download/phone-v0.1.9/Hongguo-Phone-v0.1.9.apk",
+      "sha256": "9542c8d74feff2a93537d3c519961e13a54a083c6de4e6981128bed9c80656fa",
+      "notes": "红果 手机端 v0.1.9 更新内容：\n1. 新增番茄书城、分类、榜单、搜索与番茄原著阅读，支持番茄账号登录和阅读历史。\n2. 新增推荐流来源切换（红果无限流 / 番茄无限流），按登录状态灰显对应选项。\n3. 打开短剧与书籍即上报历史记录（回复定位评论除外），历史记录支持长按批量删除与海报补齐。\n4. 更换手机应用图标及开屏番茄图标，调整首页顶部栏目位置。\n5. 启动后后台异步预热书城、书架、剧集榜单与筛选数据，不阻塞首页推荐短剧默认自动播放。\n6. 番茄未登录时统一提示先登录，不可切换书城/书架或打开原著。",
+      "publishedAt": "2026-12-31T13:51:14Z"
     },
     "tablet": {
       "label": "平板端",
