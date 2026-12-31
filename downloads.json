@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "updatedAt": "2026-12-31T17:12:40Z",
+  "updatedAt": "2026-12-31T17:23:32Z",
   "platforms": {
     "tv": {
       "label": "TV端",
@@ -15,14 +15,14 @@
     },
     "phone": {
       "label": "手机端",
-      "version": "0.1.13",
-      "versionCode": 14,
-      "tag": "phone-v0.1.13",
-      "apkName": "Hongguo-Phone-v0.1.13.apk",
-      "apkUrl": "https://github.com/bxwjn521/hongguo/releases/download/phone-v0.1.13/Hongguo-Phone-v0.1.13.apk",
-      "sha256": "b4d296a46cf652041631e5cc4a3fd09da231752a6faef1dace214145926afca9",
-      "notes": "红果 手机端 v0.1.13 更新内容：\n1. 删除历史改为真实删除红果官方云端历史，先删云端并回读确认成功后才移除本机记录；其他端刷新后同步移除，不再被云端拉回。\n2. 历史页支持滑到顶部继续滑动刷新云端历史。\n3. 首页自动播放画布不可见时（打开搜索、切换其他标签）自动暂停，返回后继续播放。",
-      "publishedAt": "2026-12-31T17:12:37Z"
+      "version": "0.1.14",
+      "versionCode": 15,
+      "tag": "phone-v0.1.14",
+      "apkName": "Hongguo-Phone-v0.1.14.apk",
+      "apkUrl": "https://github.com/bxwjn521/hongguo/releases/download/phone-v0.1.14/Hongguo-Phone-v0.1.14.apk",
+      "sha256": "3e18c74b931cebae3e350bd6b9f66fd2b95b6732cd2493060e9bc61cfaa25cd8",
+      "notes": "红果 手机端 v0.1.14 更新内容：\n1. 原著详情页统计行新增“总字数”元素（位于第 2 个位置）：上方显示总字数（如 52.3万字），下方显示连续更新 n 天/完结/断更。\n2. 原有“读到 n 章/尚未阅读 · 共 N 章”“阅读过”“已加入书架”统计保持原样。",
+      "publishedAt": "2026-12-31T17:23:32Z"
     },
     "tablet": {
       "label": "平板端",
