@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "updatedAt": "2026-12-31T15:06:32Z",
+  "updatedAt": "2026-12-31T15:27:47Z",
   "platforms": {
     "tv": {
       "label": "TV端",
@@ -15,25 +15,25 @@
     },
     "phone": {
       "label": "手机端",
-      "version": "0.1.10",
-      "versionCode": 11,
-      "tag": "phone-v0.1.10",
-      "apkName": "Hongguo-Phone-v0.1.10.apk",
-      "apkUrl": "https://github.com/bxwjn521/hongguo/releases/download/phone-v0.1.10/Hongguo-Phone-v0.1.10.apk",
-      "sha256": "05459b2a1b43b8042b2e0d0aa9375ef1c3d8e5c9f79a899578d19e777b6e13ce",
-      "notes": "红果 手机端 v0.1.10 更新内容：\n1. 新增本机真实已看集合，选集按真实看过的集数灰显（未连接 NAS 也可本地记录）；打开一集即计入，首页自动起播不计入；旧历史只把当前续播集视为已看。\n2. 设置新增“多端同步”，支持填写 NAS 地址（HTTP/HTTPS、公网地址、端口可留空），连接检查成功并完成同步后才保存；同红果账号多端共享已看集合并自动合并未登录期间记录。\n3. 支持 NAS 公网入口随机端口变化后自动跟随最新跳转地址重试。\n4. 新增 NAS 在线设备上报（设备串号、设备名、平台、红果昵称和当前播放信息）。\n5. 删除或清空观看历史不会删除已看集合。",
-      "publishedAt": "2026-12-31T15:06:32Z"
+      "version": "0.1.11",
+      "versionCode": 12,
+      "tag": "phone-v0.1.11",
+      "apkName": "Hongguo-Phone-v0.1.11.apk",
+      "apkUrl": "https://github.com/bxwjn521/hongguo/releases/download/phone-v0.1.11/Hongguo-Phone-v0.1.11.apk",
+      "sha256": "88be6a09344f45afa718411622468f346b64fea6b1aaee4eff60e70850988bb6",
+      "notes": "红果 手机端 v0.1.11 更新内容：\n1. 修复播放页打开选集、相关剧集、评论等弹窗缩放画布时，进度条跑到画布中央的问题，改为固定显示在画布下方。\n2. 画布缩放与进度条定位统一按实际根布局尺寸计算，兼容不同分辨率、DPI 及系统栏/刘海屏机型。",
+      "publishedAt": "2026-12-31T15:27:47Z"
     },
     "tablet": {
       "label": "平板端",
-      "version": "0.1.9",
-      "versionCode": 10,
-      "tag": "tablet-v0.1.9",
-      "apkName": "Hongguo-Tablet-v0.1.9.apk",
-      "apkUrl": "https://github.com/bxwjn521/hongguo/releases/download/tablet-v0.1.9/Hongguo-Tablet-v0.1.9.apk",
-      "sha256": "9844addb6e23152f2b02d3edea93d7dadb505e2f13b670a08e699487f2b4d579",
-      "notes": "红果 平板端 v0.1.9 更新内容：\n1. 新增本机真实已看集合，选集按真实看过的集数灰显（未连接 NAS 也可本地记录）；打开一集即计入，首页自动起播不计入；旧历史只把当前续播集视为已看。\n2. 设置新增“多端同步”，支持填写 NAS 地址（HTTP/HTTPS、公网地址、端口可留空），连接检查成功并完成同步后才保存；同红果账号多端共享已看集合并自动合并未登录期间记录。\n3. 支持 NAS 公网入口随机端口变化后自动跟随最新跳转地址重试。\n4. 新增 NAS 在线设备上报（设备串号、设备名、平台、红果昵称和当前播放信息）。\n5. 删除或清空观看历史不会删除已看集合；更新平板端应用图标。",
-      "publishedAt": "2026-12-31T15:06:32Z"
+      "version": "0.1.10",
+      "versionCode": 11,
+      "tag": "tablet-v0.1.10",
+      "apkName": "Hongguo-Tablet-v0.1.10.apk",
+      "apkUrl": "https://github.com/bxwjn521/hongguo/releases/download/tablet-v0.1.10/Hongguo-Tablet-v0.1.10.apk",
+      "sha256": "46bd4b14d9ab1b915928eade8c40b4d958e7feed9ec4fea48810632e2a53a226",
+      "notes": "红果 平板端 v0.1.10 更新内容：\n1. 修复播放页打开选集、相关剧集、评论等弹窗缩放画布时，进度条跑到画布中央的问题，改为固定显示在画布下方。\n2. 画布缩放与进度条定位统一按实际根布局尺寸计算，兼容不同分辨率、DPI 及系统栏机型。",
+      "publishedAt": "2026-12-31T15:27:47Z"
     }
   }
 }
