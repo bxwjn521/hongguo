@@ -337,14 +337,34 @@ fun PlayerScreen(
 
     var currentDetail by remember { mutableStateOf(detail) }
     var currentEpisodeIndex by remember { mutableIntStateOf(initialEpisodeIndex) }
-    var watchedThroughEpisode by remember(currentDetail.seriesId) {
-        mutableIntStateOf(maxOf(detail.savedEpisodeIndex, initialEpisodeIndex))
-    }
-    LaunchedEffect(currentEpisodeIndex) {
-        if (currentEpisodeIndex > watchedThroughEpisode) watchedThroughEpisode = currentEpisodeIndex
+    // 真实已看集合（1 基集数）；来自 NAS 当前账号集合，打开/切换到某集即加入
+    val watchedIndexesState = remember(currentDetail.seriesId) {
+        mutableStateOf(currentDetail.savedWatchedIndexes + currentEpisodeIndex)
     }
     val episode = currentDetail.episodes.firstOrNull { it.index == currentEpisodeIndex }
         ?: currentDetail.episodes.firstOrNull()
+    LaunchedEffect(currentDetail.seriesId, currentEpisodeIndex) {
+        if (currentEpisodeIndex > 0 && currentEpisodeIndex !in watchedIndexesState.value) {
+            val nextWatched = watchedIndexesState.value + currentEpisodeIndex
+            watchedIndexesState.value = nextWatched
+            val ep = currentDetail.episodes.firstOrNull { it.index == currentEpisodeIndex }
+            if (ep != null) {
+                runCatching {
+                    ApiClient.saveProgress(
+                        seriesId = currentDetail.seriesId,
+                        seriesTitle = currentDetail.title,
+                        cover = currentDetail.cover,
+                        episodeIndex = ep.index,
+                        vid = ep.vid,
+                        positionSec = 0.0,
+                        durationSec = 0.0,
+                        episodeCount = currentDetail.total,
+                        watchedIndexes = nextWatched
+                    )
+                }
+            }
+        }
+    }
 
     var favoriteIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var favoriteBusy by remember { mutableStateOf(false) }
@@ -1191,6 +1211,11 @@ fun PlayerScreen(
         while (true) {
             val positionSec = exoPlayer.currentPosition.coerceAtLeast(0L).toDouble() / 1000.0
             val durationSec = exoPlayer.duration.takeIf { it > 0L }?.toDouble()?.div(1000.0) ?: 0.0
+            val watchedForSave = if (detailNow.seriesId == currentDetail.seriesId) {
+                watchedIndexesState.value.toList()
+            } else {
+                null
+            }
             runCatching {
                 ApiClient.saveProgress(
                     seriesId = detailNow.seriesId,
@@ -1200,7 +1225,8 @@ fun PlayerScreen(
                     vid = episode.vid,
                     positionSec = positionSec,
                     durationSec = durationSec,
-                    episodeCount = detailNow.total
+                    episodeCount = detailNow.total,
+                    watchedIndexes = watchedForSave
                 )
             }
             ApiClient.reportPresence(
@@ -2288,7 +2314,7 @@ fun PlayerScreen(
                                             EpisodeButton(
                                                 label = "${ep.index}",
                                                 selected = ep.index == currentEpisodeIndex,
-                                                watched = ep.index <= maxOf(watchedThroughEpisode, currentDetail.savedEpisodeIndex, currentEpisodeIndex),
+                                                watched = ep.index in watchedIndexesState.value,
                                                 modifier = Modifier
                                                     .weight(1f)
                                                     .fillMaxHeight()

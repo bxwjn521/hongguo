@@ -221,7 +221,7 @@ fun DetailScreen(
                                     EpisodeButton(
                                         index = ep.index,
                                         selected = ep.index == selectedEpisode,
-                                        watched = ep.index <= data.savedEpisodeIndex,
+                                        watched = ep.index in data.savedWatchedIndexes,
                                         onClick = { onPlay(data, ep.index) }
                                     )
                                 }

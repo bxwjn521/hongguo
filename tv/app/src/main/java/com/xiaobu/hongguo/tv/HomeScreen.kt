@@ -1680,8 +1680,8 @@ private fun RankingsTabContent(
     onUpToTab: () -> Unit
 ) {
     var meta by remember { mutableStateOf<RankingMeta?>(null) }
-    var group by remember { mutableStateOf(restoreInfo?.rankGroup?.ifBlank { "all" } ?: "all") }
-    var board by remember { mutableStateOf(restoreInfo?.rankBoard?.ifBlank { "ranklist_hot_play_sc" } ?: "ranklist_hot_play_sc") }
+    var group by remember { mutableStateOf(restoreInfo?.rankGroup.orEmpty()) }
+    var board by remember { mutableStateOf(restoreInfo?.rankBoard.orEmpty()) }
     var gender by remember { mutableStateOf(restoreInfo?.rankGender.orEmpty()) }
     val pendingRankReturn = remember { arrayOfNulls<PosterReturnInfo>(1) }
     var metaError by remember { mutableStateOf<String?>(null) }
@@ -1700,6 +1700,18 @@ private fun RankingsTabContent(
             .onFailure { metaError = it.message }
     }
 
+    LaunchedEffect(meta) {
+        val m = meta ?: return@LaunchedEffect
+        val firstGroup = m.groups.firstOrNull { it.id == group } ?: m.groups.firstOrNull() ?: return@LaunchedEffect
+        if (group != firstGroup.id) group = firstGroup.id
+        val firstBoard = firstGroup.boards.firstOrNull { it.id == board } ?: firstGroup.boards.firstOrNull()
+        val firstBoardId = firstBoard?.id.orEmpty()
+        if (board != firstBoardId) board = firstBoardId
+        val firstGender = firstBoard?.genders?.firstOrNull { it.id == gender }?.id
+            ?: firstBoard?.genders?.firstOrNull()?.id.orEmpty()
+        if (gender != firstGender) gender = firstGender
+    }
+
     val metaLoading = meta == null && metaError == null
     val anyLoading = metaLoading || gridLoading
     LaunchedEffect(anyLoading) {
@@ -1707,7 +1719,6 @@ private fun RankingsTabContent(
     }
 
     val currentGroup = meta?.groups?.firstOrNull { it.id == group }
-        ?: meta?.groups?.firstOrNull { it.id == "all" }
         ?: meta?.groups?.firstOrNull()
     val currentBoard = currentGroup?.boards?.firstOrNull { it.id == board }
         ?: currentGroup?.boards?.firstOrNull()
@@ -1753,9 +1764,9 @@ private fun RankingsTabContent(
                         },
                         onClick = {
                             group = g.id
-                            val nextBoard = g.boards.firstOrNull { it.id == "ranklist_hot_play_sc" } ?: g.boards.firstOrNull()
+                            val nextBoard = g.boards.firstOrNull()
                             board = nextBoard?.id.orEmpty()
-                            gender = ""
+                            gender = nextBoard?.genders?.firstOrNull()?.id.orEmpty()
                         }
                     )
                 }
@@ -1796,7 +1807,7 @@ private fun RankingsTabContent(
                             } else {
                                 null
                             },
-                            onClick = { board = b.id; gender = "" }
+                            onClick = { board = b.id; gender = b.genders.firstOrNull()?.id.orEmpty() }
                         )
                     }
                 }
@@ -2348,14 +2359,34 @@ private fun FiltersTabContent(
     fun queryMap(map: Map<String, Set<String>>): Map<String, List<String>> =
         map.mapValues { (_, values) -> values.toList() }
 
+    fun ensureFilterDefaults(current: Map<String, Set<String>>, selectorRows: List<SelectorRow>): Map<String, Set<String>> {
+        var next = current
+        for (row in selectorRows) {
+            val showsAll = row.type != "sort" && row.label != "推荐"
+            if (!showsAll && next[row.type].isNullOrEmpty() && row.items.isNotEmpty()) {
+                next = next + (row.type to setOf(row.items.first().id))
+            }
+        }
+        return next
+    }
+
     LaunchedEffect(Unit) {
         loading = true
         try {
             val first = ApiClient.getFilterPage(queryMap(selections), 1)
             rows = first.rows
-            results = first.results
-            page = 1
-            hasMore = first.hasMore
+            val seeded = ensureFilterDefaults(selections, first.rows)
+            if (seeded != selections) {
+                selections = seeded
+                val second = ApiClient.getFilterPage(queryMap(seeded), 1)
+                results = second.results
+                page = 1
+                hasMore = second.hasMore
+            } else {
+                results = first.results
+                page = 1
+                hasMore = first.hasMore
+            }
             error = null
         } catch (e: Exception) {
             error = e.message ?: "筛选加载失败"
@@ -2423,7 +2454,7 @@ private fun FiltersTabContent(
         } else {
             if (updated[type]?.contains(id) == true) updated.remove(type) else updated[type] = setOf(id)
         }
-        selections = updated
+        selections = ensureFilterDefaults(updated, rows)
         reload()
     }
 

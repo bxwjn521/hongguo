@@ -189,6 +189,10 @@ private fun AppRoot() {
         screen = AppScreen.Connect
     }
 
+    LaunchedEffect(account) {
+        ApiClient.setAccountNickname(account?.nickname.orEmpty())
+    }
+
     // 进入主页时恢复已保存的账号登录态
     LaunchedEffect(screen) {
         if (screen == AppScreen.Home) {

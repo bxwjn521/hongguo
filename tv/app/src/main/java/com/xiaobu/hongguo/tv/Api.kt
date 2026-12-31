@@ -45,6 +45,7 @@ data class SeriesDetail(
     val episodes: List<Episode>,
     val savedEpisodeIndex: Int = 0,
     val savedPositionSec: Double = 0.0,
+    val savedWatchedIndexes: Set<Int> = emptySet(),
     val likeCount: Long = 0L,
     val favoriteCount: Long = 0L
 )
@@ -201,6 +202,9 @@ object ApiClient {
     private var accountToken: String = ""
 
     @Volatile
+    private var accountNickname: String = ""
+
+    @Volatile
     private var cachedPrefetchNext: Int? = null
 
     private val prefetchScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -217,12 +221,17 @@ object ApiClient {
         accountToken = token.trim()
     }
 
+    fun setAccountNickname(nickname: String) {
+        accountNickname = nickname.trim()
+    }
+
     fun hasAccountToken(): Boolean = accountToken.isNotBlank()
 
     private fun okhttp3.Request.Builder.withClientHeaders(): okhttp3.Request.Builder {
         if (deviceId.isNotBlank()) header("X-Device-Id", deviceId)
         if (deviceName.isNotBlank()) header("X-Device-Name", encodeUrl(deviceName))
         header("X-Client-Type", "android")
+        if (accountNickname.isNotBlank()) header("X-User-Nickname", encodeUrl(accountNickname))
         if (accountToken.isNotBlank()) header("Authorization", "Bearer $accountToken")
         return this
     }
@@ -823,6 +832,13 @@ object ApiClient {
         }
         episodes.sortBy { it.index }
         val progress = json.optJSONObject("saved_progress")
+        val watchedSet = mutableSetOf<Int>()
+        progress?.optJSONArray("watched_indexes")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val value = arr.optInt(i, 0)
+                if (value > 0) watchedSet.add(value)
+            }
+        }
         val social = json.optJSONObject("social_info")
         val likeCount = optLongFlexible(social?.opt("like_count") ?: json.opt("like_count"))
         val favoriteCount = optLongFlexible(social?.opt("favorite_count") ?: json.opt("favorite_count"))
@@ -838,6 +854,7 @@ object ApiClient {
             episodes = episodes,
             savedEpisodeIndex = progress?.optInt("episode_index", 0) ?: 0,
             savedPositionSec = progress?.optDouble("position_sec", 0.0) ?: 0.0,
+            savedWatchedIndexes = watchedSet,
             likeCount = likeCount,
             favoriteCount = favoriteCount
         )
@@ -876,7 +893,8 @@ object ApiClient {
         vid: String,
         positionSec: Double,
         durationSec: Double,
-        episodeCount: Int = 0
+        episodeCount: Int = 0,
+        watchedIndexes: Collection<Int>? = null
     ): Boolean = runBlockingIo {
         val payload = JSONObject()
             .put("series_id", seriesId)
@@ -887,12 +905,17 @@ object ApiClient {
             .put("position_sec", positionSec.coerceAtLeast(0.0))
             .put("duration_sec", durationSec.coerceAtLeast(0.0))
             .put("episode_count", episodeCount.coerceAtLeast(0))
-            .toString()
+        if (watchedIndexes != null) {
+            val arr = JSONArray()
+            watchedIndexes.filter { it > 0 }.distinct().sorted().forEach { arr.put(it) }
+            payload.put("watched_indexes", arr)
+        }
+        val bodyText = payload.toString()
         val request = Request.Builder()
             .url("$baseUrl/api/progress")
             .withClientHeaders()
             .header("Content-Type", "application/json")
-            .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
+            .post(bodyText.toRequestBody("application/json; charset=utf-8".toMediaType()))
             .build()
         client.newCall(request).execute().use { response ->
             response.isSuccessful
