@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "updatedAt": "2026-12-31T17:12:37Z",
+  "updatedAt": "2026-12-31T17:12:40Z",
   "platforms": {
     "tv": {
       "label": "TV端",
@@ -26,14 +26,14 @@
     },
     "tablet": {
       "label": "平板端",
-      "version": "0.1.11",
-      "versionCode": 12,
-      "tag": "tablet-v0.1.11",
-      "apkName": "Hongguo-Tablet-v0.1.11.apk",
-      "apkUrl": "https://github.com/bxwjn521/hongguo/releases/download/tablet-v0.1.11/Hongguo-Tablet-v0.1.11.apk",
-      "sha256": "fccb2fb2e27a0c6547003d8e633a8c85b148b62a61961f9c57fa96959ec49b7e",
-      "notes": "红果 平板端 v0.1.11 更新内容：\n1. 同步手机端历史记录上报逻辑：首页自动流起播不写历史、不上报云端、不计已看。\n2. 进入播放页或切换剧集立即写入并上报历史（不依赖是否已有播放进度），播放中本地进度持续保存、云端每 10 秒节流上报。\n3. 首页自动流播完自动进入下一集时只记录新一集，不补记首页自动流播放的上一集。",
-      "publishedAt": "2026-12-31T16:31:16Z"
+      "version": "0.1.12",
+      "versionCode": 13,
+      "tag": "tablet-v0.1.12",
+      "apkName": "Hongguo-Tablet-v0.1.12.apk",
+      "apkUrl": "https://github.com/bxwjn521/hongguo/releases/download/tablet-v0.1.12/Hongguo-Tablet-v0.1.12.apk",
+      "sha256": "723dde480ab9f1c78318e625976e1b1b71fdb13cb368309a2e7caedb32642c59",
+      "notes": "红果 平板端 v0.1.12 更新内容：\n1. 历史页新增长按进入多选模式，支持全选、取消、删除选中记录。\n2. 删除历史改为真实删除红果官方云端历史并回读确认，失败保留本机并提示；跨端刷新同步移除。\n3. 历史页支持滑到顶部继续滑动刷新云端历史。\n4. 首页自动播放画布不可见时自动暂停，返回后继续播放。",
+      "publishedAt": "2026-12-31T17:12:40Z"
     }
   }
 }
