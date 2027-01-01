@@ -72,6 +72,7 @@ private class LocalAccountStore(context: Context) {
 object AccountManager {
     private var store: LocalAccountStore? = null
     private var profileCache: android.content.SharedPreferences? = null
+    private var pendingCancelPrefs: android.content.SharedPreferences? = null
     private val executor = Executors.newSingleThreadExecutor()
     private val http by lazy {
         OkHttpClient.Builder()
@@ -104,11 +105,141 @@ object AccountManager {
 
     fun currentCredentials(): AccountCredentials? = credentials
 
+    private fun accountStorageKey(): String =
+        profile?.id.orEmpty().trim().ifBlank { credentials?.cookie.orEmpty() }
+
+    private fun loadPendingCancels(key: String): MutableMap<String, String> {
+        val out = linkedMapOf<String, String>()
+        val raw = pendingCancelPrefs?.getString("pending_$key", null) ?: return out
+        runCatching {
+            val obj = org.json.JSONObject(raw)
+            obj.keys().forEach { seriesId ->
+                val itemId = obj.optString(seriesId).trim()
+                if (itemId.matches(Regex("[0-9]{1,30}"))) out[seriesId] = itemId
+            }
+        }
+        return out
+    }
+
+    private fun savePendingCancels(key: String, pending: Map<String, String>) {
+        runCatching {
+            pendingCancelPrefs?.edit()?.putString("pending_$key", org.json.JSONObject(pending).toString())?.apply()
+        }
+    }
+
+    var reservationsRefreshing by mutableStateOf(false)
+        private set
+
+    /** 手动刷新已上线/未上线预约列表（只合并预约，不动收藏和历史）。 */
+    fun refreshReservations(onDone: (() -> Unit)? = null) {
+        val creds = credentials
+        if (creds == null || reservationsRefreshing) {
+            onDone?.invoke()
+            return
+        }
+        reservationsRefreshing = true
+        val key = accountStorageKey()
+        executor.execute {
+            var anyOk = false
+            var onlineOk = false
+            var onlineIds: Set<String> = emptySet()
+            val merged = mutableListOf<com.hongguotv.core.CloudReservation>()
+            runCatching { cloud.reservations(creds, false) }.onSuccess { anyOk = true; merged += it }
+            runCatching { cloud.reservations(creds, true) }.onSuccess {
+                anyOk = true
+                onlineOk = true
+                merged += it
+                onlineIds = it.map { row -> row.series.id }.toSet()
+            }
+            if (!anyOk) {
+                Handler(Looper.getMainLooper()).post {
+                    reservationsRefreshing = false
+                    onDone?.invoke()
+                }
+                return@execute
+            }
+            Handler(Looper.getMainLooper()).post {
+                if (credentials == creds) {
+                    LocalStore.mergeReservations(merged)
+                    if (onlineOk) LocalStore.pruneOnlineReservations(onlineIds)
+                }
+                reservationsRefreshing = false
+                onDone?.invoke()
+            }
+            retryPendingReservationCancels(creds, key, merged)
+        }
+    }
+
+    private fun retryPendingReservationCancels(
+        creds: AccountCredentials,
+        key: String,
+        reservations: List<com.hongguotv.core.CloudReservation>,
+    ) {
+        val pending = loadPendingCancels(key)
+        if (pending.isEmpty()) return
+        val onlineBySeries = reservations.filter { it.online }.associateBy { it.series.id }
+        val remaining = pending.toMutableMap()
+        for ((seriesId, itemId) in pending) {
+            val online = onlineBySeries[seriesId]
+            if (online == null) {
+                remaining.remove(seriesId)
+                Handler(Looper.getMainLooper()).post {
+                    if (credentials == creds) LocalStore.removeReservation(seriesId)
+                }
+                continue
+            }
+            val targetId = online.itemId.takeIf { it.isNotBlank() } ?: itemId
+            if (runCatching { cloud.cancelSubscriptions(creds, listOf(targetId), true) }.isSuccess) {
+                remaining.remove(seriesId)
+                Handler(Looper.getMainLooper()).post {
+                    if (credentials == creds) LocalStore.removeReservation(seriesId)
+                }
+            }
+        }
+        if (remaining.size != pending.size) savePendingCancels(key, remaining)
+    }
+
+    /** 已上线预约剧播完最后一集：后台取消预约；失败则保留条目并写入待重试队列。 */
+    fun autoCancelOnlineReservation(seriesId: String) {
+        val creds = credentials ?: return
+        val id = seriesId.trim()
+        if (!id.matches(Regex("[0-9]{1,30}"))) return
+        val key = accountStorageKey()
+        val localItemId = LocalStore.reservations
+            .firstOrNull { it.series.id == id && it.reservationItemId.isNotBlank() }
+            ?.reservationItemId.orEmpty()
+        executor.execute {
+            try {
+                var itemId = localItemId
+                if (itemId.isBlank()) {
+                    val online = runCatching { cloud.reservations(creds, true) }.getOrNull().orEmpty()
+                    itemId = online.firstOrNull { it.series.id == id }?.itemId.orEmpty()
+                }
+                if (itemId.isBlank()) return@execute
+                val ok = runCatching { cloud.cancelSubscriptions(creds, listOf(itemId), true) }.isSuccess
+                Handler(Looper.getMainLooper()).post {
+                    if (credentials != creds) return@post
+                    if (ok) {
+                        LocalStore.removeReservation(id)
+                        val pending = loadPendingCancels(key)
+                        if (pending.remove(id) != null) savePendingCancels(key, pending)
+                    } else {
+                        val pending = loadPendingCancels(key)
+                        pending[id] = itemId
+                        savePendingCancels(key, pending)
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
     fun init(context: Context) {
         if (store != null) return
         val appContext = context.applicationContext
         store = LocalAccountStore(appContext)
         profileCache = appContext.getSharedPreferences("hongguo_account_profile_cache_v1", Context.MODE_PRIVATE)
+        pendingCancelPrefs = appContext.getSharedPreferences("hongguo_account_pending_reserve_cancel_v1", Context.MODE_PRIVATE)
         val saved = store?.read()
         val cachedProfile = readCachedProfile()
         if (saved != null) {
@@ -211,8 +342,8 @@ object AccountManager {
         syncing = true
         try {
             val fav = runCatching { cloud.favorites(creds) }.getOrNull().orEmpty().map { it.series }
-            val res = runCatching { cloud.reservations(creds, false) }.getOrNull().orEmpty().map { it.series } +
-                runCatching { cloud.reservations(creds, true) }.getOrNull().orEmpty().map { it.series }
+            val res = runCatching { cloud.reservations(creds, false) }.getOrNull().orEmpty() +
+                runCatching { cloud.reservations(creds, true) }.getOrNull().orEmpty()
             val histResult = runCatching { cloud.history(creds) }
             val hist = histResult.getOrNull().orEmpty()
             if (histResult.isSuccess) {

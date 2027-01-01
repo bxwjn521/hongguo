@@ -1349,11 +1349,13 @@ app.post('/api/reservations', async (req, res) => {
   try {
     const token = accountToken(req);
     if (!token) return res.status(401).json({ success: false, error: '请先登录红果账号' });
+    const hasItemId = req.body?.itemId !== undefined && req.body?.itemId !== null && String(req.body?.itemId).trim() !== '';
     const itemId = String(req.body?.itemId || req.body?.seriesId || '').trim();
     if (!/^\d{1,30}$/.test(itemId)) return res.status(400).json({ success: false, error: '预约剧集编号无效' });
     const reserved = req.body?.reserved !== false;
+    const online = req.body?.online !== false;
     const service = accountService.getAccountService(token);
-    const result = await service.setReservation({ itemId, reserved });
+    const result = await service.setReservation({ itemId, reserved, online, byReservationItem: hasItemId });
     res.json({ success: true, reserved, ...result });
   } catch (err) {
     sendAuthError(res, err);
@@ -1368,7 +1370,7 @@ app.delete('/api/reservations/:id', async (req, res) => {
     const itemId = String(req.params.id || '').trim();
     if (!/^\d{1,30}$/.test(itemId)) return res.status(400).json({ success: false, error: '预约剧集编号无效' });
     const service = accountService.getAccountService(token);
-    const result = await service.setReservation({ itemId, reserved: false });
+    const result = await service.setReservation({ itemId, reserved: false, online: req.query.online !== '0', byReservationItem: true });
     res.json({ success: true, reserved: false, ...result });
   } catch (err) {
     sendAuthError(res, err);

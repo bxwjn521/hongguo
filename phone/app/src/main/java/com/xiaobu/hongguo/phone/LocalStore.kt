@@ -6,6 +6,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.hongguotv.core.CloudReservation
 import com.hongguotv.core.Series
 import org.json.JSONArray
 import org.json.JSONObject
@@ -16,6 +17,8 @@ data class SavedDrama(
     val addedAt: Long,
     val episodeIndex: Int = 0,
     val positionMs: Long = 0L,
+    val publishAt: Long = 0L,
+    val reservationItemId: String = "",
 )
 
 object LocalStore {
@@ -85,6 +88,8 @@ object LocalStore {
                 addedAt = o.optLong("addedAt", 0L),
                 episodeIndex = o.optInt("episodeIndex", 0),
                 positionMs = o.optLong("positionMs", 0L),
+                publishAt = o.optLong("publishAt", 0L),
+                reservationItemId = o.optString("reservationItemId", ""),
             )
         }
     }.getOrDefault(emptyList())
@@ -98,6 +103,8 @@ object LocalStore {
                     .put("addedAt", d.addedAt)
                     .put("episodeIndex", d.episodeIndex)
                     .put("positionMs", d.positionMs)
+                    .put("publishAt", d.publishAt)
+                    .put("reservationItemId", d.reservationItemId)
             )
         }
         return arr.toString()
@@ -212,18 +219,49 @@ object LocalStore {
         save()
     }
 
-    fun mergeCloud(favoritesIn: List<Series>, reservationsIn: List<Series>, historyIn: List<com.hongguotv.core.CloudProgress>) {
+    fun mergeCloud(favoritesIn: List<Series>, reservationsIn: List<CloudReservation>, historyIn: List<com.hongguotv.core.CloudProgress>) {
         val now = System.currentTimeMillis()
         for (s in favoritesIn.reversed()) {
             val idx = favorites.indexOfFirst { it.series.id == s.id }
             if (idx >= 0) favorites[idx] = favorites[idx].copy(series = s) else favorites.add(0, SavedDrama(s, now))
         }
-        for (s in reservationsIn.reversed()) {
-            val idx = reservations.indexOfFirst { it.series.id == s.id }
-            if (idx >= 0) reservations[idx] = reservations[idx].copy(series = s) else reservations.add(0, SavedDrama(s, now))
-        }
+        mergeReservationsInternal(reservationsIn)
         mergeCloudHistoryInternal(historyIn)
         save()
+    }
+
+    private fun mergeReservationsInternal(reservationsIn: List<CloudReservation>) {
+        val now = System.currentTimeMillis()
+        for (r in reservationsIn.reversed()) {
+            val s = r.series
+            val publishAt = if (r.online) 0L else r.publishAt
+            val reservationItemId = if (r.online) r.itemId else ""
+            val idx = reservations.indexOfFirst { it.series.id == s.id }
+            if (idx >= 0) reservations[idx] = reservations[idx].copy(
+                series = s,
+                publishAt = publishAt,
+                reservationItemId = reservationItemId,
+            ) else reservations.add(0, SavedDrama(s, now, publishAt = publishAt, reservationItemId = reservationItemId))
+        }
+    }
+
+    /** 只刷新预约列表，不覆盖收藏/历史；用于「预约」标签和自动取消预约前的校验。 */
+    fun mergeReservations(reservationsIn: List<CloudReservation>) {
+        mergeReservationsInternal(reservationsIn)
+        save()
+    }
+
+    fun removeReservation(seriesId: String) {
+        val removed = reservations.removeAll { it.series.id == seriesId }
+        if (removed) save()
+    }
+
+    /** 在线预约列表是服务端权威数据：已取消（包括自动取消）的在线预约需要从本机移除。 */
+    fun pruneOnlineReservations(onlineIds: Set<String>) {
+        val removed = reservations.removeAll {
+            it.reservationItemId.isNotBlank() && it.series.id !in onlineIds
+        }
+        if (removed) save()
     }
 
     /** 合并云端历史（只在新于本机记录时覆盖）；用于跨端续播前刷新最新进度。 */

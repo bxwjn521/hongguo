@@ -50,6 +50,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -91,6 +92,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.upstream.BandwidthMeter
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
+import com.hongguotv.core.formatExpectedOnlineDate
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -101,7 +103,8 @@ enum class HomeTab(val label: String) {
     FILTER("筛选"),
     REAL("真人"),
     AI("AI"),
-    RECOMMEND("推荐")
+    RECOMMEND("推荐"),
+    RESERVATION("预约")
 }
 
 private enum class MineSubTab(val label: String) { HISTORY("历史"), RESERVATION("预约"), FAVORITE("收藏") }
@@ -174,14 +177,28 @@ fun HomeScreen(
     val mineFirstFocusRequester = remember { FocusRequester() }
     val rankFirstFocusRequester = remember { FocusRequester() }
     val filterFirstFocusRequester = remember { FocusRequester() }
+    val reservationFirstFocusRequester = remember { FocusRequester() }
     val rankFocusController = remember { FocusRestoreController() }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val autoTabs = remember { listOf(HomeTab.REAL, HomeTab.AI, HomeTab.RECOMMEND) }
+    // 当前 ExoPlayer 里实际装着哪个自动播放标签的片源；切到非播放标签时保持不动，切回可直接续播
+    var autoOwner by remember { mutableStateOf<HomeTab?>(null) }
+    val homeAccountKey = signedInAccount?.id ?: "anon"
+    remember(homeAccountKey) {
+        // 切换账号/退出登录时立即清空首页标签缓存，避免新账号首帧串用旧账号数据
+        TvHomeCache.reset(homeAccountKey)
+        homeAccountKey
+    }
     LaunchedEffect(signedInAccount?.id) {
+        autoOwner = null
         // 与手机/平板端一致：登录成功后不合并未登录历史；仅同步当前账号自己的本机历史并清理无账号本地历史
         if (signedInAccount != null) {
             withContext(Dispatchers.IO) { runCatching { ApiClient.syncLocalHistoryToAccount() } }
         }
+    }
+    LaunchedEffect(tab, signedInAccount?.id) {
+        if (tab == HomeTab.REAL || tab == HomeTab.AI || tab == HomeTab.RECOMMEND) autoOwner = tab
     }
     var exitHintVisible by remember { mutableStateOf(false) }
     var lastRootBackAt by remember { mutableStateOf(0L) }
@@ -327,19 +344,17 @@ fun HomeScreen(
         }
     }
 
-    // 首页自动播放画布不可见时（打开搜索/设置/登录/更新弹窗、切换到其他标签）暂停，恢复可见后继续播放
+    // 首页自动播放画布不可见时（打开搜索/设置/登录/更新弹窗、切换到其他标签）暂停；
+    // 恢复可见后由各自标签页从暂停位置继续播放，不重新加载。
     val queuedTab = tab
     val canvasVisible = isAutoTab && !showSearch && !showSettings && !showUpdateDialog && !showLoginDialog && !showAccountDialog
     LaunchedEffect(canvasVisible, queuedTab, isAutoTab) {
-        if (!canvasVisible) {
+        if (!canvasVisible || !isAutoTab) {
             runCatching { exoPlayer.pause() }
-        } else if (isAutoTab) {
-            runCatching {
-                PlaybackSettings.apply(exoPlayer)
-                exoPlayer.playWhenReady = true
-                exoPlayer.play()
-            }
         }
+    }
+    LaunchedEffect(tab) {
+        if (!isAutoTab) canvasFocused = false
     }
 
     BackHandler(enabled = !showSearch) { handleRootBack() }
@@ -376,27 +391,37 @@ fun HomeScreen(
             },
             modifier = Modifier.fillMaxSize()
         )
-        if (isAutoTab) {
-            key(signedInAccount?.id ?: "") {
-                AutoFlowTabContent(
-                    tab = tab,
-                    modifier = Modifier.fillMaxSize(),
-                    focusRequester = autoFlowFocusRequester,
-                    exoPlayer = exoPlayer,
-                    restoreSnapshot = initialRestore,
-                    onRestoreConsumed = {
-                        initialRestore = null
-                        onRestoreConsumed()
-                    },
-                    onCanvasFocusChanged = { canvasFocused = it },
-                    onOpenDetail = onOpenDetail,
-                    onPlay = onCanvasPlay,
-                    onRequestTopBarFocus = { focusCurrentTab() },
-                    searchOpen = showSearch,
-                    paused = !canvasVisible
-                )
+        // 三个自动播放标签常驻组合，切换标签只暂停/继续或恢复各自进度，不销毁重建、不重新拉取
+        key(signedInAccount?.id ?: "") {
+            autoTabs.forEach { autoTab ->
+                key(autoTab) {
+                    val tabActive = tab == autoTab
+                    AutoFlowTabContent(
+                        tab = autoTab,
+                        modifier = Modifier.fillMaxSize(),
+                        focusRequester = autoFlowFocusRequester,
+                        exoPlayer = exoPlayer,
+                        restoreSnapshot = if (autoTab == initialTab) initialRestore else null,
+                        onRestoreConsumed = {
+                            if (autoTab == initialTab) {
+                                initialRestore = null
+                                onRestoreConsumed()
+                            }
+                        },
+                        onCanvasFocusChanged = { focused -> if (tab == autoTab) canvasFocused = focused },
+                        onOpenDetail = onOpenDetail,
+                        onPlay = onCanvasPlay,
+                        onRequestTopBarFocus = { focusCurrentTab() },
+                        searchOpen = showSearch,
+                        paused = !canvasVisible || !tabActive,
+                        active = tabActive,
+                        ownsPlayer = autoOwner == autoTab
+                    )
+                }
             }
-        } else {
+        }
+        if (!isAutoTab) {
+            key(signedInAccount?.id ?: "") {
             Column(Modifier.fillMaxSize()) {
                 Spacer(Modifier.height(86.dp))
                 Box(
@@ -434,9 +459,17 @@ fun HomeScreen(
                             firstFocusRequester = filterFirstFocusRequester,
                             onUpToTab = { focusTab(HomeTab.FILTER) }
                         )
+                        HomeTab.RESERVATION -> ReservationHomeTabContent(
+                            signedIn = signedInAccount != null,
+                            onOpenDetail = onOpenDetail,
+                            onLoadingChanged = { contentLoading = it },
+                            firstFocusRequester = reservationFirstFocusRequester,
+                            onUpToTab = { focusTab(HomeTab.RESERVATION) }
+                        )
                         else -> Unit
                     }
                 }
+            }
             }
         }
 
@@ -456,12 +489,12 @@ fun HomeScreen(
                 selected = tab,
                 onSelect = { next ->
                     val nextIsAuto = next == HomeTab.REAL || next == HomeTab.AI || next == HomeTab.RECOMMEND
+                    if (next != tab) {
+                        runCatching { exoPlayer.pause() }
+                    }
                     tab = next
                     onTabChanged(next)
                     contentLoading = !nextIsAuto
-                    if (!nextIsAuto) {
-                        runCatching { exoPlayer.pause() }
-                    }
                 },
                 onSearch = { openSearch() },
                 onSettings = { showSettings = true },
@@ -476,6 +509,7 @@ fun HomeScreen(
                         HomeTab.MINE -> runCatching { mineFirstFocusRequester.requestFocus() }
                         HomeTab.RANK -> runCatching { rankFirstFocusRequester.requestFocus() }
                         HomeTab.FILTER -> runCatching { filterFirstFocusRequester.requestFocus() }
+                        HomeTab.RESERVATION -> runCatching { reservationFirstFocusRequester.requestFocus() }
                         else -> runCatching { autoFlowFocusRequester.requestFocus() }
                     }
                 }
@@ -964,6 +998,7 @@ private fun parseCssColor(value: String?): Color? {
 internal fun PagedPosterGrid(
     key: Any,
     loadPage: suspend (Int) -> CatalogPage,
+    cacheKey: String? = null,
     onOpenDetail: (Drama) -> Unit,
     emptyText: String = "暂无内容",
     onReturnedToTop: (() -> Unit)? = null,
@@ -979,22 +1014,47 @@ internal fun PagedPosterGrid(
     showLoadingIndicator: Boolean = true,
     onLoadingChanged: ((Boolean) -> Unit)? = null
 ) {
+    val cached = cacheKey?.let { TvHomeCache.posterGrids[it] }
     val restored = restore != null && restore.items.isNotEmpty()
-    var items by remember(key) { mutableStateOf(restore?.items ?: emptyList()) }
-    var page by remember(key) { mutableStateOf(restore?.page ?: 0) }
-    var hasMore by remember(key) { mutableStateOf(if (restored) restore?.hasMore ?: false else true) }
-    var loading by remember(key) { mutableStateOf(!restored) }
+    var items by remember(key) { mutableStateOf(restore?.items ?: cached?.items ?: emptyList()) }
+    var page by remember(key) { mutableStateOf(restore?.page ?: cached?.page ?: 0) }
+    var hasMore by remember(key) {
+        mutableStateOf(
+            when {
+                restored -> restore?.hasMore ?: false
+                cached != null -> cached.hasMore
+                else -> true
+            }
+        )
+    }
+    var loading by remember(key) { mutableStateOf(!restored && cached == null) }
     var loadingMore by remember(key) { mutableStateOf(false) }
     var error by remember(key) { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     val gridState = remember(key) {
         LazyGridState(
-            restore?.firstVisibleIndex ?: 0,
-            restore?.firstVisibleOffset ?: 0
+            restore?.firstVisibleIndex ?: cached?.scrollIndex ?: 0,
+            restore?.firstVisibleOffset ?: cached?.scrollOffset ?: 0
         )
     }
     val itemFocusRequesters = remember(key) { mutableMapOf<String, FocusRequester>() }
     var currentFocusedSeriesId by remember(key) { mutableStateOf("") }
+
+    fun persistPosterCache() {
+        val ck = cacheKey ?: return
+        TvHomeCache.posterGrids[ck] = CachedPosterGridState(
+            items = items,
+            page = page,
+            hasMore = hasMore,
+            scrollIndex = gridState.firstVisibleItemIndex,
+            scrollOffset = gridState.firstVisibleItemScrollOffset,
+            updatedAt = System.currentTimeMillis()
+        )
+    }
+
+    DisposableEffect(key, cacheKey) {
+        onDispose { persistPosterCache() }
+    }
 
     GridBackToTopOnBack(gridState, onReturnedToTop)
 
@@ -1034,6 +1094,39 @@ internal fun PagedPosterGrid(
     LaunchedEffect(key) {
         if (restored) {
             loading = false
+            persistPosterCache()
+            return@LaunchedEffect
+        }
+        if (cached != null) {
+            loading = false
+            error = null
+            if (TvHomeCache.isFresh(cached.updatedAt)) return@LaunchedEffect
+            // 有缓存时先展示旧内容，后台静默刷新；失败保留缓存不打断用户
+            try {
+                var p = 1
+                var more = true
+                val collected = mutableListOf<Drama>()
+                var attempts = 0
+                while (more && collected.size < 18 && attempts < 6) {
+                    attempts += 1
+                    val result = loadPage(p)
+                    collected.addAll(result.results)
+                    more = result.hasMore && result.results.isNotEmpty()
+                    p += 1
+                    if (result.results.isEmpty()) break
+                }
+                val merged = collected.distinctBy { it.seriesId }
+                if (merged.isNotEmpty()) {
+                    items = merged
+                    page = (p - 1).coerceAtLeast(1)
+                    hasMore = more
+                }
+                error = null
+                persistPosterCache()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+            }
             return@LaunchedEffect
         }
         loading = true
@@ -1054,6 +1147,7 @@ internal fun PagedPosterGrid(
             items = collected.distinctBy { it.seriesId }
             page = (p - 1).coerceAtLeast(1)
             hasMore = more
+            persistPosterCache()
         } catch (e: Exception) {
             error = e.message ?: "加载失败"
             items = emptyList()
@@ -1074,6 +1168,7 @@ internal fun PagedPosterGrid(
                 items = merged
                 page = next
                 hasMore = result.hasMore && result.results.isNotEmpty()
+                persistPosterCache()
             } catch (e: Exception) {
                 error = e.message ?: "加载更多失败"
             } finally {
@@ -1188,7 +1283,9 @@ private fun StaticPosterGrid(
     restoreSeriesId: String? = null,
     onBeforeOpen: ((String, Int, Int) -> Unit)? = null,
     selectionMode: Boolean = false,
-    selectedIds: Set<String> = emptySet()
+    selectedIds: Set<String> = emptySet(),
+    firstFocusRequester: FocusRequester? = null,
+    onUpToTab: (() -> Unit)? = null
 ) {
     val gridState = remember { LazyGridState() }
     val itemFocus = remember { mutableMapOf<String, FocusRequester>() }
@@ -1225,11 +1322,25 @@ private fun StaticPosterGrid(
             horizontalArrangement = Arrangement.spacedBy(18.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp)
         ) {
-            itemsIndexed(dramas, key = { _, drama -> drama.seriesId }) { _, drama ->
+            itemsIndexed(dramas, key = { _, drama -> drama.seriesId }) { index, drama ->
                 val fr = itemFocus.getOrPut(drama.seriesId) { FocusRequester() }
+                var cardModifier: Modifier = Modifier
+                if (index < 6 && onUpToTab != null) {
+                    cardModifier = cardModifier.onPreviewKeyEvent { event ->
+                        if (event.type == KeyEventType.KeyDown && event.key == Key.DirectionUp) {
+                            onUpToTab()
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                }
+                if (index == 0 && firstFocusRequester != null) {
+                    cardModifier = cardModifier.focusRequester(firstFocusRequester)
+                }
                 PosterCard(
                     drama = drama,
-                    modifier = Modifier.focusRequester(fr),
+                    modifier = cardModifier.focusRequester(fr),
                     selected = selectionMode && drama.seriesId in selectedIds,
                     onClick = {
                         onBeforeOpen?.invoke(
@@ -1344,6 +1455,26 @@ fun PosterCard(
                     Text("已看至第 ${drama.watchedIndex} 集", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
+            if (drama.publishAt > 0L) {
+                val publishLabel = "预计 ${formatExpectedOnlineDate(drama.publishAt)}上线"
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(8.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(Color(0xCC000000))
+                        .padding(horizontal = 7.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        publishLabel,
+                        color = Color(0xFFFFE14D),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
             if (selected) {
                 Box(
                     modifier = Modifier
@@ -1401,17 +1532,26 @@ private fun MineTabContent(
     var sub by remember {
         mutableStateOf(
             restoreInfo?.mineSub?.let { name -> MineSubTab.entries.firstOrNull { it.name == name } }
+                ?: MineSubTab.entries.firstOrNull { it.name == TvHomeCache.mineSub }
                 ?: MineSubTab.HISTORY
         )
     }
-    var history by remember { mutableStateOf<List<Drama>>(emptyList()) }
-    var loadingHistory by remember { mutableStateOf(true) }
+    var history by remember { mutableStateOf<List<Drama>>(TvHomeCache.mineHistory ?: emptyList()) }
+    var loadingHistory by remember { mutableStateOf(TvHomeCache.mineHistory == null) }
     var error by remember { mutableStateOf<String?>(null) }
-    var favorites by remember { mutableStateOf<List<Drama>>(emptyList()) }
+    var favorites by remember { mutableStateOf<List<Drama>>(TvHomeCache.mineFavorites ?: emptyList()) }
     var loadingFavorites by remember { mutableStateOf(false) }
     var favoriteError by remember { mutableStateOf<String?>(null) }
-    var reservations by remember { mutableStateOf<List<Drama>>(emptyList()) }
+    var reservations by remember {
+        mutableStateOf<List<Drama>>(
+            when (restoreInfo?.reservationOnline ?: true) {
+                true -> TvHomeCache.mineReservationsOnline ?: emptyList()
+                false -> TvHomeCache.mineReservationsOffline ?: emptyList()
+            }
+        )
+    }
     var loadingReservations by remember { mutableStateOf(false) }
+    var reservationRefreshing by remember { mutableStateOf(false) }
     var reservationError by remember { mutableStateOf<String?>(null) }
     var reservationOnline by remember { mutableStateOf(restoreInfo?.reservationOnline ?: true) }
     var historyReloadTick by remember { mutableStateOf(0) }
@@ -1422,6 +1562,7 @@ private fun MineTabContent(
     val historyManageFocus = remember { FocusRequester() }
     val historySelectAllFocus = remember { FocusRequester() }
     val historyDeleteFocus = remember { FocusRequester() }
+    val reservationRefreshFocus = remember { FocusRequester() }
     val mineScope = rememberCoroutineScope()
     val clickHolder = remember { arrayOfNulls<PosterReturnInfo>(1) }
     val historyRestore = restoreInfo?.takeIf { it.mineSub == "HISTORY" }
@@ -1441,12 +1582,40 @@ private fun MineTabContent(
         clickHolder[0] = null
         onPosterPlay(drama, info)
     }
+    fun refreshMineReservations() {
+        if (reservationRefreshing || !signedIn) return
+        reservationRefreshing = true
+        val onlineWanted = reservationOnline
+        mineScope.launch {
+            runCatching { ApiClient.getReservations(onlineWanted) }
+                .onSuccess { list ->
+                    if (onlineWanted) TvHomeCache.mineReservationsOnline = list
+                    else TvHomeCache.mineReservationsOffline = list
+                    if (reservationOnline == onlineWanted) {
+                        reservations = list
+                        reservationError = null
+                    }
+                }
+                .onFailure { err ->
+                    if (reservationOnline == onlineWanted && reservations.isEmpty()) {
+                        reservationError = err.message
+                    }
+                }
+            reservationRefreshing = false
+        }
+    }
     val subTabFocusRequesters = remember { MineSubTab.entries.associateWith { FocusRequester() } }
     val reservationOnlineFocus = remember { FocusRequester() }
     val reservationOfflineFocus = remember { FocusRequester() }
 
     LaunchedEffect(signedIn, historyReloadTick) {
-        loadingHistory = true
+        val cachedHistory = TvHomeCache.mineHistory
+        if (cachedHistory != null) {
+            history = cachedHistory
+            loadingHistory = false
+        } else {
+            loadingHistory = true
+        }
         error = null
         val localResult = runCatching { ApiClient.getHistory() }
         val localHistory = localResult.getOrNull().orEmpty()
@@ -1475,19 +1644,26 @@ private fun MineTabContent(
                 history = merged.values.sortedByDescending { it.updatedAt }
             } else if (localResult.isSuccess) {
                 history = localHistory
-            } else {
+            } else if (cachedHistory == null) {
                 error = cloudResult.exceptionOrNull()?.message ?: localResult.exceptionOrNull()?.message
                 history = emptyList()
             }
         } else {
             localResult
                 .onSuccess { history = it }
-                .onFailure { error = it.message; history = emptyList() }
+                .onFailure {
+                    if (cachedHistory == null) {
+                        error = it.message
+                        history = emptyList()
+                    }
+                }
         }
+        TvHomeCache.mineHistory = history
         loadingHistory = false
     }
 
     LaunchedEffect(sub) {
+        TvHomeCache.mineSub = sub.name
         if (sub != MineSubTab.HISTORY) {
             historyManageMode = false
             selectedHistoryIds = emptySet()
@@ -1499,25 +1675,59 @@ private fun MineTabContent(
         if (!signedIn) {
             favorites = emptyList()
             reservations = emptyList()
+            loadingFavorites = false
+            loadingReservations = false
             return@LaunchedEffect
         }
         when (sub) {
             MineSubTab.FAVORITE -> {
-                loadingFavorites = true
-                favoriteError = null
+                val cachedFavorites = TvHomeCache.mineFavorites
+                if (cachedFavorites != null) {
+                    favorites = cachedFavorites
+                    loadingFavorites = false
+                    favoriteError = null
+                } else {
+                    loadingFavorites = true
+                    favoriteError = null
+                }
                 runCatching { ApiClient.getAccountFavorites() }
-                    .onSuccess { favorites = it }
-                    .onFailure { favoriteError = it.message; favorites = emptyList() }
+                    .onSuccess {
+                        favorites = it
+                        TvHomeCache.mineFavorites = it
+                        favoriteError = null
+                    }
+                    .onFailure {
+                        if (cachedFavorites == null) {
+                            favoriteError = it.message
+                            favorites = emptyList()
+                        }
+                    }
                 loadingFavorites = false
             }
             MineSubTab.RESERVATION -> {
-                loadingReservations = true
-                reservationError = null
-                reservations = emptyList()
-                runCatching { ApiClient.getReservations(reservationOnline) }
-                    .onSuccess { reservations = it }
-                    .onFailure { reservationError = it.message; reservations = emptyList() }
-                loadingReservations = false
+                val cachedReservations =
+                    if (reservationOnline) TvHomeCache.mineReservationsOnline else TvHomeCache.mineReservationsOffline
+                if (cachedReservations != null) {
+                    reservations = cachedReservations
+                    loadingReservations = false
+                    reservationError = null
+                } else {
+                    loadingReservations = true
+                    reservationError = null
+                    reservations = emptyList()
+                    runCatching { ApiClient.getReservations(reservationOnline) }
+                        .onSuccess {
+                            reservations = it
+                            if (reservationOnline) TvHomeCache.mineReservationsOnline = it
+                            else TvHomeCache.mineReservationsOffline = it
+                            reservationError = null
+                        }
+                        .onFailure {
+                            reservationError = it.message
+                            reservations = emptyList()
+                        }
+                    loadingReservations = false
+                }
             }
             else -> Unit
         }
@@ -1658,7 +1868,7 @@ private fun MineTabContent(
                     modifier = Modifier.focusRequester(reservationOnlineFocus),
                     onUp = { runCatching { subTabFocusRequesters[MineSubTab.RESERVATION]?.requestFocus() } },
                     onFocused = { if (!reservationOnline) reservationOnline = true },
-                    onLeftEdge = { runCatching { reservationOfflineFocus.requestFocus() } },
+                    onLeftEdge = { runCatching { reservationRefreshFocus.requestFocus() } },
                     onRightEdge = { runCatching { reservationOfflineFocus.requestFocus() } },
                     onClick = { reservationOnline = true }
                 )
@@ -1670,8 +1880,18 @@ private fun MineTabContent(
                     onUp = { runCatching { subTabFocusRequesters[MineSubTab.RESERVATION]?.requestFocus() } },
                     onFocused = { if (reservationOnline) reservationOnline = false },
                     onLeftEdge = { runCatching { reservationOnlineFocus.requestFocus() } },
-                    onRightEdge = { runCatching { reservationOnlineFocus.requestFocus() } },
+                    onRightEdge = { runCatching { reservationRefreshFocus.requestFocus() } },
                     onClick = { reservationOnline = false }
+                )
+                Spacer(Modifier.width(8.dp))
+                SubChip(
+                    label = if (reservationRefreshing) "刷新中…" else "刷新",
+                    selected = false,
+                    modifier = Modifier.focusRequester(reservationRefreshFocus),
+                    onUp = { runCatching { subTabFocusRequesters[MineSubTab.RESERVATION]?.requestFocus() } },
+                    onLeftEdge = { runCatching { reservationOfflineFocus.requestFocus() } },
+                    onRightEdge = { runCatching { reservationOnlineFocus.requestFocus() } },
+                    onClick = { refreshMineReservations() }
                 )
             }
         }
@@ -1758,6 +1978,65 @@ private fun MineTabContent(
 }
 
 @Composable
+private fun ReservationHomeTabContent(
+    signedIn: Boolean,
+    onOpenDetail: (Drama) -> Unit,
+    onLoadingChanged: (Boolean) -> Unit,
+    firstFocusRequester: FocusRequester,
+    onUpToTab: () -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(signedIn) {
+        if (!signedIn) {
+            ReservationCenter.clearForAccountChange()
+        } else {
+            // 只在从未加载过时做一次初始加载；之后仅手动点击刷新按钮才重新拉取
+            ReservationCenter.refresh(force = false)
+        }
+    }
+    val loadingEmpty = signedIn && ReservationCenter.loading && ReservationCenter.online.isEmpty()
+    val refreshing = signedIn && ReservationCenter.loading
+    LaunchedEffect(loadingEmpty) { onLoadingChanged(loadingEmpty) }
+    Column(Modifier.fillMaxSize()) {
+        if (signedIn) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 6.dp),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                SubChip(
+                    label = if (refreshing) "刷新中…" else "刷新",
+                    selected = false,
+                    modifier = Modifier.focusRequester(firstFocusRequester),
+                    onUp = onUpToTab,
+                    onClick = {
+                        if (!refreshing) {
+                            scope.launch { ReservationCenter.refresh(force = true) }
+                        }
+                    }
+                )
+            }
+        }
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            when {
+                !signedIn -> CenterState { Text("请先登录", color = TextSub, fontSize = 20.sp) }
+                else -> StaticPosterGrid(
+                    dramas = ReservationCenter.online,
+                    loading = loadingEmpty,
+                    error = ReservationCenter.error?.takeIf { ReservationCenter.online.isEmpty() },
+                    emptyText = "暂时没有已上线",
+                    onOpenDetail = onOpenDetail,
+                    showLoadingIndicator = false,
+                    onUpToTab = onUpToTab
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun SubChip(
     label: String,
     selected: Boolean,
@@ -1819,10 +2098,19 @@ private fun RankingsTabContent(
     firstFocusRequester: FocusRequester,
     onUpToTab: () -> Unit
 ) {
-    var meta by remember { mutableStateOf<RankingMeta?>(null) }
-    var group by remember { mutableStateOf(restoreInfo?.rankGroup.orEmpty()) }
-    var board by remember { mutableStateOf(restoreInfo?.rankBoard.orEmpty()) }
-    var gender by remember { mutableStateOf(restoreInfo?.rankGender.orEmpty()) }
+    var meta by remember { mutableStateOf<RankingMeta?>(TvHomeCache.rankingMeta) }
+    var group by remember {
+        mutableStateOf(restoreInfo?.rankGroup?.takeIf { it.isNotBlank() } ?: TvHomeCache.rankingGroup)
+    }
+    var board by remember {
+        mutableStateOf(restoreInfo?.rankBoard?.takeIf { it.isNotBlank() } ?: TvHomeCache.rankingBoard)
+    }
+    var gender by remember {
+        mutableStateOf(
+            if (!restoreInfo?.rankGender.isNullOrBlank()) restoreInfo?.rankGender.orEmpty()
+            else TvHomeCache.rankingGender
+        )
+    }
     val pendingRankReturn = remember { arrayOfNulls<PosterReturnInfo>(1) }
     var metaError by remember { mutableStateOf<String?>(null) }
     var selectedPerson by remember { mutableStateOf<RankPerson?>(null) }
@@ -1836,8 +2124,18 @@ private fun RankingsTabContent(
 
     LaunchedEffect(Unit) {
         runCatching { ApiClient.getRankingMeta() }
-            .onSuccess { meta = it }
-            .onFailure { metaError = it.message }
+            .onSuccess {
+                meta = it
+                metaError = null
+                TvHomeCache.rankingMeta = it
+            }
+            .onFailure { metaError = if (meta == null) it.message else null }
+    }
+
+    LaunchedEffect(group, board, gender) {
+        if (group.isNotBlank()) TvHomeCache.rankingGroup = group
+        if (board.isNotBlank()) TvHomeCache.rankingBoard = board
+        TvHomeCache.rankingGender = gender
     }
 
     LaunchedEffect(meta) {
@@ -1987,6 +2285,7 @@ private fun RankingsTabContent(
                     if (isPersonRanking) {
                         PagedPersonGrid(
                             key = "person-ranking:${currentGroup.id}:${currentBoard.id}:$gender",
+                            cacheKey = "person-ranking:${currentGroup.id}:${currentBoard.id}:$gender",
                             loadPage = { page -> ApiClient.getPersonRankings(currentGroup.id, currentBoard.id, gender, page) },
                             focusRestoreKey = pendingFocusKey,
                             restoreTick = searchReturnTick + dialogRestoreTick,
@@ -2008,6 +2307,7 @@ private fun RankingsTabContent(
                         }
                         PagedPosterGrid(
                             key = "ranking:${currentGroup.id}:${currentBoard.id}:$gender",
+                            cacheKey = "ranking:${currentGroup.id}:${currentBoard.id}:$gender",
                             loadPage = { page -> ApiClient.getRankings(currentGroup.id, currentBoard.id, gender, page) },
                             onOpenDetail = { drama ->
                                 val info = pendingRankReturn[0] ?: PosterReturnInfo(
@@ -2067,6 +2367,7 @@ private fun RankingsTabContent(
 private fun PagedPersonGrid(
     key: Any,
     loadPage: suspend (Int) -> PersonPage,
+    cacheKey: String? = null,
     focusRestoreKey: String?,
     restoreTick: Int,
     focusRestoreController: FocusRestoreController,
@@ -2076,15 +2377,34 @@ private fun PagedPersonGrid(
     onLoadingChanged: ((Boolean) -> Unit)? = null,
     onPersonClick: (RankPerson) -> Unit
 ) {
-    var people by remember(key) { mutableStateOf<List<RankPerson>>(emptyList()) }
-    var page by remember(key) { mutableStateOf(0) }
-    var hasMore by remember(key) { mutableStateOf(true) }
-    var loading by remember(key) { mutableStateOf(true) }
+    val cached = cacheKey?.let { TvHomeCache.personGrids[it] }
+    var people by remember(key) { mutableStateOf<List<RankPerson>>(cached?.people ?: emptyList()) }
+    var page by remember(key) { mutableStateOf(cached?.page ?: 0) }
+    var hasMore by remember(key) { mutableStateOf(cached?.hasMore ?: true) }
+    var loading by remember(key) { mutableStateOf(cached == null) }
     var loadingMore by remember(key) { mutableStateOf(false) }
     var error by remember(key) { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     val focusRequesters = remember(key) { mutableMapOf<String, FocusRequester>() }
-    val gridState = remember(key) { LazyGridState() }
+    val gridState = remember(key) {
+        LazyGridState(cached?.scrollIndex ?: 0, cached?.scrollOffset ?: 0)
+    }
+
+    fun persistPersonCache() {
+        val ck = cacheKey ?: return
+        TvHomeCache.personGrids[ck] = CachedPersonGridState(
+            people = people,
+            page = page,
+            hasMore = hasMore,
+            scrollIndex = gridState.firstVisibleItemIndex,
+            scrollOffset = gridState.firstVisibleItemScrollOffset,
+            updatedAt = System.currentTimeMillis()
+        )
+    }
+
+    DisposableEffect(key, cacheKey) {
+        onDispose { persistPersonCache() }
+    }
 
     GridBackToTopOnBack(gridState, onReturnedToTop)
 
@@ -2093,6 +2413,25 @@ private fun PagedPersonGrid(
     }
 
     LaunchedEffect(key) {
+        if (cached != null) {
+            loading = false
+            error = null
+            if (TvHomeCache.isFresh(cached.updatedAt)) return@LaunchedEffect
+            try {
+                val result = loadPage(1)
+                if (result.people.isNotEmpty()) {
+                    people = result.people
+                    page = 1
+                    hasMore = result.hasMore
+                    persistPersonCache()
+                }
+                error = null
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+            }
+            return@LaunchedEffect
+        }
         loading = true
         error = null
         try {
@@ -2100,6 +2439,7 @@ private fun PagedPersonGrid(
             people = result.people
             page = 1
             hasMore = result.hasMore
+            persistPersonCache()
         } catch (e: Exception) {
             error = e.message ?: "加载失败"
             people = emptyList()
@@ -2146,6 +2486,7 @@ private fun PagedPersonGrid(
                 people = (people + result.people).distinctBy { it.actorId + it.rank }
                 page = next
                 hasMore = result.hasMore && result.people.isNotEmpty()
+                persistPersonCache()
             } catch (e: Exception) {
                 error = e.message ?: "加载更多失败"
             } finally {
@@ -2470,25 +2811,45 @@ private fun FiltersTabContent(
     firstFocusRequester: FocusRequester,
     onUpToTab: () -> Unit
 ) {
-    var rows by remember { mutableStateOf<List<SelectorRow>>(emptyList()) }
+    val cached = TvHomeCache.filter
+    var rows by remember { mutableStateOf<List<SelectorRow>>(cached?.rows ?: emptyList()) }
     var selections by remember {
         mutableStateOf<Map<String, Set<String>>>(
-            restoreInfo?.filterSelections?.mapValues { (_, values) -> values.toSet() } ?: emptyMap()
+            restoreInfo?.filterSelections?.mapValues { (_, values) -> values.toSet() }
+                ?: cached?.selections
+                ?: emptyMap()
         )
     }
-    var results by remember { mutableStateOf<List<Drama>>(emptyList()) }
-    var page by remember { mutableStateOf(1) }
-    var hasMore by remember { mutableStateOf(false) }
-    var loading by remember { mutableStateOf(true) }
+    var results by remember { mutableStateOf<List<Drama>>(cached?.results ?: emptyList()) }
+    var page by remember { mutableStateOf(cached?.page ?: 1) }
+    var hasMore by remember { mutableStateOf(cached?.hasMore ?: false) }
+    var loading by remember { mutableStateOf(cached == null) }
     var loadingMore by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var requestVersion by remember { mutableStateOf(0) }
     val scope = rememberCoroutineScope()
-    val gridState = remember { LazyGridState() }
+    val gridState = remember { LazyGridState(cached?.scrollIndex ?: 0, cached?.scrollOffset ?: 0) }
     val itemFocus = remember { mutableMapOf<String, FocusRequester>() }
     val restoreApplied = remember { arrayOf(false) }
     val genreAllFocusRequester = firstFocusRequester
     val filterChipFocus = remember { mutableMapOf<String, FocusRequester>() }
+
+    fun persistFilterCache() {
+        TvHomeCache.filter = CachedFilterState(
+            rows = rows,
+            selections = selections.mapValues { it.value.toSet() },
+            results = results,
+            page = page,
+            hasMore = hasMore,
+            scrollIndex = gridState.firstVisibleItemIndex,
+            scrollOffset = gridState.firstVisibleItemScrollOffset,
+            updatedAt = System.currentTimeMillis()
+        )
+    }
+
+    DisposableEffect(Unit) {
+        onDispose { persistFilterCache() }
+    }
 
     GridBackToTopOnBack(gridState, onReturnedToTop = { runCatching { genreAllFocusRequester.requestFocus() } })
 
@@ -2511,6 +2872,10 @@ private fun FiltersTabContent(
     }
 
     LaunchedEffect(Unit) {
+        if (TvHomeCache.filter != null) {
+            loading = false
+            return@LaunchedEffect
+        }
         loading = true
         try {
             val first = ApiClient.getFilterPage(queryMap(selections), 1)
@@ -2528,6 +2893,7 @@ private fun FiltersTabContent(
                 hasMore = first.hasMore
             }
             error = null
+            persistFilterCache()
         } catch (e: Exception) {
             error = e.message ?: "筛选加载失败"
         } finally {
@@ -2563,7 +2929,7 @@ private fun FiltersTabContent(
 
     fun reload() {
         val version = ++requestVersion
-        loading = true
+        if (results.isEmpty()) loading = true
         val map = selections
         scope.launch {
             try {
@@ -2574,6 +2940,7 @@ private fun FiltersTabContent(
                     page = 1
                     hasMore = result.hasMore
                     error = null
+                    persistFilterCache()
                 }
             } catch (e: Exception) {
                 if (version == requestVersion) error = e.message ?: "筛选加载失败"
@@ -2611,6 +2978,7 @@ private fun FiltersTabContent(
                     results = (results + result.results).distinctBy { it.seriesId }
                     page = nextPage
                     hasMore = result.hasMore && result.results.isNotEmpty()
+                    persistFilterCache()
                 }
             } catch (_: Exception) {
             } finally {

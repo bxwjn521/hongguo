@@ -125,6 +125,9 @@ const app = createApp({
     const catalogError = ref(null);
     const hasMore = ref(false);
     const mineRefreshing = ref(false);
+    const reservationOnlineRefreshing = ref(false);
+    // 预约列表缓存：进入预约标签时先展示缓存，不再每次切换自动重新拉取；刷新需手动触发
+    const reservationListCache = new Map();
     const showBackToTop = ref(false);
     const BACK_TO_TOP_AFTER_COUNT = 20;
     let catalogRequest = 0;
@@ -1227,6 +1230,7 @@ const app = createApp({
     const trafficResetBusyId = ref('');
     let accountSessionsPollTimer = null;
     let presenceTimer = null;
+    let pendingReservationCancelTimer = null;
     const deviceCopied = ref(false);
     const qrLoading = ref(false);
     const qrImage = ref('');
@@ -3047,6 +3051,15 @@ const app = createApp({
           url: page => `/api/search?keyword=${encodeURIComponent(submittedKeyword)}&page=${page}`,
         };
       }
+      if (tab === 'reservation-online') {
+        if (!account.value) return { kind: 'empty' };
+        return {
+          kind: 'server',
+          shape: 'reservation',
+          withAuth: true,
+          url: page => `/api/reservations?page=${page}&online=1`,
+        };
+      }
       if (tab === 'rankings') {
         return {
           kind: 'server',
@@ -3090,6 +3103,40 @@ const app = createApp({
       };
     }
 
+    function reservationCacheKey(tab = currentTab.value, online = reservationOnline.value) {
+      if (!account.value) return '';
+      const aid = String(account.value?.id || account.value?.user_id || account.value?.nickname || 'account');
+      if (tab === 'reservation-online') return `${aid}:online`;
+      if (tab === 'reservations') return `${aid}:mine:${online ? '1' : '0'}`;
+      return '';
+    }
+
+    function saveReservationCache() {
+      const key = reservationCacheKey();
+      if (!key) return;
+      reservationListCache.set(key, {
+        items: catalogBuffer.map(item => ({ ...item })),
+        page: catalogServerPage,
+        serverHasMore: catalogServerHasMore,
+        visible: posterVisibleCount,
+      });
+    }
+
+    function restoreReservationCache(key) {
+      const cached = key ? reservationListCache.get(key) : null;
+      if (!cached) return false;
+      catalogRequest++;
+      loadingCatalog.value = false;
+      loadingMoreCatalog.value = false;
+      catalogError.value = null;
+      catalogBuffer = cached.items.map(item => ({ ...item }));
+      catalogServerPage = cached.page || 0;
+      catalogServerHasMore = !!cached.serverHasMore;
+      posterVisibleCount = cached.visible || POSTER_BATCH_SIZE;
+      syncPosterVisible();
+      return true;
+    }
+
     function syncPosterVisible() {
       currentDramas.value = catalogBuffer.slice(0, posterVisibleCount);
       hasMore.value = catalogBuffer.length > posterVisibleCount || catalogServerHasMore;
@@ -3131,6 +3178,16 @@ const app = createApp({
         await loadCatalog();
       } finally {
         mineRefreshing.value = false;
+      }
+    }
+
+    async function refreshReservationOnline() {
+      if (currentTab.value !== 'reservation-online' || reservationOnlineRefreshing.value || loadingCatalog.value) return;
+      reservationOnlineRefreshing.value = true;
+      try {
+        await loadCatalog();
+      } finally {
+        reservationOnlineRefreshing.value = false;
       }
     }
 
@@ -3247,6 +3304,7 @@ const app = createApp({
           if (!added) break;
         }
         syncPosterVisible();
+        saveReservationCache();
       } catch (err) {
         if (request !== catalogRequest) return;
         console.error('加载短剧列表失败:', err);
@@ -3285,6 +3343,7 @@ const app = createApp({
         if (request !== catalogRequest) return;
         posterVisibleCount = nextVisible;
         syncPosterVisible();
+        saveReservationCache();
       } catch (err) {
         if (request === catalogRequest) {
           console.error('加载短剧列表失败:', err);
@@ -3445,12 +3504,13 @@ const app = createApp({
     // ================= 自动播放流（AI / 真人） =================
 
     function reloadFeedForAccountChange() {
+      reservationListCache.clear();
       if (AUTO_FLOW_TABS.includes(currentTab.value)) {
         startAutoFlow(currentTab.value, { autoPlay: true });
         return;
       }
       if (viewMode.value !== 'catalog') return;
-      if (['favorites', 'history', 'reservations'].includes(currentTab.value) || !submittedKeyword) {
+      if (['favorites', 'history', 'reservations', 'reservation-online'].includes(currentTab.value) || !submittedKeyword) {
         loadCatalog();
       }
     }
@@ -4269,7 +4329,12 @@ const app = createApp({
           loadRankingMeta();
         } else {
           if (tab === 'rankings') loadRankingMeta();
-          loadCatalog();
+          const reservationKey = reservationCacheKey(tab);
+          if (reservationKey && restoreReservationCache(reservationKey)) {
+            // 预约列表使用缓存立即展示，不自动重新请求
+          } else {
+            loadCatalog();
+          }
         }
       }
     }
@@ -4284,7 +4349,12 @@ const app = createApp({
       if (reservationOnline.value === next) return;
       reservationOnline.value = next;
       currentPage.value = 1;
-      loadCatalog();
+      const reservationKey = reservationCacheKey();
+      if (reservationKey && restoreReservationCache(reservationKey)) {
+        // 已缓存的预约列表直接展示，手动刷新时再请求
+      } else {
+        loadCatalog();
+      }
     }
 
     function goHome() {
@@ -5075,14 +5145,16 @@ const app = createApp({
       return openTheater(drama);
     }
 
-    async function requestCancelReservation(seriesId, itemId = '') {
+    async function requestCancelReservation(seriesId, itemId = '', online = true) {
       const id = String(seriesId || '').trim();
       if (!id) throw new Error('预约剧集编号无效');
       const reservationItemId = String(itemId || '').trim();
       const payload = {
         seriesId: id,
         reserved: false,
-        ...(reservationItemId && reservationItemId !== id ? { itemId: reservationItemId } : {}),
+        // 官方取消接口按预约条目 ID 提交，始终传 itemId，并区分已上线/未上线
+        itemId: reservationItemId || id,
+        online: online !== false,
       };
       const res = await fetch('/api/reservations', {
         method: 'POST',
@@ -5104,16 +5176,14 @@ const app = createApp({
       }
       reservationBusyId.value = id;
       try {
-        await requestCancelReservation(id, drama?.reservation_id || '');
+        await requestCancelReservation(id, drama?.reservation_id || '', drama?.online !== false);
         const next = new Set(reservedSeriesIds.value);
         next.delete(id);
         reservedSeriesIds.value = next;
         catalogBuffer = catalogBuffer.filter(item => !(item?.source === 'reservation' && String(item?.series_id) === id));
         syncPosterVisible();
+        saveReservationCache();
         notify('已取消预约');
-        if (currentTab.value === 'reservations' && !currentDramas.value.length && hasMore.value) {
-          loadCatalog();
-        }
       } catch (err) {
         notify(err.message || '取消预约失败，请稍后重试');
       } finally {
@@ -5184,20 +5254,73 @@ const app = createApp({
       }
     }
 
+    const AUTO_CANCEL_PENDING_KEY = 'hongguo_pending_reservation_cancel_v1';
+    function loadPendingAutoCancels() {
+      try {
+        const all = JSON.parse(localStorage.getItem(AUTO_CANCEL_PENDING_KEY) || '{}');
+        const key = currentAccountFavoritesKey();
+        const map = key && all && typeof all[key] === 'object' && all[key] ? all[key] : {};
+        return { ...map };
+      } catch { return {}; }
+    }
+    function savePendingAutoCancels(map) {
+      try {
+        const key = currentAccountFavoritesKey();
+        if (!key) return;
+        let all = {};
+        try { all = JSON.parse(localStorage.getItem(AUTO_CANCEL_PENDING_KEY) || '{}') || {}; } catch { all = {}; }
+        if (map && Object.keys(map).length) all[key] = map; else delete all[key];
+        localStorage.setItem(AUTO_CANCEL_PENDING_KEY, JSON.stringify(all));
+      } catch {}
+    }
+    function setPendingAutoCancel(seriesId, itemId = '') {
+      const map = loadPendingAutoCancels();
+      map[String(seriesId)] = String(itemId || '');
+      savePendingAutoCancels(map);
+    }
+    function clearPendingAutoCancel(seriesId) {
+      const map = loadPendingAutoCancels();
+      if (Object.prototype.hasOwnProperty.call(map, String(seriesId))) {
+        delete map[String(seriesId)];
+        savePendingAutoCancels(map);
+      }
+    }
+    async function retryPendingAutoCancels() {
+      if (!account.value || reservationBusyId.value) return;
+      const map = loadPendingAutoCancels();
+      const entries = Object.entries(map);
+      if (!entries.length) return;
+      for (const [seriesId, itemId] of entries) {
+        try {
+          await requestCancelReservation(seriesId, itemId);
+          clearPendingAutoCancel(seriesId);
+          const next = new Set(reservedSeriesIds.value);
+          next.delete(seriesId);
+          reservedSeriesIds.value = next;
+          catalogBuffer = catalogBuffer.filter(item => !(item?.source === 'reservation' && String(item?.series_id) === seriesId));
+          if (currentDramas.value.length !== catalogBuffer.slice(0, posterVisibleCount).length) syncPosterVisible();
+          saveReservationCache();
+        } catch (err) {
+          console.error('重试自动取消预约失败:', err);
+        }
+      }
+    }
     async function autoCancelOnlineReservation(seriesId, itemId = '') {
       const id = String(seriesId || '').trim();
       if (!id || !account.value || autoCancelledReservations.has(id)) return;
       autoCancelledReservations.add(id);
       try {
         await requestCancelReservation(id, itemId);
+        clearPendingAutoCancel(id);
         const next = new Set(reservedSeriesIds.value);
         next.delete(id);
         reservedSeriesIds.value = next;
         catalogBuffer = catalogBuffer.filter(item => !(item?.source === 'reservation' && String(item?.series_id) === id));
         syncPosterVisible();
-        notify('已看完最后一集，已自动取消预约');
+        saveReservationCache();
       } catch (err) {
         autoCancelledReservations.delete(id);
+        setPendingAutoCancel(id, itemId);
         console.error('自动取消预约失败:', err);
       }
     }
@@ -6768,6 +6891,7 @@ const app = createApp({
         applyPlaybackPauseState('background', false);
         // 浏览器从后台切回前台时重新触发一次更新检测，刷新菜单红点状态。
         checkForUpdate();
+        retryPendingAutoCancels();
       }
     }
 
@@ -7062,6 +7186,8 @@ const app = createApp({
       }
       reportPresence();
       presenceTimer = setInterval(() => { reportPresence(); }, 5000);
+      pendingReservationCancelTimer = setInterval(() => { retryPendingAutoCancels(); }, 60000);
+      retryPendingAutoCancels();
       const updateClock = () => {
         try {
           const now = new Date();
@@ -7105,6 +7231,7 @@ const app = createApp({
       stopAccountPolling();
       if (accountSessionsPollTimer) { clearInterval(accountSessionsPollTimer); accountSessionsPollTimer = null; }
       if (presenceTimer) { clearInterval(presenceTimer); presenceTimer = null; }
+      if (pendingReservationCancelTimer) { clearInterval(pendingReservationCancelTimer); pendingReservationCancelTimer = null; }
       if (clockTimer) { clearInterval(clockTimer); clockTimer = null; }
       if (netSpeedTimer) { clearInterval(netSpeedTimer); netSpeedTimer = null; }
       clearVolumePopupHideTimer();
@@ -7200,7 +7327,7 @@ const app = createApp({
       checkCatalogAutoLoad,
       loadPreferences, loadSearchHistory,
       handleCatalogScroll,
-      mineRefreshing, refreshMineList, showBackToTop, scrollToCatalogTop, updateBackToTopVisibility,
+      mineRefreshing, refreshMineList, reservationOnlineRefreshing, refreshReservationOnline, showBackToTop, scrollToCatalogTop, updateBackToTopVisibility,
       handleSearch,
       quickSearch,
       switchTab, openMineTab, switchMineTab,

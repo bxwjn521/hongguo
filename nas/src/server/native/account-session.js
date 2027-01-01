@@ -2407,28 +2407,40 @@ function createAccountService({
       return publicAccount(parseReservationsPage(raw, Boolean(online), cleanCover));
     },
 
-    async setReservation({ itemId, reserved = true } = {}) {
+    async setReservation({ itemId, reserved = true, online = true, byReservationItem = false } = {}) {
       await ensureRestored();
       const current = credentials;
       if (!current || !profile) return { success: false, signedIn: false, error: '请先登录红果账号' };
-      const payload = buildReservationPayload({ itemId, reserved: reserved !== false });
+      const wantReserved = reserved !== false;
+      if (!wantReserved && byReservationItem) {
+        // 官方预约列表取消接口：item_id 是预约条目 ID（不是播放剧集 series_id）
+        const raw = await accountJson(current, '/reading/user/subscribe/delete/v1/', {}, {
+          payload: { tab_type: 13, item_id: [String(itemId)], is_online: online !== false },
+          gzip: true,
+          host: 'api5-normal-lq.fqnovel.com',
+        });
+        assertOkCode(raw, '取消预约失败');
+        return { success: true, reserved: false };
+      }
+      const payload = buildReservationPayload({ itemId, reserved: wantReserved });
       const raw = await accountJson(current, '/reading/bookapi/search/uncover_subscribe/v1/', {}, {
         payload,
         gzip: true,
         host: 'api5-normal-lq.fqnovel.com',
       });
-      assertOkCode(raw, reserved !== false ? '预约失败' : '取消预约失败');
-      return { success: true, reserved: reserved !== false };
+      assertOkCode(raw, wantReserved ? '预约失败' : '取消预约失败');
+      return { success: true, reserved: wantReserved };
     },
 
-    async deleteReservations(itemIds) {
+    async deleteReservations(itemIds, online = true) {
       await ensureRestored();
       const current = credentials;
       if (!current || !profile) return { success: false, signedIn: false, error: '请先登录红果账号' };
       const ids = [...new Set((Array.isArray(itemIds) ? itemIds : [itemIds]).map(id => validNumericId(id, 6, 30)).filter(Boolean))];
       if (!ids.length) throw new Error('请选择要删除的预约');
-      const raw = await accountJson(current, '/reading/user/subscribe/delete/v', {}, {
-        payload: { tab_type: 13, item_ids: ids },
+      const raw = await accountJson(current, '/reading/user/subscribe/delete/v1/', {}, {
+        payload: { tab_type: 13, item_id: ids, is_online: online !== false },
+        gzip: true,
         host: 'api5-normal-lq.fqnovel.com',
       });
       assertOkCode(raw, '删除预约失败');

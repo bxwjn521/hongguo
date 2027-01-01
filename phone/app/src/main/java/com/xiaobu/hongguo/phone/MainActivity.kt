@@ -263,6 +263,7 @@ private fun PhoneApp(debugScreen: String? = null) {
     var screen by remember { mutableStateOf<PhoneScreen>(if (debugScreen == "rank") PhoneScreen.Catalog else PhoneScreen.Home) }
     var returnScreen by remember { mutableStateOf<PhoneScreen>(PhoneScreen.Home) }
     var homeTab by remember { mutableStateOf(FeedTab.RECOMMEND) }
+    var homeReservationSelected by remember { mutableStateOf(false) }
     var homeAutoPlayEnabled by remember { mutableStateOf(true) }
     var showSearch by remember { mutableStateOf(false) }
     // 首页自动播放画布不可见时（打开搜索、切换其他标签/页面）暂停视频，返回首页后继续播放
@@ -545,6 +546,9 @@ private fun PhoneApp(debugScreen: String? = null) {
                     onTabChanged = { homeTab = it },
                     onOpenSearch = { showSearch = true },
                     onPlay = { series, detail, index -> openPlayerAnimated(series, detail, index) },
+                    reservationSelected = homeReservationSelected,
+                    onReservationSelected = { homeReservationSelected = it },
+                    onOpenReservation = { series -> openSeries(series) },
                     onCommentOpenChanged = { homeCommentsOpen = it },
                     autoPlayEnabled = homeAutoPlayEnabled,
                     onAutoPlayEnabled = { homeAutoPlayEnabled = it },
@@ -605,6 +609,9 @@ private fun PhoneApp(debugScreen: String? = null) {
                 onTabChanged = { homeTab = it },
                 onOpenSearch = { showSearch = true },
                 onPlay = { series, detail, index -> openPlayerAnimated(series, detail, index) },
+                reservationSelected = homeReservationSelected,
+                onReservationSelected = { homeReservationSelected = it },
+                onOpenReservation = { series -> openSeries(series) },
                 onCommentOpenChanged = { homeCommentsOpen = it },
                 autoPlayEnabled = homeAutoPlayEnabled,
                 onAutoPlayEnabled = { homeAutoPlayEnabled = it },

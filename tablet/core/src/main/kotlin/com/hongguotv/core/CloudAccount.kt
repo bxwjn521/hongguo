@@ -6,6 +6,10 @@ package com.hongguotv.core
 
 import java.io.File
 import java.io.IOException
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -104,7 +108,17 @@ data class CloudReservation(
     val online: Boolean,
     val publishAt: Long,
     val publishText: String = "",
+    val itemId: String = "",
 )
+
+/** 与官方一致的预约上线日期格式：同年显示「MM月dd日」，跨年显示「yyyy年MM月dd日」。 */
+fun formatExpectedOnlineDate(publishAtMillis: Long, nowMillis: Long = System.currentTimeMillis()): String {
+    if (publishAtMillis <= 0L) return ""
+    val nowYear = Calendar.getInstance().apply { timeInMillis = nowMillis }.get(Calendar.YEAR)
+    val targetYear = Calendar.getInstance().apply { timeInMillis = publishAtMillis }.get(Calendar.YEAR)
+    val pattern = if (nowYear == targetYear) "MM月dd日" else "yyyy年MM月dd日"
+    return SimpleDateFormat(pattern, Locale.getDefault()).format(Date(publishAtMillis))
+}
 
 class CloudAccountClient(private val http: OkHttpClient) {
     fun registerDevice(): DeviceRegister.Registered? {
@@ -511,6 +525,26 @@ class CloudAccountClient(private val http: OkHttpClient) {
         json(credentials, "/reading/bookapi/search/uncover_subscribe/v1/", body = body, gzip = true)
     }
 
+    /** 官方预约列表取消接口；item_id 是预约条目 ID（不是播放剧集 series_id）。 */
+    fun cancelSubscriptions(credentials: AccountCredentials, itemIds: Collection<String>, online: Boolean = true) {
+        val ids = itemIds.map { it.trim() }.filter { it.matches(Regex("[0-9]{1,30}")) }.distinct()
+        require(ids.isNotEmpty()) { "预约编号无效" }
+        val body =
+            JSONObject()
+                .put("item_id", JSONArray(ids))
+                .put("is_online", online)
+                .put("tab_type", 13)
+                .toString()
+                .toByteArray()
+        json(
+            credentials,
+            "/reading/user/subscribe/delete/v1/",
+            body = body,
+            gzip = true,
+            host = "api5-normal-lq.fqnovel.com",
+        )
+    }
+
     fun upload(credentials: AccountCredentials, progress: CloudProgress, episodeCount: Int) {
         require(
             progress.series.id.matches(Regex("[0-9]{1,30}")) &&
@@ -746,10 +780,21 @@ class CloudAccountClient(private val http: OkHttpClient) {
                                 .ifBlank { video.str("cover") }
                                 .ifBlank { video.str("cover_url") }
                                 .ifBlank { video.str("thumb_url") }
-                        val stamp =
-                            row.optLong("schedule_publish_time").coerceAtLeast(0).let {
-                                if (it in 1..9999999999L) it * 1000 else it
-                            }
+                        // 未上线预约的时间在 expected_publish_time；已上线条目用 schedule_publish_time。
+                        val scheduleRaw =
+                            row.optLong("schedule_publish_time")
+                                .coerceAtLeast(0)
+                                .takeIf { it > 0 }
+                                ?: video.optLong("schedule_publish_time").coerceAtLeast(0)
+                        val expectedRaw =
+                            row.optLong("expected_publish_time")
+                                .coerceAtLeast(0)
+                                .takeIf { it > 0 }
+                                ?: video.optLong("expected_publish_time").coerceAtLeast(0)
+                        val stampRaw =
+                            if (online) scheduleRaw.takeIf { it > 0 } ?: expectedRaw
+                            else expectedRaw.takeIf { it > 0 } ?: scheduleRaw
+                        val stamp = stampRaw.let { if (it in 1..9999999999L) it * 1000 else it }
                         val series =
                             Series(
                                 id,
@@ -767,7 +812,13 @@ class CloudAccountClient(private val http: OkHttpClient) {
                                 video.str("category"),
                                 OfficialBadge.extract(video, row),
                             )
-                        CloudReservation(series, online, stamp, row.str("expected_rec_text"))
+                        CloudReservation(
+                            series,
+                            online,
+                            stamp,
+                            row.str("expected_rec_text"),
+                            row.str("item_id").ifBlank { row.str("item_id_str") },
+                        )
                     }
                     .distinctBy { it.series.id }
             if (rows.length() > 0 && result.isEmpty()) throw IOException("预约条目格式已变化，请稍后重试")

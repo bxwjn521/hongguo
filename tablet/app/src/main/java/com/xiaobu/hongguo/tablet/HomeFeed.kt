@@ -29,6 +29,8 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -43,11 +45,16 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.pager.VerticalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material.icons.Icons
@@ -55,6 +62,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -87,6 +95,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.zIndex
+import coil.compose.AsyncImage
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -128,6 +137,12 @@ class FeedTabState {
     var loaded by mutableStateOf(false)
     var error by mutableStateOf<String?>(null)
     internal var generation: Int = 0
+    // 各标签最近停留的页、剧集与播放进度，切换回来时直接续播而不重新从头加载
+    var lastPage: Int = 0
+    var lastSeriesId: String = ""
+    var lastEpisodeIndex: Int = 0
+    var lastPositionMs: Long = 0L
+    var hasSession: Boolean = false
 }
 
 class HomeFeedState(private val repository: ContentRepository) {
@@ -142,6 +157,26 @@ class HomeFeedState(private val repository: ContentRepository) {
     fun state(tab: FeedTab) = tabs.getValue(tab)
 
     fun hintFor(seriesId: String): TrialHint? = hints[seriesId]
+
+    /** 当前播放器里装着哪个首页标签的视频；切到其他标签时保持该标签的播放器会话。 */
+    var playerTab: FeedTab? = null
+
+    fun updateSession(tab: FeedTab, seriesId: String, episodeIndex: Int, positionMs: Long) {
+        val st = state(tab)
+        st.lastSeriesId = seriesId
+        st.lastEpisodeIndex = episodeIndex
+        st.lastPositionMs = positionMs.coerceAtLeast(0L)
+        st.hasSession = true
+        playerTab = tab
+    }
+
+    fun savePlaybackSession(tab: FeedTab, player: PhonePlayer) {
+        val st = state(tab)
+        val series = player.currentSeries ?: return
+        if (st.items.none { it.id == series.id } && st.lastSeriesId != series.id) return
+        val pos = runCatching { player.smoothPositionMs() }.getOrDefault(player.positionMs).coerceAtLeast(0L)
+        updateSession(tab, series.id, player.currentEpisodeIndex, pos)
+    }
 
     suspend fun ensureLoaded(tab: FeedTab) {
         val st = state(tab)
@@ -180,6 +215,12 @@ class HomeFeedState(private val repository: ContentRepository) {
         st.hasMore = true
         st.loaded = false
         st.error = null
+        st.lastPage = 0
+        st.lastSeriesId = ""
+        st.lastEpisodeIndex = 0
+        st.lastPositionMs = 0L
+        st.hasSession = false
+        if (playerTab == tab) playerTab = null
         loadNext(tab)
     }
 
@@ -311,12 +352,24 @@ fun HomeFeedScreen(
     onOpenPlayDrag: (Float) -> Unit = {},
     onOpenPlayDragEnd: (Float, Float) -> Unit = { _, _ -> },
     onOpenPlayDragCancel: () -> Unit = {},
+    reservationSelected: Boolean = false,
+    onReservationSelected: (Boolean) -> Unit = {},
+    onOpenReservation: (Series) -> Unit = {},
     modifier: Modifier = Modifier,
     landscapePane: Boolean = false,
     onOpenSideComments: ((Series) -> Unit)? = null,
     initialCommentsFor: Series? = null,
     onCommentsForChanged: ((Series?) -> Unit)? = null,
 ) {
+    if (reservationSelected) {
+        ReservationHomeTabPage(
+            onTabChanged = { next -> onReservationSelected(false); onTabChanged(next) },
+            onOpenSearch = onOpenSearch,
+            onOpenReservation = onOpenReservation,
+            modifier = modifier,
+        )
+        return
+    }
     var commentsFor by remember { mutableStateOf<Series?>(initialCommentsFor) }
     var commentTotal by remember { mutableStateOf(0L) }
     var commentComposerActive by remember { mutableStateOf(false) }
@@ -332,6 +385,16 @@ fun HomeFeedScreen(
     val scope = rememberCoroutineScope()
     val st = homeState.state(tab)
     LaunchedEffect(tab) { homeState.ensureLoaded(tab) }
+    // 启动后在后台并行预加载其余标签，切换到真人 / AI / 推荐时直接用已有数据，不阻塞首屏
+    LaunchedEffect(Unit) {
+        FeedTab.entries.forEach { item ->
+            if (item != tab) launch { homeState.ensureLoaded(item) }
+        }
+    }
+    // 离开当前标签（切标签/进入预约页/离开首页）前保存播放会话，回来时继续播放
+    androidx.compose.runtime.DisposableEffect(tab) {
+        onDispose { homeState.savePlaybackSession(tab, player) }
+    }
     LaunchedEffect(commentsFor != null, landscapePane) {
         if (!landscapePane) {
             val open = commentsFor != null
@@ -413,11 +476,28 @@ fun HomeFeedScreen(
                 }
             }
         } else {
+            key(tab) {
             val activeSeriesId = player.currentSeries?.id
-            val initialPage = remember(st.items.size, activeSeriesId) {
-                val id = activeSeriesId
-                if (id.isNullOrBlank()) 0
-                else st.items.indexOfFirst { it.id == id }.takeIf { it >= 0 } ?: 0
+            val initialPage = remember(tab, st.items.size, activeSeriesId, st.lastSeriesId, st.lastPage) {
+                val activeIndex = if (homeState.playerTab == tab && !activeSeriesId.isNullOrBlank()) {
+                    st.items.indexOfFirst { it.id == activeSeriesId }
+                } else {
+                    -1
+                }
+                if (activeIndex >= 0) {
+                    activeIndex
+                } else {
+                    val lastIndex = if (st.lastSeriesId.isNotBlank()) {
+                        st.items.indexOfFirst { it.id == st.lastSeriesId }
+                    } else {
+                        -1
+                    }
+                    if (lastIndex >= 0) {
+                        lastIndex
+                    } else {
+                        st.lastPage.coerceIn(0, (st.items.size - 1).coerceAtLeast(0))
+                    }
+                }
             }
             val pagerState = rememberPagerState(initialPage = initialPage, pageCount = { st.items.size })
             // 对齐 TV 自动播放流：当前季最后一集播完且无下一季时，自动滑到首页下一部作品
@@ -521,26 +601,45 @@ fun HomeFeedScreen(
                         lastChangeAt = now
                         lastPageSeen = page
                     }
+                    st.lastPage = page
                     if (rapid) delay(120)
                     if (pageChanged) SwipedSeriesStore.markSwiped(series.id)
                     player.playContext = PlayContext.HOME
-                    // 从播放页返回首页时保留当前播放，不重新播放/中断
+                    // 从播放页返回/切回原标签：播放器仍保留该剧时直接继续播放，不重新加载
                     if (player.currentSeries?.id == series.id && player.currentVid.isNotBlank()) {
+                        homeState.playerTab = tab
+                        if (!player.playing && !player.loading && player.error == null) {
+                            player.resumePlaybackIfPaused()
+                        }
                         return@collectLatest
                     }
+                    // 切回之前停留过的标签：从该标签上次的剧集与进度继续播放
+                    val sessionMatch = st.hasSession && st.lastSeriesId == series.id
                     kotlinx.coroutines.withTimeoutOrNull(1500L) { AccountManager.refreshCloudHistory() }
                     val hist = LocalStore.historyFor(series.id)
                     val cached = player.cachedDetail(series.id)
                     if (cached != null) {
-                        val idx = hist?.episodeIndex?.coerceIn(0, (cached.episodes.size - 1).coerceAtLeast(0)) ?: 0
-                        val pos = if (idx == (hist?.episodeIndex ?: -1)) hist?.positionMs ?: 0L else 0L
+                        val targetIdx = if (sessionMatch) st.lastEpisodeIndex else (hist?.episodeIndex ?: 0)
+                        val idx = targetIdx.coerceIn(0, (cached.episodes.size - 1).coerceAtLeast(0))
+                        val pos = when {
+                            sessionMatch -> st.lastPositionMs
+                            idx == (hist?.episodeIndex ?: -1) -> hist?.positionMs ?: 0L
+                            else -> 0L
+                        }
+                        homeState.updateSession(tab, series.id, idx, pos)
                         player.play(series, cached, idx, pos, autoPlay = true)
                     } else {
                         val hint = homeState.hintFor(series.id)
-                        if (hint != null && (hist == null || hist.episodeIndex == 0)) {
+                        val canHintPlay = hint != null && (
+                            if (sessionMatch) st.lastEpisodeIndex == 0
+                            else (hist == null || hist.episodeIndex == 0)
+                        )
+                        if (canHintPlay && hint != null) {
                             player.rememberHint(series, hint.episodeId)
                             val placeholder = Detail(series, listOf(hint.episodeId))
-                            player.play(series, placeholder, 0, hist?.positionMs ?: 0L, autoPlay = true)
+                            val pos = if (sessionMatch) st.lastPositionMs else hist?.positionMs ?: 0L
+                            homeState.updateSession(tab, series.id, 0, pos)
+                            player.play(series, placeholder, 0, pos, autoPlay = true)
                             scope.launch {
                                 runCatching { homeState.detail(series) }.onSuccess { full ->
                                     player.rememberDetail(series, full)
@@ -550,8 +649,14 @@ fun HomeFeedScreen(
                         } else {
                             val detail = try { homeState.detail(series) } catch (_: Exception) { null } ?: return@collectLatest
                             player.rememberDetail(series, detail)
-                            val idx = hist?.episodeIndex?.coerceIn(0, (detail.episodes.size - 1).coerceAtLeast(0)) ?: 0
-                            val pos = if (idx == (hist?.episodeIndex ?: -1)) hist?.positionMs ?: 0L else 0L
+                            val targetIdx = if (sessionMatch) st.lastEpisodeIndex else (hist?.episodeIndex ?: 0)
+                            val idx = targetIdx.coerceIn(0, (detail.episodes.size - 1).coerceAtLeast(0))
+                            val pos = when {
+                                sessionMatch -> st.lastPositionMs
+                                idx == (hist?.episodeIndex ?: -1) -> hist?.positionMs ?: 0L
+                                else -> 0L
+                            }
+                            homeState.updateSession(tab, series.id, idx, pos)
                             player.play(series, detail, idx, pos, autoPlay = true)
                         }
                     }
@@ -605,6 +710,7 @@ fun HomeFeedScreen(
                         landscapePane = landscapePane
                     )
                 }
+            }
             }
             }
         }
@@ -675,8 +781,9 @@ fun HomeFeedScreen(
                         .background(if (selected) Color.White else Color(0xCC4A4A4E))
                         .clickable {
                             if (item != tab) {
+                                homeState.savePlaybackSession(tab, player)
+                                player.pausePlayback()
                                 onTabChanged(item)
-                                player.stop()
                             }
                         }
                         .padding(horizontal = 18.dp, vertical = 7.dp)
@@ -688,6 +795,19 @@ fun HomeFeedScreen(
                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
                     )
                 }
+            }
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(Color(0xCC4A4A4E))
+                    .clickable {
+                        homeState.savePlaybackSession(tab, player)
+                        player.pausePlayback()
+                        onReservationSelected(true)
+                    }
+                    .padding(horizontal = 18.dp, vertical = 7.dp)
+            ) {
+                Text("预约", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Medium)
             }
         }
         if (!landscapePane) {
@@ -1649,3 +1769,139 @@ private fun ActionChip(text: String, onClick: () -> Unit) {
 }
 
 
+
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ReservationHomeTabPage(
+    onTabChanged: (FeedTab) -> Unit,
+    onOpenSearch: () -> Unit,
+    onOpenReservation: (Series) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val signedIn = AccountManager.signedIn
+    val online = LocalStore.reservations.filter { isOnlineReservedEntry(it) }
+    val refreshing = AccountManager.reservationsRefreshing
+    val refreshAction = {
+        if (AccountManager.signedIn && !AccountManager.reservationsRefreshing) {
+            AccountManager.refreshReservations()
+        }
+    }
+    Box(modifier = modifier.fillMaxSize().background(AppBg)) {
+        Row(
+            modifier = Modifier
+                .zIndex(2f)
+                .align(Alignment.TopCenter)
+                .padding(top = 47.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            FeedTab.entries.forEach { item ->
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(Color(0xCC4A4A4E))
+                        .clickable { onTabChanged(item) }
+                        .padding(horizontal = 18.dp, vertical = 7.dp)
+                ) {
+                    Text(item.label, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(Color.White)
+                    .padding(horizontal = 18.dp, vertical = 7.dp)
+            ) {
+                Text("预约", color = Color(0xFF14161D), fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+        Box(
+            modifier = Modifier
+                .zIndex(2f)
+                .align(Alignment.TopEnd)
+                .padding(top = 44.dp, end = 14.dp)
+                .size(40.dp)
+                .clickable(onClick = onOpenSearch),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Default.Search,
+                contentDescription = "搜索",
+                tint = Color.White,
+                modifier = Modifier.size(26.dp)
+            )
+        }
+        when {
+            !signedIn -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text("请先登录", color = TextSub, fontSize = 15.sp)
+            }
+            else -> PullToRefreshBox(
+                isRefreshing = refreshing,
+                onRefresh = refreshAction,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .then(rememberUpSwipeRefreshModifier(refreshing, refreshAction))
+            ) {
+                Box(Modifier.fillMaxSize()) {
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(3),
+                        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 100.dp, bottom = 84.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        items(online, key = { it.series.id }) { entry ->
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(CardBg)
+                                    .clickable { onOpenReservation(entry.series) }
+                            ) {
+                                Box(Modifier.fillMaxWidth().aspectRatio(3f / 4f).background(Color(0xFF1F2230))) {
+                                    AsyncImage(
+                                        model = entry.series.cover,
+                                        contentDescription = entry.series.title,
+                                        contentScale = ContentScale.Fit,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                }
+                                Column(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 8.dp, vertical = 4.dp)) {
+                                    Text(
+                                        entry.series.title,
+                                        color = TextMain,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Spacer(Modifier.height(2.dp))
+                                    Text(
+                                        "已上线",
+                                        color = Color(0xFFFFE14D),
+                                        fontSize = 11.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (online.isEmpty()) {
+                        Box(
+                            modifier = Modifier.fillMaxSize().padding(top = 100.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("暂时没有已上线", color = TextSub, fontSize = 15.sp)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun isOnlineReservedEntry(entry: SavedDrama): Boolean =
+    entry.reservationItemId.isNotBlank() ||
+        (!entry.series.id.startsWith("reservation:") && entry.series.badge != "待上线")

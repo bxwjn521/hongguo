@@ -347,6 +347,10 @@ object TVAccountManager {
         cloud.reserve(credsOrThrow(), RelatedWork(Series(seriesId, ""), "", true), reserved)
     }
 
+    fun cancelReservations(itemIds: List<String>, online: Boolean = true) {
+        cloud.cancelSubscriptions(credsOrThrow(), itemIds, online)
+    }
+
     fun uploadProgress(
         seriesId: String,
         seriesTitle: String,

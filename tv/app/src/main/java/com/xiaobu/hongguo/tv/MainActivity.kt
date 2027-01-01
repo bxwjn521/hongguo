@@ -86,6 +86,7 @@ private fun AppRoot() {
         if (id != stored) prefs.edit().putString(KEY_DEVICE_ID, id).apply()
         TvCore.init(context)
         TVAccountManager.init(context)
+        ReservationCenter.init(context)
         ApiClient.setDeviceId(id)
         val model = listOf(android.os.Build.MANUFACTURER, android.os.Build.MODEL)
             .filter { it.isNotBlank() }
@@ -132,6 +133,9 @@ private fun AppRoot() {
                 }
                 Lifecycle.Event.ON_RESUME -> {
                     appScope.launch(kotlinx.coroutines.Dispatchers.IO) { runCatching { AppUpdateManager.cleanupUpdateApks(context) } }
+                    if (TVAccountManager.signedIn) {
+                        appScope.launch { runCatching { ReservationCenter.retryPendingOnly() } }
+                    }
                     if (wasBackgrounded) {
                         wasBackgrounded = false
                         appScope.launch {
@@ -190,6 +194,9 @@ private fun AppRoot() {
     LaunchedEffect(Unit) {
         val info = AppUpdateManager.checkForUpdate(context).getOrNull()
         if (info != null) startupUpdate = info
+    }
+    LaunchedEffect(TVAccountManager.signedIn) {
+        if (TVAccountManager.signedIn) runCatching { ReservationCenter.refresh(force = true) }
     }
 
     LaunchedEffect(Unit) {
@@ -279,10 +286,13 @@ private fun AppRoot() {
             signedInAccount = account,
             onLoginSuccess = { _, info ->
                 ApiClient.resetFeeds()
+                ReservationCenter.clearForAccountChange()
                 account = info
+                appScope.launch { runCatching { ReservationCenter.refresh(force = true) } }
             },
             onLogout = {
                 ApiClient.resetFeeds()
+                ReservationCenter.clearForAccountChange()
                 account = null
             },
             onEditServer = {

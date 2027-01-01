@@ -29,6 +29,7 @@
         <button class="nav-item" :class="{ active: currentTab === 'real-drama' }" @click="switchTab('real-drama')">真人</button>
         <button class="nav-item" :class="{ active: currentTab === 'ai-drama' }" @click="switchTab('ai-drama')">AI</button>
         <button class="nav-item" :class="{ active: currentTab === 'recommend' }" @click="switchTab('recommend')">推荐</button>
+        <button class="nav-item" :class="{ active: currentTab === 'reservation-online' }" @click="switchTab('reservation-online')">预约</button>
       </nav>
 
       <div class="header-right">
@@ -290,6 +291,21 @@
           <span>{{ mineRefreshing ? '刷新中...' : '刷新' }}</span>
         </button>
 
+        <!-- 首页预约标签：手动刷新按钮 -->
+        <button
+          v-if="currentTab === 'reservation-online' && account"
+          type="button"
+          class="mine-refresh-btn"
+          :class="{ spinning: reservationOnlineRefreshing }"
+          :disabled="reservationOnlineRefreshing || loadingCatalog"
+          @click="refreshReservationOnline"
+          title="刷新列表"
+          aria-label="刷新列表"
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+          <span>{{ reservationOnlineRefreshing ? '刷新中...' : '刷新' }}</span>
+        </button>
+
         <!-- 我的页：历史 / 预约 / 收藏 -->
         <div v-if="isMineTab" class="discover-panel mine-panel">
           <div class="discover-chips mine-panel-chips">
@@ -392,10 +408,10 @@
         <!-- 列表空状态 -->
         <div v-else-if="currentDramas.length === 0" class="empty-state">
           <span class="empty-icon">📺</span>
-          <h3>{{ currentTab === 'history' ? (account ? '暂无同步的观看历史' : '暂无观看历史') : currentTab === 'favorites' ? (account ? '暂无收藏短剧' : '请先登录') : currentTab === 'reservations' ? (account ? (reservationOnline ? '暂无已上线预约短剧' : '暂无未上线预约短剧') : '请先登录') : currentTab === 'rankings' ? (isCharacterRanking ? '该榜单暂无角色' : isActorRanking ? '该榜单暂无演员' : '该榜单暂无短剧') : currentTab === 'filters' ? '当前筛选条件下暂无短剧' : '暂无相关短剧内容' }}</h3>
-          <p>{{ currentTab === 'history' ? (account ? '手机端与网页端的观看记录会同步显示在这里' : '播放过的短剧会显示在这里') : currentTab === 'favorites' ? (account ? '在播放页点击星形收藏后，会同步显示在这里' : '登录红果账号后可查看收藏短剧') : currentTab === 'reservations' ? (account ? (reservationOnline ? '已上线的预约短剧会显示在这里' : '预约的待上线新剧会显示在这里') : '登录红果账号后可查看预约短剧') : currentTab === 'rankings' ? (isActorRanking ? '换个榜单试试吧' : '换个榜单或频道试试吧') : currentTab === 'filters' ? '换个筛选条件试试吧' : currentTab === 'search' ? '未找到相关短剧，换个搜索关键词试试吧' : '换个搜索关键词，或者切换分类标签试试吧' }}</p>
+          <h3>{{ currentTab === 'history' ? (account ? '暂无同步的观看历史' : '暂无观看历史') : currentTab === 'favorites' ? (account ? '暂无收藏短剧' : '请先登录') : currentTab === 'reservation-online' ? (account ? '暂时没有已上线' : '请先登录') : currentTab === 'reservations' ? (account ? (reservationOnline ? '暂无已上线预约短剧' : '暂无未上线预约短剧') : '请先登录') : currentTab === 'rankings' ? (isCharacterRanking ? '该榜单暂无角色' : isActorRanking ? '该榜单暂无演员' : '该榜单暂无短剧') : currentTab === 'filters' ? '当前筛选条件下暂无短剧' : '暂无相关短剧内容' }}</h3>
+          <p>{{ currentTab === 'history' ? (account ? '手机端与网页端的观看记录会同步显示在这里' : '播放过的短剧会显示在这里') : currentTab === 'favorites' ? (account ? '在播放页点击星形收藏后，会同步显示在这里' : '登录红果账号后可查看收藏短剧') : currentTab === 'reservation-online' ? (account ? '已上线的预约短剧会显示在这里' : '登录红果账号后可查看预约短剧') : currentTab === 'reservations' ? (account ? (reservationOnline ? '已上线的预约短剧会显示在这里' : '预约的待上线新剧会显示在这里') : '登录红果账号后可查看预约短剧') : currentTab === 'rankings' ? (isActorRanking ? '换个榜单试试吧' : '换个榜单或频道试试吧') : currentTab === 'filters' ? '换个筛选条件试试吧' : currentTab === 'search' ? '未找到相关短剧，换个搜索关键词试试吧' : '换个搜索关键词，或者切换分类标签试试吧' }}</p>
           <button
-            v-if="!account && (currentTab === 'favorites' || currentTab === 'reservations')"
+            v-if="!account && (currentTab === 'favorites' || currentTab === 'reservations' || currentTab === 'reservation-online')"
             class="retry-btn"
             style="margin-top: 14px; padding: 8px 20px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.2); background: rgba(255,255,255,0.08); color: #fff; cursor: pointer;"
             @click="openAccountModal"

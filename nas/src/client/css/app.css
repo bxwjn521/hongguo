@@ -5190,7 +5190,7 @@ html.platform-win .app-header.detail-corner-header .header-right::after {
   margin: 2px 0 0;
   font-size: 12px;
   line-height: 1.4;
-  color: rgba(255, 196, 120, 0.95);
+  color: #ffe14d;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;

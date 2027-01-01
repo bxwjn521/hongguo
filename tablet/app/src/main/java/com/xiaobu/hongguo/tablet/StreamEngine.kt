@@ -210,6 +210,10 @@ class PhonePlayer(
                     val d = currentDetail
                     val s = currentSeries
                     val next = currentEpisodeIndex + 1
+                    if (d != null && s != null && next >= d.episodes.size) {
+                        // 已上线预约剧播完最后一集：后台取消预约，失败保留条目并等待重试。
+                        AccountManager.autoCancelOnlineReservation(s.id)
+                    }
                     if (d != null && s != null) {
                         val homeEnded = onHomeEpisodeEnded
                         if (playContext == PlayContext.HOME && homeEnded != null) {
@@ -647,6 +651,24 @@ class PhonePlayer(
             } catch (_: Exception) {
             }
         }
+    }
+
+    /** 首页切换标签时暂停当前视频但保留片源与进度，返回该标签时继续播放，不重新加载。 */
+    fun pausePlayback() {
+        runCatching { active.pause() }
+        active.playWhenReady = false
+    }
+
+    /** 返回暂停前所在标签时继续播放（仅在播放器仍保留该片源时生效）。 */
+    fun resumePlaybackIfPaused(): Boolean {
+        if (currentSeries == null || currentVid.isBlank()) return false
+        if (active.playbackState == Player.STATE_IDLE || active.playbackState == Player.STATE_ENDED) return false
+        if (active.isPlaying || active.playWhenReady) return false
+        runCatching {
+            active.playWhenReady = true
+            active.play()
+        }
+        return true
     }
 
     fun pauseForBackground(): Boolean {

@@ -142,7 +142,9 @@ fun AutoFlowTabContent(
     onPlay: (SeriesDetail, Int) -> Unit,
     onRequestTopBarFocus: () -> Unit,
     searchOpen: Boolean = false,
-    paused: Boolean = false
+    paused: Boolean = false,
+    active: Boolean = true,
+    ownsPlayer: Boolean = true
 ) {
     val category = when (tab) {
         HomeTab.REAL -> "real-drama"
@@ -152,6 +154,9 @@ fun AutoFlowTabContent(
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val swipedStore = remember { SwipedSeriesStore(context) }
+    val ownsPlayerState = rememberUpdatedState(ownsPlayer)
+    val activeState = rememberUpdatedState(active)
+    val pausedState = rememberUpdatedState(paused)
     var canvasFocused by remember { mutableStateOf(false) }
 
     val restoredDrama = restoreSnapshot?.detail?.let { d ->
@@ -191,9 +196,62 @@ fun AutoFlowTabContent(
     var restoredSession by remember(category) { mutableStateOf(restoreSnapshot != null) }
 
     val arrowHold = remember(category) { ArrowHoldState() }
-    val searchOpenState = rememberUpdatedState(searchOpen || paused)
+    val searchOpenState = rememberUpdatedState(searchOpen || paused || !active || !ownsPlayer)
     val canvasProgress = remember(category) { mutableMapOf<String, CanvasProgress>() }
     val detailCache = remember(category) { mutableMapOf<String, SeriesDetail>() }
+    var initialized by remember(category) { mutableStateOf(false) }
+    var savedPositionMs by remember(category) { mutableStateOf(0L) }
+    var restoreToken by remember(category) { mutableIntStateOf(0) }
+    var restoreJob by remember(category) { mutableStateOf<Job?>(null) }
+
+    fun captureCurrentPosition() {
+        val d = currentDetail ?: return
+        val ep = d.episodes.firstOrNull { it.index == currentEpisodeIndex } ?: return
+        val mediaId = exoPlayer.currentMediaItem?.mediaId.orEmpty()
+        val pos = if (mediaId.startsWith("${ep.vid}#")) {
+            runCatching { exoPlayer.currentPosition }.getOrDefault(savedPositionMs).coerceAtLeast(0L)
+        } else {
+            savedPositionMs
+        }
+        savedPositionMs = pos
+        if (pos > 0L) canvasProgress[d.seriesId] = CanvasProgress(currentEpisodeIndex, pos)
+    }
+
+    fun restoreCurrentForOwner() {
+        val detail = currentDetail ?: return
+        val ep = detail.episodes.firstOrNull { it.index == currentEpisodeIndex } ?: return
+        restoreJob?.cancel()
+        val token = ++restoreToken
+        restoreJob = scope.launch {
+            loadingDetail = true
+            try {
+                val opened = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    runCatching { TvPlayback.open(ep.vid, "auto") }.getOrNull()
+                }
+                if (opened == null) {
+                    if (token == restoreToken && ownsPlayerState.value) error = "播放加载失败，请稍后重试"
+                    return@launch
+                }
+                if (token != restoreToken || !ownsPlayerState.value) {
+                    opened.close()
+                    return@launch
+                }
+                val old = TvPlayback.swapCurrent(opened)
+                val source = TvPlayback.mediaSource(opened)
+                val pos = savedPositionMs.coerceAtLeast(0L)
+                if (pos > 0L) exoPlayer.setMediaSource(source, pos) else exoPlayer.setMediaSource(source)
+                exoPlayer.prepare()
+                PlaybackSettings.apply(exoPlayer)
+                error = null
+                val shouldPlay = !searchOpenState.value
+                exoPlayer.playWhenReady = shouldPlay
+                if (shouldPlay) runCatching { exoPlayer.play() }
+                runCatching { old?.close() }
+            } finally {
+                loadingDetail = false
+            }
+        }
+    }
 
     fun cacheDetail(detail: SeriesDetail) {
         if (detail.seriesId.isBlank()) return
@@ -328,6 +386,7 @@ fun AutoFlowTabContent(
             val detail = detailCache[drama.seriesId] ?: ApiClient.getSeriesDetail(drama.seriesId, drama).also { cacheDetail(it) }
             currentDrama = drama
             currentDetail = detail
+            initialized = true
             val local = canvasProgress[drama.seriesId]
             val localEpisode = local?.let { lp -> detail.episodes.firstOrNull { it.index == lp.episodeIndex } }
             val savedEpisode = detail.savedEpisodeIndex.takeIf { it > 0 }
@@ -339,6 +398,7 @@ fun AutoFlowTabContent(
                 savedEpisode != null -> (detail.savedPositionSec * 1000.0).toLong()
                 else -> 0L
             }.coerceAtLeast(0L)
+            savedPositionMs = startPositionMs
             if (targetEpisode != null) {
                 currentEpisodeIndex = targetEpisode.index
                 val opened = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
@@ -412,6 +472,8 @@ fun AutoFlowTabContent(
     fun playEpisodeInCanvas(detail: SeriesDetail, episode: Episode) {
         currentDetail = detail
         currentEpisodeIndex = episode.index
+        savedPositionMs = 0L
+        initialized = true
         scope.launch {
             val opened = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 runCatching { TvPlayback.open(episode.vid, "auto") }.getOrNull()
@@ -428,7 +490,9 @@ fun AutoFlowTabContent(
         }
     }
 
-    PrefetchNextEpisodesEffect(exoPlayer, currentDetail, currentEpisodeIndex)
+    if (ownsPlayer) {
+        PrefetchNextEpisodesEffect(exoPlayer, currentDetail, currentEpisodeIndex)
+    }
 
     // 画布播放期间持续记录播放进度（本地内存 + 服务端），供上下滑动返回和首页后续刷到该剧时续播
     LaunchedEffect(category, currentDetail?.seriesId, currentEpisodeIndex) {
@@ -437,8 +501,10 @@ fun AutoFlowTabContent(
         val ep = d.episodes.firstOrNull { it.index == epIdx } ?: return@LaunchedEffect
         while (isActive) {
             delay(3000)
+            if (!ownsPlayerState.value) continue
             val posMs = exoPlayer.currentPosition.coerceAtLeast(0L)
             if (posMs <= 0L) continue
+            if (activeState.value) savedPositionMs = posMs
             canvasProgress[d.seriesId] = CanvasProgress(epIdx, posMs)
             val durMs = exoPlayer.duration.takeIf { it > 0L } ?: 0L
             runCatching {
@@ -459,14 +525,15 @@ fun AutoFlowTabContent(
                 seriesTitle = d.title,
                 episodeIndex = epIdx,
                 episodeCount = d.total,
-                playing = exoPlayer.isPlaying
+                playing = activeState.value && exoPlayer.isPlaying
             )
             delay(2000)
         }
     }
 
     // 照搬网页端 scheduleHomeFlowPrefetch：当前部 + 后续最多 5 部（历史回退项 + 待播队列）第一集交给服务端预取
-    LaunchedEffect(category, currentDetail?.seriesId, flowHistoryIndex, flowPendingVersion) {
+    LaunchedEffect(category, currentDetail?.seriesId, flowHistoryIndex, flowPendingVersion, ownsPlayer) {
+        if (!ownsPlayer) return@LaunchedEffect
         val currentId = currentDetail?.seriesId.orEmpty()
         if (currentId.isBlank()) return@LaunchedEffect
         val upcoming = mutableListOf<Drama>()
@@ -513,8 +580,8 @@ fun AutoFlowTabContent(
         }
     }
 
-    LaunchedEffect(searchOpen, paused) {
-        if (searchOpen || paused) {
+    LaunchedEffect(searchOpen, paused, active, ownsPlayer) {
+        if (ownsPlayer && (searchOpen || paused || !active)) {
             runCatching {
                 exoPlayer.pause()
                 exoPlayer.playWhenReady = false
@@ -536,7 +603,7 @@ fun AutoFlowTabContent(
     DisposableEffect(exoPlayer, category) {
         val listener = object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
-                if (playbackState == Player.STATE_ENDED) endedTick++
+                if (playbackState == Player.STATE_ENDED && ownsPlayerState.value) endedTick++
             }
         }
         exoPlayer.addListener(listener)
@@ -548,8 +615,18 @@ fun AutoFlowTabContent(
         }
     }
 
-    LaunchedEffect(category) {
+    // 只有当前持有播放器的自动播放标签才进行首次加载或恢复自己的播放会话；
+    // 切到其他标签时这里不会销毁，切回来只需恢复进度继续播放，不重新拉取列表。
+    LaunchedEffect(ownsPlayer) {
+        restoreJob?.cancel()
+        restoreToken++
+        if (!ownsPlayer) return@LaunchedEffect
+        if (initialized) {
+            restoreCurrentForOwner()
+            return@LaunchedEffect
+        }
         if (restoredSession) {
+            initialized = true
             loading = false
             restoreSnapshot?.detail?.seriesId?.takeIf { it.isNotBlank() }?.let { flowSeenIds.add(it) }
             // 返回主页自动播放画布时自动恢复播放（即使刚在播放页暂停过）；搜索页打开时保持暂停
@@ -575,14 +652,42 @@ fun AutoFlowTabContent(
                 error = "推荐加载失败，请稍后重试"
             }
         } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
             error = e.message ?: "加载失败"
         } finally {
             loading = false
         }
     }
 
+    // 离开当前自动播放标签（任何其他标签）时暂停并记下播放位置；不释放、不重新加载。
+    DisposableEffect(ownsPlayer) {
+        onDispose {
+            if (ownsPlayer) {
+                captureCurrentPosition()
+                restoreToken++
+                restoreJob?.cancel()
+                restoreJob = null
+            }
+        }
+    }
+
+    // 从其他标签返回且仍是当前片源时，直接从暂停位置继续播放
+    LaunchedEffect(active, paused, ownsPlayer, initialized) {
+        if (!ownsPlayer || !active || paused || !initialized) return@LaunchedEffect
+        val detail = currentDetail ?: return@LaunchedEffect
+        val ep = detail.episodes.firstOrNull { it.index == currentEpisodeIndex } ?: return@LaunchedEffect
+        val mediaId = exoPlayer.currentMediaItem?.mediaId.orEmpty()
+        if (mediaId.startsWith("${ep.vid}#")) {
+            runCatching {
+                PlaybackSettings.apply(exoPlayer)
+                exoPlayer.playWhenReady = true
+                exoPlayer.play()
+            }
+        }
+    }
+
     LaunchedEffect(endedTick) {
-        if (endedTick == 0) return@LaunchedEffect
+        if (endedTick == 0 || !ownsPlayer) return@LaunchedEffect
         val detail = currentDetail ?: return@LaunchedEffect
         val nextEpisode = detail.episodes.firstOrNull { it.index > currentEpisodeIndex }
         if (nextEpisode != null) {
@@ -590,7 +695,9 @@ fun AutoFlowTabContent(
             playInPlayerFromFlow(detail, nextEpisode.index)
             return@LaunchedEffect
         }
-        // 当前季最后一集播完：优先进入播放页播放同一系列下一季的第一集
+        // 当前季最后一集播完：已上线预约剧后台取消预约（失败保留并待重试）
+        scope.launch { runCatching { ReservationCenter.cancelOnline(detail.seriesId) } }
+        // 优先进入播放页播放同一系列下一季的第一集
         loadingDetail = true
         val nextSeason = runCatching { resolveNextSeasonDetail(detail) }.getOrNull()
         val nextSeasonFirst = nextSeason?.episodes?.firstOrNull()
@@ -668,10 +775,10 @@ fun AutoFlowTabContent(
     }
 
     // 搜索页覆盖在主页上时，返回键必须交给搜索页关闭，不能被底层画布截走
-    BackHandler(enabled = canvasFocused && !searchOpen) { onRequestTopBarFocus() }
+    BackHandler(enabled = active && canvasFocused && !searchOpen) { onRequestTopBarFocus() }
 
-    Box(
-        modifier = modifier
+    val rootModifier = if (active) {
+        modifier
             .fillMaxSize()
             .onFocusChanged {
                 canvasFocused = it.hasFocus
@@ -713,8 +820,15 @@ fun AutoFlowTabContent(
                     else -> false
                 }
             }
-    ) {
-        if (loading && currentDetail == null) {
+    } else {
+        Modifier.fillMaxSize()
+    }
+    if (!active) {
+        Box(modifier = rootModifier)
+        return
+    }
+    Box(modifier = rootModifier) {
+        if ((loading || loadingDetail) && currentDetail == null) {
             CenterState { CircularProgressIndicator(color = Accent) }
         }
         if (error != null && currentDetail == null) {

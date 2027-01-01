@@ -241,6 +241,7 @@ private fun PhoneApp(debugScreen: String? = null) {
     var screen by remember { mutableStateOf<PhoneScreen>(if (debugScreen == "rank") PhoneScreen.Rank else PhoneScreen.Home) }
     var returnScreen by remember { mutableStateOf<PhoneScreen>(PhoneScreen.Home) }
     var homeTab by remember { mutableStateOf(FeedTab.RECOMMEND) }
+    var homeReservationSelected by remember { mutableStateOf(false) }
     var showSearch by remember { mutableStateOf(false) }
     // 首页自动播放画布不可见时（打开搜索、切换其他标签/页面）暂停视频，返回首页后继续播放
     var resumeOnCanvasHidden by remember { mutableStateOf(false) }
@@ -536,6 +537,9 @@ private fun PhoneApp(debugScreen: String? = null) {
                     onTabChanged = { homeTab = it },
                     onOpenSearch = { showSearch = true },
                     onPlay = { series, detail, index -> openPlayerAnimated(series, detail, index) },
+                    reservationSelected = homeReservationSelected,
+                    onReservationSelected = { homeReservationSelected = it },
+                    onOpenReservation = { series -> openSeries(series) },
                     onCommentOpenChanged = {},
                     onOpenPlayDrag = { startHomeDrag(it) },
                     onOpenPlayDragEnd = { dx, v -> endHomeDrag(dx, v) },
@@ -591,6 +595,9 @@ private fun PhoneApp(debugScreen: String? = null) {
                     onTabChanged = { homeTab = it },
                     onOpenSearch = { homeCommentsFor = null; showSearch = true },
                     onPlay = { series, detail, index -> openPlayerAnimated(series, detail, index) },
+                    reservationSelected = homeReservationSelected,
+                    onReservationSelected = { homeReservationSelected = it },
+                    onOpenReservation = { series -> openSeries(series) },
                     commentsFor = homeCommentsFor,
                     onCommentsForChange = { homeCommentsFor = it },
                     onOpenPlayDrag = { startHomeDrag(it) },
@@ -606,6 +613,9 @@ private fun PhoneApp(debugScreen: String? = null) {
                     onTabChanged = { homeTab = it },
                     onOpenSearch = { showSearch = true },
                     onPlay = { series, detail, index -> openPlayerAnimated(series, detail, index) },
+                    reservationSelected = homeReservationSelected,
+                    onReservationSelected = { homeReservationSelected = it },
+                    onOpenReservation = { series -> openSeries(series) },
                     onCommentOpenChanged = {},
                     initialCommentsFor = homeCommentsFor,
                     onCommentsForChanged = { homeCommentsFor = it },

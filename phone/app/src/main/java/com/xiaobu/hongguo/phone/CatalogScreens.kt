@@ -60,6 +60,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
@@ -103,6 +104,7 @@ import com.hongguotv.core.RankPersonItem
 import com.hongguotv.core.RankSnapshot
 import com.hongguotv.core.Series
 import com.hongguotv.core.formatCount
+import com.hongguotv.core.formatExpectedOnlineDate
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -806,6 +808,12 @@ fun MineScreen(player: PhonePlayer, onOpenDetail: (Series, List<Series>) -> Unit
     val pagerState = rememberPagerState(initialPage = 0) { 5 }
     var reserveTab by remember { mutableStateOf(0) }
     var historyRefreshing by remember { mutableStateOf(false) }
+    var reservationRefreshing by remember { mutableStateOf(false) }
+    fun refreshReservations() {
+        if (reservationRefreshing) return
+        reservationRefreshing = true
+        AccountManager.refreshReservations { reservationRefreshing = false }
+    }
     fun refreshHistory() {
         if (historyRefreshing) return
         historyRefreshing = true
@@ -1152,7 +1160,10 @@ fun MineScreen(player: PhonePlayer, onOpenDetail: (Series, List<Series>) -> Unit
                     Box(
                         Modifier
                             .fillMaxSize()
-                            .then(if (page == 0) Modifier.verticalScroll(rememberScrollState()) else Modifier),
+                            .then(
+                                if (page == 0 || page == 1 || page == 2) Modifier.verticalScroll(rememberScrollState())
+                                else Modifier
+                            ),
                         contentAlignment = Alignment.Center
                     ) {
                         val emptyText = when (page) {
@@ -1172,10 +1183,11 @@ fun MineScreen(player: PhonePlayer, onOpenDetail: (Series, List<Series>) -> Unit
                     modifier = Modifier.fillMaxSize()
                 ) {
                     items(pageItems, key = { it.series.id }) { entry ->
+                        val expectedOnlineDate = if (page == 2) formatExpectedOnlineDate(entry.publishAt) else ""
                         val subtitle = when (page) {
                             0 -> "看到第 ${entry.episodeIndex + 1} 集"
                             1 -> "已上线"
-                            2 -> "未上线"
+                            2 -> if (expectedOnlineDate.isNotBlank()) "预计 ${expectedOnlineDate}上线" else "未上线"
                             else -> "已收藏"
                         }
                         val rawBadge = entry.series.badge.trim()
@@ -1319,7 +1331,7 @@ fun MineScreen(player: PhonePlayer, onOpenDetail: (Series, List<Series>) -> Unit
                                 Spacer(Modifier.height(2.dp))
                                 Text(
                                     subtitle,
-                                    color = TextSub,
+                                    color = if (expectedOnlineDate.isNotBlank()) Color(0xFFFFE14D) else TextSub,
                                     fontSize = 11.sp,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
@@ -1330,11 +1342,15 @@ fun MineScreen(player: PhonePlayer, onOpenDetail: (Series, List<Series>) -> Unit
                 }
                 }
                 }
-                if (page == 0) {
+                if (page == 0 || page == 1 || page == 2) {
+                    val pageRefreshing = if (page == 0) historyRefreshing else reservationRefreshing
+                    val pageRefresh: () -> Unit = if (page == 0) ({ refreshHistory() }) else ({ refreshReservations() })
                     PullToRefreshBox(
-                        isRefreshing = historyRefreshing,
-                        onRefresh = { refreshHistory() },
-                        modifier = Modifier.fillMaxSize()
+                        isRefreshing = pageRefreshing,
+                        onRefresh = pageRefresh,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .then(rememberUpSwipeRefreshModifier(pageRefreshing, pageRefresh))
                     ) {
                         pageContent()
                     }
@@ -2197,4 +2213,44 @@ fun formatTime(ms: Long): String {
     val m = totalSec / 60
     val s = totalSec % 60
     return "%02d:%02d".format(m, s)
+}
+
+@Composable
+internal fun rememberUpSwipeRefreshModifier(refreshing: Boolean, onRefresh: () -> Unit): Modifier {
+    val density = LocalDensity.current
+    val threshold = with(density) { 72.dp.toPx() }
+    var accumulated by remember { mutableStateOf(0f) }
+    val refreshingState = androidx.compose.runtime.rememberUpdatedState(refreshing)
+    val onRefreshState = androidx.compose.runtime.rememberUpdatedState(onRefresh)
+    val connection = remember(threshold) {
+        object : androidx.compose.ui.input.nestedscroll.NestedScrollConnection {
+            override fun onPostScroll(
+                consumed: androidx.compose.ui.geometry.Offset,
+                available: androidx.compose.ui.geometry.Offset,
+                source: androidx.compose.ui.input.nestedscroll.NestedScrollSource
+            ): androidx.compose.ui.geometry.Offset {
+                if (source == androidx.compose.ui.input.nestedscroll.NestedScrollSource.UserInput &&
+                    available.y < 0f && !refreshingState.value
+                ) {
+                    accumulated += -available.y
+                    if (accumulated >= threshold) {
+                        accumulated = 0f
+                        onRefreshState.value()
+                    }
+                } else if (available.y > 0f) {
+                    accumulated = 0f
+                }
+                return androidx.compose.ui.geometry.Offset.Zero
+            }
+
+            override fun onPreScroll(
+                available: androidx.compose.ui.geometry.Offset,
+                source: androidx.compose.ui.input.nestedscroll.NestedScrollSource
+            ): androidx.compose.ui.geometry.Offset {
+                if (available.y > 0f) accumulated = 0f
+                return androidx.compose.ui.geometry.Offset.Zero
+            }
+        }
+    }
+    return Modifier.nestedScroll(connection)
 }

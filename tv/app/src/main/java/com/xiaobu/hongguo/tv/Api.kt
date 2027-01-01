@@ -40,7 +40,9 @@ data class Drama(
     val badge: String? = null,
     val badgeColor: String? = null,
     val watchedIndex: Int = 0,
-    val updatedAt: Long = 0L
+    val updatedAt: Long = 0L,
+    val publishAt: Long = 0L,
+    val reservationItemId: String = ""
 )
 
 data class Episode(
@@ -746,7 +748,13 @@ object ApiClient {
 
     suspend fun getReservations(online: Boolean): List<Drama> = runBlockingIo {
         if (!TVAccountManager.signedIn) return@runBlockingIo emptyList()
-        TVAccountManager.reservations(online).map { coreSeriesToDrama(it.series).copy(updatedAt = it.publishAt) }
+        TVAccountManager.reservations(online).map {
+            coreSeriesToDrama(it.series).copy(
+                updatedAt = it.publishAt,
+                publishAt = if (it.online) 0L else it.publishAt,
+                reservationItemId = if (it.online) it.itemId else "",
+            )
+        }
     }
 
     suspend fun toggleReservation(seriesId: String, reserved: Boolean): Boolean = runBlockingIo {

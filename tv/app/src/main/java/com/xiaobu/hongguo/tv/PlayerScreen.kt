@@ -1165,6 +1165,8 @@ fun PlayerScreen(
             showAutoNextEpisodeHint(detailNow, nextEpisode.index)
             return@LaunchedEffect
         }
+        // 当前剧最后一集播完：如果它是已上线预约剧，后台取消预约（失败保留并待重试）。
+        scope.launch { runCatching { ReservationCenter.cancelOnline(detailNow.seriesId) } }
         val nextSeason = runCatching { resolveNextSeasonDetail(detailNow) }.getOrNull()
         val firstEpisode = nextSeason?.episodes?.firstOrNull()
         if (nextSeason != null && firstEpisode != null) {
