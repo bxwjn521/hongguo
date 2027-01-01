@@ -138,7 +138,15 @@ data class RelatedSeason(
     val episodeCount: Int,
     val seasonIndex: Int,
     val seasonLabel: String,
-    val upcoming: Boolean
+    val upcoming: Boolean,
+    val reservedCountText: String = "",
+    val isSameSeries: Boolean = false
+)
+
+data class RelatedSeasonResult(
+    val currentSeasonIndex: Int = 0,
+    val currentSeasonLabel: String = "",
+    val items: List<RelatedSeason> = emptyList()
 )
 
 data class AccountInfo(
@@ -522,9 +530,14 @@ object ApiClient {
     }
 
     suspend fun prefetchMedia(vid: String, quality: String = "auto", hevc: Boolean = true) {
+        if (!vid.matches(Regex("[0-9]{1,30}"))) return
+        withContext(Dispatchers.IO) {
+            runCatching { TvPlayback.preload(vid, quality) }
+        }
     }
 
     suspend fun prefetchEpisode(vid: String, quality: String = "auto", hevc: Boolean = true) {
+        prefetchMedia(vid, quality, hevc)
     }
 
     fun avatarProxyUrl(avatar: String): String {
@@ -763,6 +776,13 @@ object ApiClient {
         reserved
     }
 
+    /** 取消已上线预约：使用官方预约列表取消接口，item_id 为预约条目 ID。 */
+    suspend fun cancelReservationItem(itemId: String, online: Boolean = true): Boolean = runBlockingIo {
+        if (!TVAccountManager.signedIn) throw ApiException("请先登录红果账号")
+        TVAccountManager.cancelReservations(listOf(itemId), online)
+        true
+    }
+
     private suspend fun <T> runBlockingIo(block: () -> T): T = withContext(Dispatchers.IO) { block() }
 
     private fun optNullableString(obj: JSONObject, key: String): String? =
@@ -978,6 +998,7 @@ object ApiClient {
     }
 
     suspend fun getSeriesDetail(seriesId: String, initial: Drama? = null): SeriesDetail {
+        TvSeriesPrefetchCache.take(seriesId)?.let { return it }
         if (TVAccountManager.signedIn) {
             withTimeoutOrNull(2500L) { TVAccountManager.refreshCloudHistory() }
         }
@@ -1016,18 +1037,29 @@ object ApiClient {
         )
     }
 
-    suspend fun getRelatedSeasons(seriesId: String): List<RelatedSeason> = runBlockingIo {
-        TvCore.repository.related(seriesId).map { work ->
-            RelatedSeason(
-                seriesId = work.series.id,
-                title = work.series.title,
-                cover = work.series.cover,
-                episodeCount = coreEpisodeCount(work.series.badge),
-                seasonIndex = work.seasonIndex,
-                seasonLabel = work.season,
-                upcoming = work.upcoming,
-            )
-        }
+    suspend fun getRelatedSeasons(seriesId: String): RelatedSeasonResult = runBlockingIo {
+        val info = TvCore.repository.relatedInfo(seriesId)
+        RelatedSeasonResult(
+            currentSeasonIndex = info.currentSeasonIndex,
+            currentSeasonLabel = info.currentSeasonLabel,
+            items = info.rows.map { work ->
+                RelatedSeason(
+                    seriesId = work.series.id,
+                    title = work.series.title,
+                    cover = work.series.cover,
+                    episodeCount = coreEpisodeCount(work.series.badge),
+                    seasonIndex = work.seasonIndex,
+                    seasonLabel = work.season,
+                    upcoming = work.upcoming,
+                    reservedCountText = work.reservedCountText,
+                    isSameSeries = work.isSameSeries,
+                )
+            }
+        )
+    }
+
+    suspend fun getUpcomingPublishAt(seriesId: String): Long = runBlockingIo {
+        TvCore.repository.schedulePublishAt(seriesId)
     }
 
     /**
@@ -1185,29 +1217,44 @@ object ApiClient {
 }
 
 internal suspend fun resolveNextSeasonDetail(current: SeriesDetail): SeriesDetail? {
-    val related = runCatching { ApiClient.getRelatedSeasons(current.seriesId) }.getOrDefault(emptyList())
-    val next = findNextSeason(current.title, related, current.seriesId) ?: return null
+    val related = runCatching { ApiClient.getRelatedSeasons(current.seriesId) }.getOrNull() ?: return null
+    val next = findNextSeason(related, current.seriesId) ?: return null
     return runCatching { ApiClient.getSeriesDetail(next.seriesId) }.getOrNull()
 }
 
-internal fun findNextSeason(currentTitle: String, related: List<RelatedSeason>, currentId: String = ""): RelatedSeason? {
-    val currentSeason = parseSeasonInfo(currentTitle).seasonNum.coerceAtLeast(1)
+// 上一季/下一季/同系列判断完全按官方相关作品接口返回的 tag_info.text、season_index，
+// 当前剧季号由相关作品接口同系列其它季反向确认（relatedInfo 已处理），不再用剧名猜。
+internal fun findNextSeason(related: RelatedSeasonResult, currentId: String = ""): RelatedSeason? {
+    val currentSeason = related.currentSeasonIndex
+    if (currentSeason <= 0) return null
     val target = currentSeason + 1
-    val seasonTag = Regex("^第\\s*([0-9零〇一二两三四五六七八九十百]+)\\s*季$")
-    val candidates = related.filter { item ->
-        if (item.upcoming || item.seriesId.isBlank() || item.title.isBlank()) return@filter false
-        if (currentId.isNotBlank() && item.seriesId == currentId) return@filter false
-        val label = item.seasonLabel.trim()
-        // 同IP等相关作品不是同一部剧的不同季，直接排除
-        if (label.contains("同IP", ignoreCase = true)) return@filter false
-        val tagSeason = seasonTag.find(label)?.let { parseChineseNumber(it.groupValues[1]) }
-        val rawSeason = if (item.seasonIndex > 0) item.seasonIndex else 0
-        if (tagSeason != null && rawSeason > 0 && tagSeason != rawSeason) return@filter false
-        val seasonNum = tagSeason ?: rawSeason
-        if (seasonNum <= 0) return@filter false
-        seasonNum == target
+    return related.items.firstOrNull { item ->
+        item.isSameSeries && !item.upcoming && item.seriesId.isNotBlank() &&
+            (currentId.isBlank() || item.seriesId != currentId) &&
+            item.seasonIndex == target
     }
-    return candidates.singleOrNull()
+}
+
+internal fun relatedSeasonNumber(item: RelatedSeason): Int {
+    if (!item.isSameSeries) return Int.MAX_VALUE
+    return item.seasonIndex.takeIf { it > 0 } ?: Int.MAX_VALUE
+}
+
+internal fun findUpcomingNextSeason(related: RelatedSeasonResult, currentId: String = ""): RelatedSeason? {
+    val currentSeason = related.currentSeasonIndex
+    if (currentSeason <= 0) return null
+    val candidates = related.items.filter { item ->
+        item.isSameSeries && item.upcoming && item.seriesId.isNotBlank() &&
+            (currentId.isBlank() || item.seriesId != currentId) &&
+            item.seasonIndex > currentSeason
+    }
+    val next = candidates.minByOrNull { it.seasonIndex } ?: return null
+    val hasOnline = related.items.any { item ->
+        item.isSameSeries && !item.upcoming && item.seriesId.isNotBlank() &&
+            (currentId.isBlank() || item.seriesId != currentId) &&
+            item.seasonIndex == next.seasonIndex
+    }
+    return if (hasOnline) null else next
 }
 
 private data class SeasonInfo(

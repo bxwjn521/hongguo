@@ -64,6 +64,7 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -74,6 +75,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
@@ -271,6 +273,9 @@ fun RankScreen(repository: ContentRepository, onOpenDetail: (Series, List<Series
     var pageRetry by remember { mutableStateOf(0) }
     val scope = rememberCoroutineScope()
     val gridState = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
+    val showBackToTop by remember {
+        derivedStateOf { (dramas.isNotEmpty() || people.isNotEmpty()) && gridState.firstVisibleItemIndex >= 10 }
+    }
 
     LaunchedEffect(metaRetry) {
         metaLoading = true
@@ -480,6 +485,13 @@ fun RankScreen(repository: ContentRepository, onOpenDetail: (Series, List<Series
                     }
                 }
             }
+            BackToTopFloatingButton(
+                visible = showBackToTop,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 16.dp, bottom = 96.dp),
+                onClick = { scope.launch { gridState.animateScrollToItem(0) } }
+            )
         }
     }
 
@@ -502,6 +514,9 @@ private fun ActorWorksDialog(
     val works = remember { mutableStateListOf<Series>() }
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
+    val worksGridState = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
+    val worksScope = rememberCoroutineScope()
+    val showWorksBackToTop by remember { derivedStateOf { worksGridState.firstVisibleItemIndex >= 10 } }
     LaunchedEffect(actor.actorId, actor.kind, actor.userId) {
         loading = true
         works.clear()
@@ -553,15 +568,25 @@ private fun ActorWorksDialog(
                     Text(error ?: "暂无参演作品", color = TextSub, fontSize = 13.sp)
                 }
             } else {
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(3),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp)
-                ) {
-                    items(works, key = { it.id }) { series ->
-                        SeriesCoverCard(series, Modifier.fillMaxWidth()) { onOpenDetail(series, works.toList()) }
+                Box(Modifier.fillMaxWidth()) {
+                    LazyVerticalGrid(
+                        state = worksGridState,
+                        columns = GridCells.Fixed(3),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp)
+                    ) {
+                        items(works, key = { it.id }) { series ->
+                            SeriesCoverCard(series, Modifier.fillMaxWidth()) { onOpenDetail(series, works.toList()) }
+                        }
                     }
+                    BackToTopFloatingButton(
+                        visible = showWorksBackToTop,
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(12.dp),
+                        onClick = { worksScope.launch { worksGridState.animateScrollToItem(0) } }
+                    )
                 }
             }
         }
@@ -580,6 +605,9 @@ fun FilterScreen(repository: ContentRepository, onOpenDetail: (Series, List<Seri
     var error by remember { mutableStateOf<String?>(null) }
     val gridState = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
     val scope = rememberCoroutineScope()
+    val showBackToTop by remember {
+        derivedStateOf { items.isNotEmpty() && gridState.firstVisibleItemIndex >= 10 }
+    }
 
     suspend fun load(reset: Boolean, overrideSelection: DiscoverySelection? = null) {
         if (loading) return
@@ -725,6 +753,13 @@ fun FilterScreen(repository: ContentRepository, onOpenDetail: (Series, List<Seri
                     }
                 }
             }
+            BackToTopFloatingButton(
+                visible = showBackToTop,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 16.dp, bottom = 96.dp),
+                onClick = { scope.launch { gridState.animateScrollToItem(0) } }
+            )
         }
     }
 }
@@ -1156,6 +1191,10 @@ fun MineScreen(player: PhonePlayer, onOpenDetail: (Series, List<Series>) -> Unit
                 MineSettingsPage(player)
             } else {
                 val pageContent: @Composable () -> Unit = {
+                val gridState = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
+                val showPageBackToTop by remember {
+                    derivedStateOf { page in 0..3 && pageItems.isNotEmpty() && gridState.firstVisibleItemIndex >= 10 }
+                }
                 if (pageItems.isEmpty()) {
                     Box(
                         Modifier
@@ -1175,7 +1214,9 @@ fun MineScreen(player: PhonePlayer, onOpenDetail: (Series, List<Series>) -> Unit
                         Text(emptyText, color = TextSub, fontSize = 14.sp)
                     }
                 } else {
+                Box(Modifier.fillMaxSize()) {
                 LazyVerticalGrid(
+                    state = gridState,
                     columns = GridCells.Fixed(3),
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 12.dp, end = 12.dp, bottom = 84.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1340,14 +1381,23 @@ fun MineScreen(player: PhonePlayer, onOpenDetail: (Series, List<Series>) -> Unit
                         }
                     }
                 }
+                BackToTopFloatingButton(
+                    visible = showPageBackToTop,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = 16.dp, bottom = 100.dp),
+                    onClick = { scope.launch { gridState.animateScrollToItem(0) } }
+                )
+                }
                 }
                 }
                 if (page == 0 || page == 1 || page == 2) {
                     val pageRefreshing = if (page == 0) historyRefreshing else reservationRefreshing
                     val pageRefresh: () -> Unit = if (page == 0) ({ refreshHistory() }) else ({ refreshReservations() })
-                    PullToRefreshBox(
+                    AppPullToRefreshBox(
                         isRefreshing = pageRefreshing,
                         onRefresh = pageRefresh,
+                        indicatorTopPadding = 16.dp,
                         modifier = Modifier
                             .fillMaxSize()
                             .then(rememberUpSwipeRefreshModifier(pageRefreshing, pageRefresh))
@@ -1469,17 +1519,45 @@ fun MineScreen(player: PhonePlayer, onOpenDetail: (Series, List<Series>) -> Unit
                                 }
                                 else -> {
                                     val ids = selectedReserve
-                                    if (ids.isNotEmpty()) {
-                                        ids.forEach { id ->
-                                            val entry = LocalStore.reservations.firstOrNull { it.series.id == id }
-                                            if (entry != null) {
-                                                LocalStore.toggleReservation(entry.series)
-                                                AccountManager.onReserve(entry.series, false)
+                                    val entries = ids.mapNotNull { id ->
+                                        LocalStore.reservations.firstOrNull { it.series.id == id }?.let { it.series.id to it }
+                                    }
+                                    if (entries.isEmpty()) {
+                                        reserveSelecting = false
+                                        selectedReserve = emptySet()
+                                    } else {
+                                        var pendingCount = entries.size
+                                        val errors = mutableListOf<String>()
+                                        entries.forEach { pair ->
+                                            val id = pair.first
+                                            val entry = pair.second
+                                            AccountManager.cancelReservation(
+                                                entry.series,
+                                                entry.reservationItemId,
+                                                isOnlineReservationEntry(entry)
+                                            ) { ok, err ->
+                                                if (ok) {
+                                                    LocalStore.removeReservation(id)
+                                                    selectedReserve = selectedReserve - id
+                                                } else {
+                                                    errors.add(err ?: "取消预约失败，请稍后重试")
+                                                }
+                                                pendingCount -= 1
+                                                if (pendingCount <= 0) {
+                                                    if (errors.isEmpty()) {
+                                                        reserveSelecting = false
+                                                        selectedReserve = emptySet()
+                                                    } else {
+                                                        android.widget.Toast.makeText(
+                                                            context,
+                                                            errors.first(),
+                                                            android.widget.Toast.LENGTH_LONG
+                                                        ).show()
+                                                    }
+                                                }
                                             }
                                         }
                                     }
-                                    reserveSelecting = false
-                                    selectedReserve = emptySet()
                                 }
                             }
                         }
@@ -1519,6 +1597,9 @@ fun SearchScreen(
     var error by remember { mutableStateOf<String?>(null) }
     val gridState = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
     val scope = rememberCoroutineScope()
+    val showBackToTop by remember {
+        derivedStateOf { items.isNotEmpty() && gridState.firstVisibleItemIndex >= 10 }
+    }
     val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
 
     suspend fun runSearch(keyword: String, reset: Boolean) {
@@ -1715,6 +1796,13 @@ fun SearchScreen(
                     }
                 }
             }
+            BackToTopFloatingButton(
+                visible = showBackToTop,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 16.dp, bottom = 28.dp),
+                onClick = { scope.launch { gridState.animateScrollToItem(0) } }
+            )
         }
     }
 }
@@ -1748,10 +1836,14 @@ fun DetailScreen(
             kotlinx.coroutines.withTimeoutOrNull(2500L) { AccountManager.refreshCloudHistory() }
             val resumeIdx = LocalStore.historyFor(series.id)?.episodeIndex?.coerceIn(0, (d.episodes.size - 1).coerceAtLeast(0)) ?: 0
             if (d.episodes.isNotEmpty()) player.prefetchEpisode(d.series, d, resumeIdx)
-            val relatedRows = runCatching {
-                withContext(Dispatchers.IO) { repository.related(series.id) }
-            }.getOrDefault(emptyList())
-            related = RelatedWorks.ordered(d.series, relatedRows)
+            val relatedInfo = runCatching {
+                withContext(Dispatchers.IO) { repository.relatedInfo(series.id) }
+            }.getOrNull()
+            related = RelatedWorks.ordered(
+                d.series,
+                relatedInfo?.rows.orEmpty(),
+                relatedInfo?.currentSeasonIndex ?: 0,
+            )
         } catch (e: Exception) {
             if (e is kotlinx.coroutines.CancellationException) throw e
             error = friendlyError(e)
@@ -1871,8 +1963,27 @@ fun DetailScreen(
                                     .background(CardBg)
                                     .clickable {
                                         val was = LocalStore.isReserved(display.id)
-                                        LocalStore.toggleReservation(display)
-                                        AccountManager.onReserve(display, !was)
+                                        if (was) {
+                                            val entry = LocalStore.reservationFor(display.id)
+                                            AccountManager.cancelReservation(
+                                                display,
+                                                entry?.reservationItemId.orEmpty(),
+                                                entry?.let { isOnlineReservationEntry(it) } ?: false
+                                            ) { ok, err ->
+                                                if (ok) {
+                                                    LocalStore.removeReservation(display.id)
+                                                } else {
+                                                    android.widget.Toast.makeText(
+                                                        context,
+                                                        err ?: "取消预约失败，请稍后重试",
+                                                        android.widget.Toast.LENGTH_SHORT
+                                                    ).show()
+                                                }
+                                            }
+                                        } else {
+                                            LocalStore.toggleReservation(display)
+                                            AccountManager.onReserve(display, true)
+                                        }
                                     }
                                     .padding(horizontal = 16.dp, vertical = 9.dp)
                             ) {
@@ -2254,3 +2365,80 @@ internal fun rememberUpSwipeRefreshModifier(refreshing: Boolean, onRefresh: () -
     }
     return Modifier.nestedScroll(connection)
 }
+
+@Composable
+internal fun BackToTopFloatingButton(visible: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    androidx.compose.animation.AnimatedVisibility(
+        visible = visible,
+        modifier = modifier,
+        enter = androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(160)) +
+            androidx.compose.animation.scaleIn(androidx.compose.animation.core.tween(160), initialScale = 0.85f),
+        exit = androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(120)) +
+            androidx.compose.animation.scaleOut(androidx.compose.animation.core.tween(120), targetScale = 0.85f)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(42.dp)
+                .shadow(10.dp, CircleShape)
+                .clip(CircleShape)
+                .background(Color(0xE0181B23))
+                .border(1.dp, Color(0x29FFFFFF), CircleShape)
+                .clickable(onClick = onClick),
+            contentAlignment = Alignment.Center
+        ) {
+            androidx.compose.foundation.Canvas(Modifier.size(18.dp)) {
+                val w = size.width
+                val h = size.height
+                val stroke = 2.1.dp.toPx()
+                val path = androidx.compose.ui.graphics.Path().apply {
+                    moveTo(w * 0.50f, h * 0.88f)
+                    lineTo(w * 0.50f, h * 0.16f)
+                    moveTo(w * 0.18f, h * 0.48f)
+                    lineTo(w * 0.50f, h * 0.16f)
+                    lineTo(w * 0.82f, h * 0.48f)
+                }
+                drawPath(
+                    path,
+                    color = Color.White,
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(
+                        width = stroke,
+                        cap = androidx.compose.ui.graphics.StrokeCap.Round,
+                        join = androidx.compose.ui.graphics.StrokeJoin.Round
+                    )
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun AppPullToRefreshBox(
+    isRefreshing: Boolean,
+    onRefresh: () -> Unit,
+    modifier: Modifier = Modifier,
+    indicatorTopPadding: androidx.compose.ui.unit.Dp = 0.dp,
+    content: @Composable androidx.compose.foundation.layout.BoxScope.() -> Unit
+) {
+    val state = androidx.compose.material3.pulltorefresh.rememberPullToRefreshState()
+    PullToRefreshBox(
+        isRefreshing = isRefreshing,
+        onRefresh = onRefresh,
+        state = state,
+        modifier = modifier,
+        indicator = {
+            androidx.compose.material3.pulltorefresh.PullToRefreshDefaults.Indicator(
+                state = state,
+                isRefreshing = isRefreshing,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = indicatorTopPadding),
+                color = Accent
+            )
+        },
+        content = content
+    )
+}
+
+private fun isOnlineReservationEntry(entry: SavedDrama): Boolean =
+    !entry.series.id.startsWith("reservation:") && entry.series.badge != "待上线"

@@ -164,6 +164,7 @@ object LocalStore {
 
     fun isFavorite(id: String) = favorites.any { it.series.id == id }
     fun isReserved(id: String) = reservations.any { it.series.id == id }
+    fun reservationFor(id: String): SavedDrama? = reservations.firstOrNull { it.series.id == id }
 
     fun toggleFavorite(series: Series) {
         val idx = favorites.indexOfFirst { it.series.id == series.id }

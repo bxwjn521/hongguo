@@ -175,6 +175,12 @@ class DramaService {
     return res;
   }
 
+  async getUpcomingSchedule(seriesId) {
+    const res = await hgCatalog.fetchUpcomingSchedule(seriesId);
+    if (!res || res.success === false) return { success: true, publish_at: 0 };
+    return res;
+  }
+
   /**
    * 获取剧集详情及全部分集列表
    */

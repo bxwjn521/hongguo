@@ -1,4 +1,5 @@
-const { signedMetadataRequest, parseSearchInteger, requestJson } = require('./app-source');
+const { signedMetadataRequest, signedAccountRequest, parseSearchInteger, requestJson } = require('./app-source');
+const playbackDevice = require('./playback-device');
 const { cleanTitle, appCover } = require('./hongguo-app-search');
 const { extractOfficialBadge } = require('./official-badge');
 
@@ -437,7 +438,227 @@ async function browseFeed(category, page, sourceUrl, feedAuth = null) {
 }
 
 const relatedCache = new Map();
+const relatedRawCache = new Map();
 const RELATED_CACHE_MS = 5 * 60 * 1000;
+
+// 解析官方相关作品接口下发的季标签（tag_info.text，如「第2季」「第二季」）与 season_index。
+// 「同IP」表示同一 IP 下的其它剧，不是同一部剧的季；不能把它的 season_index 当作同系列季号。
+function parseSeasonTagNumber(text) {
+  const raw = String(text || '').trim();
+  const match = /^第\s*([0-9零〇一二两三四五六七八九十百]+)\s*季$/.exec(raw);
+  if (!match) return null;
+  const value = match[1];
+  const arabic = Number(value);
+  if (Number.isFinite(arabic) && arabic > 0) return arabic;
+  const digits = { 零: 0, 〇: 0, 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
+  let total = 0;
+  let digit = 0;
+  for (const ch of value) {
+    if (ch === '十' || ch === '百') {
+      total += Math.max(1, digit) * (ch === '十' ? 10 : 100);
+      digit = 0;
+    } else if (Object.prototype.hasOwnProperty.call(digits, ch)) {
+      digit = digits[ch];
+    } else {
+      return null;
+    }
+  }
+  const number = total + digit;
+  return number > 0 ? number : null;
+}
+
+function parseRelatedRowSeason(row) {
+  const tagText = cleanTitle(row?.tag_info?.text);
+  const rawIndex = Number(row?.season_index) > 0 ? Number(row.season_index) : 0;
+  if (tagText.includes('同IP')) {
+    return { tagText, rawIndex, seasonIndex: rawIndex, isSameSeries: false, seasonLabel: tagText };
+  }
+  const tagSeason = parseSeasonTagNumber(tagText);
+  if (tagSeason != null) {
+    // tag 与 season_index 冲突时不可信，按非同一系列处理，避免误跳季
+    if (rawIndex > 0 && rawIndex !== tagSeason) {
+      return { tagText, rawIndex, seasonIndex: rawIndex, isSameSeries: false, seasonLabel: tagText };
+    }
+    return { tagText, rawIndex, seasonIndex: tagSeason, isSameSeries: true, seasonLabel: tagText || `第${tagSeason}季` };
+  }
+  if (!tagText && rawIndex > 0) {
+    return { tagText, rawIndex, seasonIndex: rawIndex, isSameSeries: true, seasonLabel: `第${rawIndex}季` };
+  }
+  return { tagText, rawIndex, seasonIndex: rawIndex, isSameSeries: false, seasonLabel: tagText || (rawIndex > 0 ? `第${rawIndex}季` : '') };
+}
+
+async function requestRelatedPayload(id) {
+  const cached = relatedRawCache.get(id);
+  if (cached && cached.expires > Date.now()) return cached.cells;
+  const values = {
+    scene: '10', from: 'detail_page_more_related', book_id: id, new_search_middle_page: 'false',
+    bookstore_tab_type: '0', query_history_removed: 'false', user_is_login: '0', bookstore_tab: '0',
+    search_middle_page_version: '0', pad_column_detail: '0', hot_word_exchange: 'false', device_level: '3',
+    limit: '0', offset: '0', is_horizontal_screen: 'false', reader_single_col_from_ip_strategy: 'false',
+  };
+  const signed = signedMetadataRequest('/reading/bookapi/plan/v', values);
+  const payload = await requestJson(signed.url, {
+    method: 'GET', headers: signed.headers, maxContentLength: 8 * 1024 * 1024,
+    preserveLargeIntegerFields: ['series_id', 'book_id', 'video_id', 'vid'],
+  }, Date.now() + 12000);
+  if (!payload || typeof payload !== 'object' || Number(payload.code) !== 0) {
+    throw appError('App 相关作品接口暂不可用', 'APP_BUSINESS');
+  }
+  const cells = Array.isArray(payload.data) ? payload.data : [];
+  relatedRawCache.set(id, { expires: Date.now() + RELATED_CACHE_MS, cells });
+  while (relatedRawCache.size > 128) relatedRawCache.delete(relatedRawCache.keys().next().value);
+  return cells;
+}
+
+function relatedRowsOf(cells) {
+  return cells.flatMap(cell => (cell && (Number(cell.show_type) === 547 || cell.cell_name === '相关作品')
+    ? (Array.isArray(cell.video_data) ? cell.video_data : []) : []));
+}
+
+// 当前播放剧自身的季号/季标签也以接口为准：相关作品行不返回自身，
+// 但同系列其它季的相关作品接口里会把当前剧标为「第N季」。
+async function resolveCurrentSeason(id, results) {
+  const candidates = results
+    .filter(item => item.is_same_series && item.season_index > 0)
+    .sort((a, b) => a.season_index - b.season_index)
+    .slice(0, 2);
+  for (const candidate of candidates) {
+    try {
+      const cells = await requestRelatedPayload(candidate.series_id);
+      for (const row of relatedRowsOf(cells)) {
+        const itemId = String(row?.series_id || row?.book_id || '').trim();
+        if (itemId !== id) continue;
+        const mark = parseRelatedRowSeason(row);
+        if (mark.isSameSeries && mark.seasonIndex > 0) {
+          return { index: mark.seasonIndex, label: mark.seasonLabel };
+        }
+      }
+    } catch {}
+  }
+  return { index: 0, label: '' };
+}
+
+function mapRelatedCells(cells, viewerId) {
+  const seen = new Set();
+  const results = [];
+  for (const row of relatedRowsOf(cells)) {
+    if (!row || typeof row !== 'object') continue;
+    const itemId = String(row.series_id || row.book_id || '').trim();
+    const title = cleanTitle(row.title || row.series_title);
+    const contentType = Number(row.content_type);
+    if (!/^\d{1,30}$/.test(itemId) || itemId === viewerId || !title || seen.has(itemId)) continue;
+    if (![1, 1004, 1007].includes(contentType)) continue;
+    const upcoming = contentType === 1007;
+    const episodeCount = parseSearchInteger(row.episode_cnt) || 0;
+    if (!upcoming && (row.disable_play === true || episodeCount <= 0)) continue;
+    seen.add(itemId);
+    const mark = parseRelatedRowSeason(row);
+    const reservedCountText = upcoming
+      ? (Array.isArray(row.sub_title_list) ? row.sub_title_list : [])
+          .map(entry => cleanTitle(entry?.content))
+          .find(text => text.includes('人已预约') || text.includes('已预约')) || ''
+      : '';
+    results.push({
+      series_id: itemId,
+      series_title: title,
+      cover: catalogCover(row.cover || row.series_cover || ''),
+      total: episodeCount,
+      episode_count: episodeCount,
+      description: cleanTitle(row.video_desc || row.series_intro || ''),
+      content_type: contentType,
+      season_index: mark.seasonIndex,
+      season_label: mark.seasonLabel,
+      raw_season_index: mark.rawIndex,
+      raw_tag: mark.tagText,
+      is_same_series: mark.isSameSeries,
+      reserved_count_text: reservedCountText,
+      upcoming,
+      source: 'related',
+    });
+  }
+  return results;
+}
+
+// 按接口数据把同一 IP 下的多个系列分组：
+// - 当前系列（tag_info 标为「第N季」/season_index）固定最前
+// - 其它系列通过各自的官方相关作品接口找到同系列各季（含未上线预约季），组内按接口季号升序
+// - 同IP 单季作品各自成组，保持接口首次出现顺序
+async function groupRelatedResults(baseResults) {
+  const currentGroup = baseResults
+    .filter(item => item.is_same_series)
+    .sort((a, b) => (a.season_index || 999) - (b.season_index || 999));
+  const others = baseResults.filter(item => !item.is_same_series);
+  const baseIds = new Set(baseResults.map(item => item.series_id));
+  const anchors = others.filter(item => (Number(item.season_index) > 0 || Number(item.raw_season_index) > 0));
+  const resolved = new Map();
+  await Promise.all(anchors.map(async anchor => {
+    try {
+      const cells = await requestRelatedPayload(anchor.series_id);
+      const rows = mapRelatedCells(cells, anchor.series_id).filter(item => item.is_same_series && item.season_index > 0);
+      resolved.set(anchor.series_id, rows);
+    } catch {}
+  }));
+  const assigned = new Set();
+  const groups = [];
+  const originalOrder = new Map(baseResults.map((item, index) => [item.series_id, index]));
+  for (const anchor of anchors) {
+    if (assigned.has(anchor.series_id) || groups.some(g => g.ids.has(anchor.series_id))) continue;
+    const linked = resolved.get(anchor.series_id) || [];
+    const linkedById = new Map(linked.map(item => [item.series_id, item]));
+    const memberIds = [...new Set([anchor.series_id, ...linked.map(item => item.series_id)])];
+    const members = [];
+    for (const id of memberIds) {
+      const original = others.find(item => item.series_id === id);
+      const linkedItem = linkedById.get(id);
+      const baseItem = original || linkedItem || (baseIds.has(id) ? baseResults.find(item => item.series_id === id) : null);
+      if (!baseItem) continue;
+      const seasonIndex = Number(linkedItem?.season_index) > 0
+        ? Number(linkedItem.season_index)
+        : (Number(baseItem.season_index) > 0 ? Number(baseItem.season_index) : Number(baseItem.raw_season_index) || 0);
+      const seasonLabel = seasonIndex > 0
+        ? (linkedItem?.season_label || (String(linkedItem?.season_label || '').startsWith('第') ? linkedItem.season_label : `第${seasonIndex}季`))
+        : (baseItem.season_label || '');
+      members.push({
+        ...baseItem,
+        season_index: seasonIndex,
+        season_label: seasonLabel,
+        is_same_series: false,
+      });
+    }
+    if (!members.length) continue;
+    members.sort((a, b) => (a.season_index || 999) - (b.season_index || 999) || (a.upcoming ? 1 : 0) - (b.upcoming ? 1 : 0));
+    const ids = new Set(members.map(item => item.series_id));
+    const order = Math.min(...[...ids].map(id => originalOrder.get(id) ?? 9999));
+    groups.push({ ids, members, order });
+    members.forEach(item => assigned.add(item.series_id));
+  }
+  const remaining = others.filter(item => !assigned.has(item.series_id) && !groups.some(g => g.ids.has(item.series_id)));
+  for (const item of remaining) {
+    const seasonIndex = Number(item.season_index) > 0 ? Number(item.season_index) : 0;
+    groups.push({
+      ids: new Set([item.series_id]),
+      order: originalOrder.get(item.series_id) ?? 9999,
+      members: [{ ...item, season_index: seasonIndex, season_label: item.season_label || '' }],
+    });
+  }
+  groups.sort((a, b) => a.order - b.order);
+  const ordered = [];
+  currentGroup.forEach((item, index) => ordered.push({
+    ...item,
+    group_key: 'current',
+    group_season_index: item.season_index,
+    group_order: 0,
+  }));
+  groups.forEach((group, groupIndex) => {
+    group.members.forEach(item => ordered.push({
+      ...item,
+      group_key: `g${groupIndex + 1}`,
+      group_season_index: item.season_index,
+      group_order: groupIndex + 1,
+    }));
+  });
+  return ordered;
+}
 
 async function fetchRelatedWorks(seriesId) {
   const id = String(seriesId || '').trim();
@@ -445,61 +666,55 @@ async function fetchRelatedWorks(seriesId) {
   const cached = relatedCache.get(id);
   if (cached && cached.expires > Date.now()) return cached.value;
   const sourceUrl = `${SITE}/detail?series_id=${id}`;
-  const values = {
-    scene: '10', from: 'detail_page_more_related', book_id: id, new_search_middle_page: 'false',
-    bookstore_tab_type: '0', query_history_removed: 'false', user_is_login: '0', bookstore_tab: '0',
-    search_middle_page_version: '0', pad_column_detail: '0', hot_word_exchange: 'false', device_level: '3',
-    limit: '0', offset: '0', is_horizontal_screen: 'false', reader_single_col_from_ip_strategy: 'false',
-  };
   try {
-    const signed = signedMetadataRequest('/reading/bookapi/plan/v', values);
-    const payload = await requestJson(signed.url, {
-      method: 'GET', headers: signed.headers, maxContentLength: 8 * 1024 * 1024,
-      preserveLargeIntegerFields: ['series_id', 'book_id', 'video_id', 'vid'],
-    }, Date.now() + 12000);
-    if (!payload || typeof payload !== 'object' || Number(payload.code) !== 0) {
-      throw appError('App 相关作品接口暂不可用', 'APP_BUSINESS');
-    }
-    const cells = Array.isArray(payload.data) ? payload.data : [];
-    const seen = new Set();
-    const results = [];
-    for (const cell of cells) {
-      if (!cell || (Number(cell.show_type) !== 547 && cell.cell_name !== '相关作品')) continue;
-      for (const row of Array.isArray(cell.video_data) ? cell.video_data : []) {
-        if (!row || typeof row !== 'object') continue;
-        const itemId = String(row.series_id || row.book_id || '').trim();
-        const title = cleanTitle(row.title || row.series_title);
-        const contentType = Number(row.content_type);
-        if (!/^\d{1,30}$/.test(itemId) || itemId === id || !title || seen.has(itemId)) continue;
-        if (![1, 1004, 1007].includes(contentType)) continue;
-        const upcoming = contentType === 1007;
-        const episodeCount = parseSearchInteger(row.episode_cnt) || 0;
-        if (!upcoming && (row.disable_play === true || episodeCount <= 0)) continue;
-        seen.add(itemId);
-        const seasonIndex = Number(row.season_index) > 0 ? Number(row.season_index) : 0;
-        const tagText = cleanTitle(row.tag_info?.text);
-        results.push({
-          series_id: itemId,
-          series_title: title,
-          cover: catalogCover(row.cover || row.series_cover || ''),
-          total: episodeCount,
-          episode_count: episodeCount,
-          description: cleanTitle(row.video_desc || row.series_intro || ''),
-          content_type: contentType,
-          season_index: seasonIndex,
-          season_label: tagText || (seasonIndex > 0 ? `第${seasonIndex}季` : ''),
-          upcoming,
-          source: 'related',
-        });
-      }
-    }
-    const value = { success: true, results, sourceUrl };
+    const cells = await requestRelatedPayload(id);
+    const baseResults = mapRelatedCells(cells, id);
+    const current = await resolveCurrentSeason(id, baseResults);
+    const results = await groupRelatedResults(baseResults);
+    const value = {
+      success: true,
+      current_season_index: current.index,
+      current_season_label: current.label,
+      results,
+      sourceUrl,
+    };
     relatedCache.set(id, { expires: Date.now() + RELATED_CACHE_MS, value });
     while (relatedCache.size > 64) relatedCache.delete(relatedCache.keys().next().value);
     return value;
   } catch (error) {
     return fail(error.code?.startsWith('APP_') ? error
       : appError(/TIMEOUT|ETIMEDOUT|ECONNABORTED/.test(error.code || '') ? 'App 相关作品加载超时' : 'App 相关作品网络请求失败', 'APP_NETWORK'), sourceUrl);
+  }
+}
+
+async function fetchUpcomingSchedule(seriesId) {
+  const id = String(seriesId || '').trim();
+  if (!/^\d{1,30}$/.test(id)) return fail(appError('短剧编号无效', 'APP_INPUT'), SITE);
+  try {
+    const getIdentity = playbackDevice.getPlaybackDevice || playbackDevice.registerPlaybackDevice;
+    const identity = await getIdentity(requestJson);
+    const signed = signedAccountRequest('/reading/bookapi/multi-detail/v1/', { book_id: id, book_type: '2' }, identity, {
+      host: 'api5-normal-sinfonlinea.fqnovel.com',
+    });
+    const payload = await requestJson(signed.url, {
+      method: 'GET',
+      headers: signed.headers,
+      maxContentLength: 8 * 1024 * 1024,
+      preserveLargeIntegerFields: ['book_id', 'series_id', 'item_id'],
+    }, Date.now() + 12000);
+    if (!payload || Number(payload.code) !== 0) return { success: true, publish_at: 0 };
+    const row = Array.isArray(payload.data) ? payload.data[0] : payload.data;
+    const raw = row?.schedule_publish_time;
+    let map = raw;
+    if (typeof raw === 'string') map = JSON.parse(raw || '{}');
+    const values = Object.values(map && typeof map === 'object' ? map : {})
+      .map(value => Number(value))
+      .filter(value => Number.isFinite(value) && value > 0);
+    const stamp = values.length ? Math.max(...values) : 0;
+    const publishAt = stamp > 0 ? (stamp < 1e10 ? stamp * 1000 : stamp) : 0;
+    return { success: true, publish_at: publishAt };
+  } catch {
+    return { success: true, publish_at: 0 };
   }
 }
 
@@ -819,4 +1034,4 @@ async function browseRanking(options = {}) {
   return promise;
 }
 
-module.exports = { browseList, catalogCover, fetchRelatedWorks, fetchRankingMeta, browseRanking, normalizeSelectorRows };
+module.exports = { browseList, catalogCover, fetchRelatedWorks, fetchUpcomingSchedule, fetchRankingMeta, browseRanking, normalizeSelectorRows };

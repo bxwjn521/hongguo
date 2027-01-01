@@ -7,11 +7,14 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -23,6 +26,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -61,6 +65,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
@@ -73,6 +78,9 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.graphicsLayer
@@ -274,6 +282,7 @@ fun HomeScreen(
                     directPlayError = "暂无可播放分集"
                 } else {
                     onSearchPlaySession(session)
+                    PlayerPlayQueue.useRecommend("")
                     onPlay(detail, target.index)
                 }
             } catch (e: Exception) {
@@ -382,12 +391,11 @@ fun HomeScreen(
                     isFocusable = false
                     isFocusableInTouchMode = false
                     descendantFocusability = android.view.ViewGroup.FOCUS_BLOCK_DESCENDANTS
-                    visibility = if (isAutoTab) View.VISIBLE else View.GONE
+                    visibility = View.VISIBLE
                 }
             },
             update = { view ->
                 view.player = exoPlayer
-                view.visibility = if (isAutoTab) View.VISIBLE else View.GONE
             },
             modifier = Modifier.fillMaxSize()
         )
@@ -411,6 +419,7 @@ fun HomeScreen(
                         onCanvasFocusChanged = { focused -> if (tab == autoTab) canvasFocused = focused },
                         onOpenDetail = onOpenDetail,
                         onPlay = onCanvasPlay,
+                        signedIn = signedInAccount != null,
                         onRequestTopBarFocus = { focusCurrentTab() },
                         searchOpen = showSearch,
                         paused = !canvasVisible || !tabActive,
@@ -421,8 +430,22 @@ fun HomeScreen(
             }
         }
         if (!isAutoTab) {
+            // 先让顶部标签和页面背景完成切换，下一帧再挂载页面内容，避免点击后停留在原标签
+            var nonAutoContentReady by remember(tab, signedInAccount?.id) { mutableStateOf(false) }
+            LaunchedEffect(tab, signedInAccount?.id) {
+                androidx.compose.runtime.withFrameNanos { }
+                nonAutoContentReady = true
+            }
             key(signedInAccount?.id ?: "") {
-            Column(Modifier.fillMaxSize()) {
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(Color(0xFF11131A), AppBg, Color(0xFF0C0D12))
+                        )
+                    )
+            ) {
                 Spacer(Modifier.height(86.dp))
                 Box(
                     modifier = Modifier
@@ -434,39 +457,41 @@ fun HomeScreen(
                         .focusProperties { canFocus = false }
                         .focusTarget()
                 ) {
-                    when (tab) {
-                        HomeTab.MINE -> MineTabContent(
-                            onPosterPlay = { drama, info -> onPosterPlayState(info); playDrama(drama) },
-                            signedIn = signedInAccount != null,
-                            restoreInfo = activePosterRestore,
-                            onLoadingChanged = { contentLoading = it },
-                            firstFocusRequester = mineFirstFocusRequester,
-                            onUpToTab = { focusTab(HomeTab.MINE) }
-                        )
-                        HomeTab.RANK -> RankingsTabContent(
-                            onPosterPlay = { drama, info -> onPosterPlayState(info); playDrama(drama) },
-                            restoreInfo = activePosterRestore,
-                            onLoadingChanged = { contentLoading = it },
-                            searchReturnTick = searchReturnTick,
-                            focusRestoreController = rankFocusController,
-                            firstFocusRequester = rankFirstFocusRequester,
-                            onUpToTab = { focusTab(HomeTab.RANK) }
-                        )
-                        HomeTab.FILTER -> FiltersTabContent(
-                            onPosterPlay = { drama, info -> onPosterPlayState(info); playDrama(drama) },
-                            restoreInfo = activePosterRestore,
-                            onLoadingChanged = { contentLoading = it },
-                            firstFocusRequester = filterFirstFocusRequester,
-                            onUpToTab = { focusTab(HomeTab.FILTER) }
-                        )
-                        HomeTab.RESERVATION -> ReservationHomeTabContent(
-                            signedIn = signedInAccount != null,
-                            onOpenDetail = onOpenDetail,
-                            onLoadingChanged = { contentLoading = it },
-                            firstFocusRequester = reservationFirstFocusRequester,
-                            onUpToTab = { focusTab(HomeTab.RESERVATION) }
-                        )
-                        else -> Unit
+                    if (nonAutoContentReady) {
+                        when (tab) {
+                            HomeTab.MINE -> MineTabContent(
+                                onPosterPlay = { drama, info -> onPosterPlayState(info); playDrama(drama) },
+                                signedIn = signedInAccount != null,
+                                restoreInfo = activePosterRestore,
+                                onLoadingChanged = { contentLoading = it },
+                                firstFocusRequester = mineFirstFocusRequester,
+                                onUpToTab = { focusTab(HomeTab.MINE) }
+                            )
+                            HomeTab.RANK -> RankingsTabContent(
+                                onPosterPlay = { drama, info -> onPosterPlayState(info); playDrama(drama) },
+                                restoreInfo = activePosterRestore,
+                                onLoadingChanged = { contentLoading = it },
+                                searchReturnTick = searchReturnTick,
+                                focusRestoreController = rankFocusController,
+                                firstFocusRequester = rankFirstFocusRequester,
+                                onUpToTab = { focusTab(HomeTab.RANK) }
+                            )
+                            HomeTab.FILTER -> FiltersTabContent(
+                                onPosterPlay = { drama, info -> onPosterPlayState(info); playDrama(drama) },
+                                restoreInfo = activePosterRestore,
+                                onLoadingChanged = { contentLoading = it },
+                                firstFocusRequester = filterFirstFocusRequester,
+                                onUpToTab = { focusTab(HomeTab.FILTER) }
+                            )
+                            HomeTab.RESERVATION -> ReservationHomeTabContent(
+                                signedIn = signedInAccount != null,
+                                onOpenDetail = onOpenDetail,
+                                onLoadingChanged = { contentLoading = it },
+                                firstFocusRequester = reservationFirstFocusRequester,
+                                onUpToTab = { focusTab(HomeTab.RESERVATION) }
+                            )
+                            else -> Unit
+                        }
                     }
                 }
             }
@@ -489,12 +514,10 @@ fun HomeScreen(
                 selected = tab,
                 onSelect = { next ->
                     val nextIsAuto = next == HomeTab.REAL || next == HomeTab.AI || next == HomeTab.RECOMMEND
-                    if (next != tab) {
-                        runCatching { exoPlayer.pause() }
-                    }
                     tab = next
                     onTabChanged(next)
-                    contentLoading = !nextIsAuto
+                    // 预约标签先用缓存/页面自身状态立即渲染，不使用全屏加载遮罩阻塞切换
+                    contentLoading = !nextIsAuto && next != HomeTab.RESERVATION
                 },
                 onSearch = { openSearch() },
                 onSettings = { showSettings = true },
@@ -1009,6 +1032,8 @@ internal fun PagedPosterGrid(
     onFirstColumnLeft: (() -> Unit)? = null,
     onFirstItemFocusChanged: ((Boolean) -> Unit)? = null,
     trapGridFocus: Boolean = false,
+    focusFirstTick: Int = 0,
+    onUpFromTop: (() -> Unit)? = null,
     restore: GridStateSnapshot? = null,
     onBeforeOpen: ((GridStateSnapshot) -> Unit)? = null,
     showLoadingIndicator: Boolean = true,
@@ -1088,6 +1113,20 @@ internal fun PagedPosterGrid(
             }
             runCatching { requester.requestFocus() }
             kotlinx.coroutines.delay(90)
+        }
+    }
+
+    LaunchedEffect(key, focusFirstTick, items.isNotEmpty()) {
+        if (focusFirstTick <= 0 || items.isEmpty()) return@LaunchedEffect
+        kotlinx.coroutines.delay(40)
+        val firstId = items.first().seriesId
+        repeat(15) {
+            runCatching { gridState.scrollToItem(0) }
+            kotlinx.coroutines.delay(30)
+            val requester = firstItemFocusRequester
+                ?: itemFocusRequesters.getOrPut(firstId) { FocusRequester() }
+            if (runCatching { requester.requestFocus() }.isSuccess) return@LaunchedEffect
+            kotlinx.coroutines.delay(50)
         }
     }
 
@@ -1215,6 +1254,18 @@ internal fun PagedPosterGrid(
                 if (index == 0 && onFirstItemFocusChanged != null) {
                     cardModifier = cardModifier.onFocusChanged { onFirstItemFocusChanged(it.isFocused) }
                 }
+                if (onUpFromTop != null && columnsCount > 0) {
+                    cardModifier = cardModifier.onPreviewKeyEvent { event ->
+                        if (event.type == KeyEventType.KeyDown &&
+                            event.key == Key.DirectionUp && index < columnsCount
+                        ) {
+                            onUpFromTop()
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                }
                 if (trapGridFocus && columnsCount > 0) {
                     cardModifier = cardModifier.onPreviewKeyEvent { event ->
                         if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
@@ -1285,27 +1336,132 @@ private fun StaticPosterGrid(
     selectionMode: Boolean = false,
     selectedIds: Set<String> = emptySet(),
     firstFocusRequester: FocusRequester? = null,
-    onUpToTab: (() -> Unit)? = null
+    onUpToTab: (() -> Unit)? = null,
+    onUpFromTop: (() -> Unit)? = null,
+    focusFirstTick: Int = 0,
+    focusSeriesId: String? = null,
+    focusRequestTick: Int = 0
 ) {
-    val gridState = remember { LazyGridState() }
-    val itemFocus = remember { mutableMapOf<String, FocusRequester>() }
-    GridBackToTopOnBack(gridState, onReturnedToTop)
+    val scope = rememberCoroutineScope()
+    val cols = 6
+    val gap = 18.dp
+    val titleAreaHeight = 56.dp
+    val slotFocus = remember { List(60) { FocusRequester() } }
+    var windowStartRow by remember { mutableStateOf(0) }
+    var visibleRows by remember { mutableStateOf(2) }
+    var focusedPos by remember { mutableStateOf(-1) }
+    var pendingFirstFocus by remember { mutableStateOf(false) }
+
+    fun focusPosterAt(targetPos: Int) {
+        if (dramas.isEmpty()) return
+        val pos = targetPos.coerceIn(0, dramas.lastIndex)
+        val targetRow = pos / cols
+        val rows = visibleRows.coerceAtLeast(1)
+        val currentFirstRow = windowStartRow
+        var firstRow = currentFirstRow
+        val relativeRow = targetRow - currentFirstRow
+        if (relativeRow < 0) {
+            firstRow = targetRow
+        } else if (relativeRow >= rows) {
+            firstRow = targetRow - (rows - 1)
+        }
+        val totalRows = (dramas.size + cols - 1) / cols
+        firstRow = firstRow.coerceIn(0, (totalRows - 1).coerceAtLeast(0))
+        if (firstRow != windowStartRow) windowStartRow = firstRow
+        focusedPos = pos
+        val slot = ((targetRow - firstRow) * cols + (pos % cols)).coerceIn(0, slotFocus.lastIndex)
+        if (runCatching { slotFocus[slot].requestFocus() }.isSuccess) return
+        scope.launch {
+            kotlinx.coroutines.delay(30)
+            repeat(12) {
+                if (runCatching { slotFocus[slot].requestFocus() }.isSuccess) return@launch
+                kotlinx.coroutines.delay(40)
+            }
+        }
+    }
+
+    // 上下切换：焦点格子位置保持不动，直接替换窗口行内容（与选集按钮一致，不做滚动动画）
+    fun shiftWindowByRow(direction: Int, currentPos: Int) {
+        if (dramas.isEmpty() || currentPos !in dramas.indices) return
+        val rows = visibleRows.coerceAtLeast(1)
+        val focusRow = (currentPos / cols - windowStartRow).coerceIn(0, rows - 1)
+        val col = currentPos % cols
+        val totalRows = (dramas.size + cols - 1) / cols
+        val targetRow = currentPos / cols + direction
+        if (targetRow !in 0 until totalRows) return
+        val maxStart = (totalRows - 1 - focusRow).coerceAtLeast(0)
+        val newStart = (windowStartRow + direction).coerceIn(0, maxStart)
+        if (newStart == windowStartRow) return
+        val rowStart = (newStart + focusRow) * cols
+        if (rowStart > dramas.lastIndex) return
+        val rowEnd = minOf(rowStart + cols, dramas.size) - 1
+        val newPos = (rowStart + col).coerceAtMost(rowEnd)
+        windowStartRow = newStart
+        focusedPos = newPos
+        val slot = focusRow * cols + (newPos % cols)
+        if (runCatching { slotFocus[slot].requestFocus() }.isFailure) {
+            scope.launch {
+                kotlinx.coroutines.delay(20)
+                runCatching { slotFocus[slot].requestFocus() }
+            }
+        }
+    }
+
+    LaunchedEffect(dramas.size) {
+        if (dramas.isEmpty()) {
+            windowStartRow = 0
+            focusedPos = -1
+            return@LaunchedEffect
+        }
+        val totalRows = (dramas.size + cols - 1) / cols
+        val maxStart = (totalRows - 1).coerceAtLeast(0)
+        if (windowStartRow > maxStart) windowStartRow = maxStart
+        if (focusedPos > dramas.lastIndex) focusedPos = dramas.lastIndex
+    }
+
+    LaunchedEffect(focusFirstTick) {
+        if (focusFirstTick > 0) pendingFirstFocus = true
+    }
+
+    LaunchedEffect(focusFirstTick, dramas.size, loading) {
+        if (!pendingFirstFocus || loading || dramas.isEmpty()) return@LaunchedEffect
+        pendingFirstFocus = false
+        windowStartRow = 0
+        kotlinx.coroutines.delay(40)
+        focusPosterAt(0)
+    }
+
     LaunchedEffect(dramas.size, restoreSeriesId) {
         val target = restoreSeriesId?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
         if (dramas.isEmpty()) return@LaunchedEffect
         val idx = dramas.indexOfFirst { it.seriesId == target }
         if (idx < 0) return@LaunchedEffect
-        repeat(10) {
-            if (gridState.layoutInfo.visibleItemsInfo.none { it.index == idx }) {
-                runCatching { gridState.scrollToItem(idx) }
-                kotlinx.coroutines.delay(60)
-            }
-            if (runCatching { itemFocus.getOrPut(target) { FocusRequester() }.requestFocus() }.isSuccess) {
-                return@LaunchedEffect
-            }
-            kotlinx.coroutines.delay(80)
+        kotlinx.coroutines.delay(80)
+        focusPosterAt(idx)
+    }
+
+    // 取消预约后恢复焦点：等弹窗完全关闭再聚焦到指定海报（上一部剧），并让它显示在第一排
+    LaunchedEffect(focusRequestTick) {
+        if (focusRequestTick <= 0) return@LaunchedEffect
+        val target = focusSeriesId?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
+        kotlinx.coroutines.delay(160)
+        val idx = dramas.indexOfFirst { it.seriesId == target }
+        if (idx >= 0) {
+            val targetRow = idx / cols
+            val totalRows = (dramas.size + cols - 1) / cols
+            windowStartRow = targetRow.coerceIn(0, (totalRows - 1).coerceAtLeast(0))
+            focusedPos = idx
+            kotlinx.coroutines.delay(40)
+            focusPosterAt(idx)
         }
     }
+
+    BackHandler(enabled = windowStartRow > 0) {
+        windowStartRow = 0
+        focusedPos = 0
+        onReturnedToTop?.invoke()
+    }
+
     when {
         loading -> if (showLoadingIndicator) {
             CenterState { CircularProgressIndicator(color = Accent) }
@@ -1314,44 +1470,117 @@ private fun StaticPosterGrid(
         }
         error != null -> CenterState { Text(error, color = Color(0xFFFF98A9), fontSize = 18.sp) }
         dramas.isEmpty() -> CenterState { Text(emptyText, color = TextSub, fontSize = 20.sp) }
-        else -> LazyVerticalGrid(
-            state = gridState,
-            columns = GridCells.Fixed(6),
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(top = 8.dp, bottom = 26.dp),
-            horizontalArrangement = Arrangement.spacedBy(18.dp),
-            verticalArrangement = Arrangement.spacedBy(18.dp)
+        else -> BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(top = 14.dp, bottom = 0.dp)
         ) {
-            itemsIndexed(dramas, key = { _, drama -> drama.seriesId }) { index, drama ->
-                val fr = itemFocus.getOrPut(drama.seriesId) { FocusRequester() }
-                var cardModifier: Modifier = Modifier
-                if (index < 6 && onUpToTab != null) {
-                    cardModifier = cardModifier.onPreviewKeyEvent { event ->
-                        if (event.type == KeyEventType.KeyDown && event.key == Key.DirectionUp) {
-                            onUpToTab()
-                            true
-                        } else {
-                            false
+            val cellWidth = ((maxWidth - gap * (cols - 1)) / cols).coerceAtLeast(1.dp)
+            val cellHeight = cellWidth * 4f / 3f + titleAreaHeight
+            val totalRows = (dramas.size + cols - 1) / cols
+            val rows = 2.coerceAtMost(totalRows.coerceAtLeast(1))
+            LaunchedEffect(rows, totalRows) {
+                if (visibleRows != rows) visibleRows = rows
+                val maxStart = (totalRows - 1).coerceAtLeast(0)
+                if (windowStartRow > maxStart) windowStartRow = maxStart
+                if (focusedPos > dramas.lastIndex) focusedPos = dramas.lastIndex
+            }
+            val startPos = windowStartRow * cols
+            val renderRows = minOf(
+                rows,
+                ((dramas.size - startPos + cols - 1) / cols).coerceAtLeast(1)
+            )
+            // 不裁剪容器：顶部预留足够空间，确保焦点放大和选中边框不被遮挡
+            Column(
+                modifier = Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.spacedBy(gap)
+            ) {
+                for (slotRow in 0 until renderRows) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(cellHeight),
+                        horizontalArrangement = Arrangement.spacedBy(gap)
+                    ) {
+                        for (col in 0 until cols) {
+                            val slot = slotRow * cols + col
+                            val pos = startPos + slot
+                            val drama = dramas.getOrNull(pos)
+                            if (drama == null) {
+                                Spacer(Modifier.weight(1f).fillMaxHeight())
+                            } else {
+                                var cardModifier: Modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                                    .focusRequester(slotFocus[slot])
+                                if (slot == 0 && firstFocusRequester != null) {
+                                    cardModifier = cardModifier.focusRequester(firstFocusRequester)
+                                }
+                                cardModifier = cardModifier
+                                    .onFocusChanged { if (it.isFocused) focusedPos = pos }
+                                    .onPreviewKeyEvent { event ->
+                                        if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                                        when (event.key) {
+                                            Key.DirectionLeft -> {
+                                                if (pos > 0) focusPosterAt(pos - 1)
+                                                true
+                                            }
+                                            Key.DirectionRight -> {
+                                                if (pos < dramas.lastIndex) focusPosterAt(pos + 1)
+                                                true
+                                            }
+                                            Key.DirectionUp -> {
+                                                val upHandler = onUpFromTop ?: onUpToTab
+                                                val targetRow = pos / cols - 1
+                                                if (targetRow < 0) {
+                                                    if (upHandler != null) {
+                                                        upHandler()
+                                                        true
+                                                    } else {
+                                                        false
+                                                    }
+                                                } else {
+                                                    val focusRow = (pos / cols - windowStartRow).coerceIn(0, visibleRows.coerceAtLeast(1) - 1)
+                                                    if (targetRow - focusRow < 0 && windowStartRow == 0) {
+                                                        if (upHandler != null) {
+                                                            upHandler()
+                                                            true
+                                                        } else {
+                                                            focusedPos = pos
+                                                            true
+                                                        }
+                                                    } else {
+                                                        focusedPos = pos
+                                                        shiftWindowByRow(-1, pos)
+                                                        true
+                                                    }
+                                                }
+                                            }
+                                            Key.DirectionDown -> {
+                                                val totalRowsNow = (dramas.size + cols - 1) / cols
+                                                if (pos / cols + 1 < totalRowsNow) {
+                                                    focusedPos = pos
+                                                    shiftWindowByRow(1, pos)
+                                                }
+                                                true
+                                            }
+                                            else -> false
+                                        }
+                                    }
+                                PosterCard(
+                                    drama = drama,
+                                    modifier = cardModifier,
+                                    selected = selectionMode && drama.seriesId in selectedIds,
+                                    onClick = {
+                                        onBeforeOpen?.invoke(drama.seriesId, windowStartRow * cols, 0)
+                                        PlayerPlayQueue.useRecommend("")
+                                        onOpenDetail(drama)
+                                    }
+                                )
+                            }
                         }
                     }
                 }
-                if (index == 0 && firstFocusRequester != null) {
-                    cardModifier = cardModifier.focusRequester(firstFocusRequester)
-                }
-                PosterCard(
-                    drama = drama,
-                    modifier = cardModifier.focusRequester(fr),
-                    selected = selectionMode && drama.seriesId in selectedIds,
-                    onClick = {
-                        onBeforeOpen?.invoke(
-                            drama.seriesId,
-                            gridState.firstVisibleItemIndex,
-                            gridState.firstVisibleItemScrollOffset
-                        )
-                        PlayerPlayQueue.set({ dramas }, drama.seriesId)
-                        onOpenDetail(drama)
-                    }
-                )
             }
         }
     }
@@ -1386,16 +1615,21 @@ fun PosterCard(
     drama: Drama,
     modifier: Modifier = Modifier,
     selected: Boolean = false,
+    compact: Boolean = false,
     onClick: () -> Unit
 ) {
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
+    val focusScale by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = if (focused) 1.06f else 1f,
+        animationSpec = androidx.compose.animation.core.tween(durationMillis = 120),
+        label = "posterFocusScale"
+    )
     Column(
         modifier = modifier
             .fillMaxWidth()
             .graphicsLayer {
-                val s = if (focused) 1.06f else 1f
-                scaleX = s; scaleY = s
+                scaleX = focusScale; scaleY = focusScale
             }
             .clip(CardShape)
             .background(if (focused) CardBgHover else CardBg)
@@ -1491,16 +1725,19 @@ fun PosterCard(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 11.dp, vertical = 9.dp)
+                .padding(
+                    horizontal = if (compact) 8.dp else 11.dp,
+                    vertical = if (compact) 4.dp else 9.dp
+                )
         ) {
             Text(
                 text = drama.title,
                 color = TextMain,
-                fontSize = 15.sp,
-                lineHeight = 19.sp,
+                fontSize = if (compact) 12.sp else 15.sp,
+                lineHeight = if (compact) 15.sp else 19.sp,
                 fontWeight = FontWeight.SemiBold,
-                maxLines = 2,
-                minLines = 2,
+                maxLines = if (compact) 1 else 2,
+                minLines = if (compact) 1 else 2,
                 overflow = TextOverflow.Ellipsis
             )
         }
@@ -1518,6 +1755,13 @@ fun BadgePill(text: String, color: Color?, modifier: Modifier = Modifier) {
     ) {
         Text(text, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
     }
+}
+
+
+/** runCatching 会连协程取消一起吞掉，切标签/切换子标签取消加载时不能被当成接口错误展示。 */
+private fun <T> Result<T>.rethrowCancellation(): Result<T> {
+    exceptionOrNull()?.let { if (it is kotlinx.coroutines.CancellationException) throw it }
+    return this
 }
 
 @Composable
@@ -1564,7 +1808,77 @@ private fun MineTabContent(
     val historyDeleteFocus = remember { FocusRequester() }
     val reservationRefreshFocus = remember { FocusRequester() }
     val mineScope = rememberCoroutineScope()
+    val reservationOnlineFocus = remember { FocusRequester() }
+    val reservationOfflineFocus = remember { FocusRequester() }
     val clickHolder = remember { arrayOfNulls<PosterReturnInfo>(1) }
+    var reservationActionDrama by remember { mutableStateOf<Drama?>(null) }
+    var reservationActionOnline by remember { mutableStateOf(true) }
+    var reservationActionBusy by remember { mutableStateOf(false) }
+    var reservationActionError by remember { mutableStateOf<String?>(null) }
+    var mineFocusSeriesId by remember { mutableStateOf<String?>(null) }
+    var mineFocusTick by remember { mutableStateOf(0) }
+    fun cancelMineReservation(drama: Drama, online: Boolean) {
+        if (reservationActionBusy) return
+        reservationActionBusy = true
+        reservationActionError = null
+        val id = drama.seriesId
+        val beforeList = reservations
+        val beforeIndex = beforeList.indexOfFirst { it.seriesId == id }
+        val prevSeriesId = if (beforeIndex > 0) beforeList[beforeIndex - 1].seriesId else null
+        mineScope.launch {
+            val result = if (online) {
+                val itemId = drama.reservationItemId.trim().ifBlank {
+                    runCatching { ApiClient.getReservations(true) }
+                        .rethrowCancellation()
+                        .getOrNull()
+                        ?.firstOrNull { it.seriesId == id }
+                        ?.reservationItemId
+                        .orEmpty()
+                }.trim()
+                if (itemId.isBlank()) {
+                    Result.failure<Boolean>(IllegalStateException("未找到预约记录，请刷新后重试"))
+                } else {
+                    runCatching { ApiClient.cancelReservationItem(itemId, true) }.rethrowCancellation()
+                }
+            } else if (id.startsWith("reservation:")) {
+                val itemId = id.removePrefix("reservation:").trim()
+                if (itemId.matches(Regex("[0-9]{1,30}"))) {
+                    runCatching { ApiClient.cancelReservationItem(itemId, false) }.rethrowCancellation()
+                } else {
+                    Result.failure<Boolean>(IllegalStateException("预约编号无效"))
+                }
+            } else {
+                runCatching { ApiClient.toggleReservation(id, false) }.rethrowCancellation()
+            }
+            reservationActionBusy = false
+            result.onSuccess {
+                val filtered = reservations.filterNot { it.seriesId == id }
+                reservations = filtered
+                if (online) {
+                    TvHomeCache.mineReservationsOnline = filtered
+                    ReservationCenter.removeOnlineLocal(id)
+                } else {
+                    TvHomeCache.mineReservationsOffline = filtered
+                }
+                reservationActionDrama = null
+                if (prevSeriesId != null) {
+                    mineFocusSeriesId = prevSeriesId
+                    mineFocusTick += 1
+                } else {
+                    // 取消的是列表第一部：焦点回到当前「已上线 / 未上线」分类标签
+                    mineScope.launch {
+                        kotlinx.coroutines.delay(160)
+                        runCatching {
+                            if (online) reservationOnlineFocus.requestFocus()
+                            else reservationOfflineFocus.requestFocus()
+                        }
+                    }
+                }
+            }.onFailure { err ->
+                reservationActionError = err.message ?: "取消预约失败，请稍后重试"
+            }
+        }
+    }
     val historyRestore = restoreInfo?.takeIf { it.mineSub == "HISTORY" }
     val favoriteRestore = restoreInfo?.takeIf { it.mineSub == "FAVORITE" }
     val reservationRestore = restoreInfo?.takeIf {
@@ -1588,6 +1902,7 @@ private fun MineTabContent(
         val onlineWanted = reservationOnline
         mineScope.launch {
             runCatching { ApiClient.getReservations(onlineWanted) }
+                .rethrowCancellation()
                 .onSuccess { list ->
                     if (onlineWanted) TvHomeCache.mineReservationsOnline = list
                     else TvHomeCache.mineReservationsOffline = list
@@ -1605,8 +1920,37 @@ private fun MineTabContent(
         }
     }
     val subTabFocusRequesters = remember { MineSubTab.entries.associateWith { FocusRequester() } }
-    val reservationOnlineFocus = remember { FocusRequester() }
-    val reservationOfflineFocus = remember { FocusRequester() }
+    var historyPosterFocusTick by remember { mutableStateOf(0) }
+    var favoritePosterFocusTick by remember { mutableStateOf(0) }
+    var reservationPosterFocusTick by remember { mutableStateOf(0) }
+    val lastMineControlKey = remember { arrayOf("") }
+
+    fun focusFirstPosterForSub(target: MineSubTab) {
+        when (target) {
+            MineSubTab.HISTORY -> historyPosterFocusTick++
+            MineSubTab.FAVORITE -> favoritePosterFocusTick++
+            MineSubTab.RESERVATION -> reservationPosterFocusTick++
+        }
+    }
+
+    fun focusLastMineControl() {
+        val key = lastMineControlKey[0]
+        val requester = when (key) {
+            "historyManage" -> historyManageFocus
+            "historySelectAll" -> historySelectAllFocus
+            "historyDelete" -> historyDeleteFocus
+            "resOnline" -> reservationOnlineFocus
+            "resOffline" -> reservationOfflineFocus
+            "resRefresh" -> reservationRefreshFocus
+            "sub:HISTORY" -> subTabFocusRequesters.getValue(MineSubTab.HISTORY)
+            "sub:RESERVATION" -> subTabFocusRequesters.getValue(MineSubTab.RESERVATION)
+            "sub:FAVORITE" -> subTabFocusRequesters.getValue(MineSubTab.FAVORITE)
+            else -> subTabFocusRequesters.getValue(sub)
+        }
+        if (runCatching { requester.requestFocus() }.isFailure) {
+            runCatching { subTabFocusRequesters.getValue(sub).requestFocus() }
+        }
+    }
 
     LaunchedEffect(signedIn, historyReloadTick) {
         val cachedHistory = TvHomeCache.mineHistory
@@ -1617,16 +1961,16 @@ private fun MineTabContent(
             loadingHistory = true
         }
         error = null
-        val localResult = runCatching { ApiClient.getHistory() }
+        val localResult = runCatching { ApiClient.getHistory() }.rethrowCancellation()
         val localHistory = localResult.getOrNull().orEmpty()
         if (signedIn) {
             // 已登录：先读取云端历史（同时核对本机旧记录），再和本机记录合并（同剧取更新时间较新的）
-            runCatching { ApiClient.syncLocalHistoryToAccount() }
-            val cloudResult = runCatching { ApiClient.getAccountHistory() }
+            runCatching { ApiClient.syncLocalHistoryToAccount() }.rethrowCancellation()
+            val cloudResult = runCatching { ApiClient.getAccountHistory() }.rethrowCancellation()
             val cloudHistory = cloudResult.getOrNull()
             if (cloudHistory != null) {
                 // 云端历史为准：已在本机但云端已删除的旧记录不再显示（保留最近 60 秒刚写入的本地记录）
-                val refreshedLocal = runCatching { ApiClient.getHistory() }.getOrNull().orEmpty()
+                val refreshedLocal = runCatching { ApiClient.getHistory() }.rethrowCancellation().getOrNull().orEmpty()
                 val cloudIds = cloudHistory.map { it.seriesId }.toSet()
                 val cutoff = System.currentTimeMillis() - 60_000L
                 val merged = LinkedHashMap<String, Drama>()
@@ -1691,6 +2035,7 @@ private fun MineTabContent(
                     favoriteError = null
                 }
                 runCatching { ApiClient.getAccountFavorites() }
+                    .rethrowCancellation()
                     .onSuccess {
                         favorites = it
                         TvHomeCache.mineFavorites = it
@@ -1716,6 +2061,7 @@ private fun MineTabContent(
                     reservationError = null
                     reservations = emptyList()
                     runCatching { ApiClient.getReservations(reservationOnline) }
+                        .rethrowCancellation()
                         .onSuccess {
                             reservations = it
                             if (reservationOnline) TvHomeCache.mineReservationsOnline = it
@@ -1766,7 +2112,36 @@ private fun MineTabContent(
                         Modifier.focusRequester(subTabFocusRequesters.getValue(item))
                     },
                     onUp = onUpToTab,
-                    onFocused = { if (sub != item) sub = item },
+                    onDown = {
+                        when (item) {
+                            MineSubTab.HISTORY -> {
+                                if (history.isNotEmpty()) {
+                                    lastMineControlKey[0] = "historyManage"
+                                    runCatching { historyManageFocus.requestFocus() }
+                                } else {
+                                    lastMineControlKey[0] = "sub:HISTORY"
+                                    focusFirstPosterForSub(MineSubTab.HISTORY)
+                                }
+                            }
+                            MineSubTab.RESERVATION -> {
+                                // 预约页默认先聚焦到「已上线」
+                                reservationOnline = true
+                                lastMineControlKey[0] = "resOnline"
+                                mineScope.launch {
+                                    kotlinx.coroutines.delay(30)
+                                    runCatching { reservationOnlineFocus.requestFocus() }
+                                }
+                            }
+                            MineSubTab.FAVORITE -> {
+                                lastMineControlKey[0] = "sub:FAVORITE"
+                                focusFirstPosterForSub(MineSubTab.FAVORITE)
+                            }
+                        }
+                    },
+                    onFocused = {
+                        if (sub != item) sub = item
+                        lastMineControlKey[0] = "sub:${item.name}"
+                    },
                     onLeftEdge = { focusTab(prevTab) },
                     onRightEdge = { focusTab(nextTab) },
                     onClick = { sub = item }
@@ -1790,6 +2165,11 @@ private fun MineTabContent(
                     selected = historyManageMode,
                     modifier = Modifier.focusRequester(historyManageFocus),
                     onUp = { focusHistoryTab() },
+                    onDown = {
+                        lastMineControlKey[0] = "historyManage"
+                        focusFirstPosterForSub(MineSubTab.HISTORY)
+                    },
+                    onFocused = { lastMineControlKey[0] = "historyManage" },
                     onLeftEdge = { if (historyManageMode) runCatching { historyDeleteFocus.requestFocus() } },
                     onRightEdge = { runCatching { (if (historyManageMode) historySelectAllFocus else historyManageFocus).requestFocus() } },
                     onClick = {
@@ -1808,6 +2188,11 @@ private fun MineTabContent(
                         selected = allSelected,
                         modifier = Modifier.focusRequester(historySelectAllFocus),
                         onUp = { focusHistoryTab() },
+                        onDown = {
+                            lastMineControlKey[0] = "historySelectAll"
+                            focusFirstPosterForSub(MineSubTab.HISTORY)
+                        },
+                        onFocused = { lastMineControlKey[0] = "historySelectAll" },
                         onLeftEdge = { runCatching { historyManageFocus.requestFocus() } },
                         onRightEdge = { runCatching { historyDeleteFocus.requestFocus() } },
                         onClick = {
@@ -1822,6 +2207,11 @@ private fun MineTabContent(
                         selected = false,
                         modifier = Modifier.focusRequester(historyDeleteFocus),
                         onUp = { focusHistoryTab() },
+                        onDown = {
+                            lastMineControlKey[0] = "historyDelete"
+                            focusFirstPosterForSub(MineSubTab.HISTORY)
+                        },
+                        onFocused = { lastMineControlKey[0] = "historyDelete" },
                         onLeftEdge = { runCatching { historySelectAllFocus.requestFocus() } },
                         onRightEdge = { runCatching { historyManageFocus.requestFocus() } },
                         onClick = {
@@ -1830,7 +2220,7 @@ private fun MineTabContent(
                             historyDeleting = true
                             historyActionError = null
                             mineScope.launch {
-                                val result = runCatching { ApiClient.deleteHistory(ids) }
+                                val result = runCatching { ApiClient.deleteHistory(ids) }.rethrowCancellation()
                                 historyDeleting = false
                                 result.onSuccess {
                                     selectedHistoryIds = emptySet()
@@ -1855,44 +2245,78 @@ private fun MineTabContent(
             }
         }
         if (sub == MineSubTab.RESERVATION && signedIn) {
-            Row(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(bottom = 6.dp),
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                SubChip(
-                    label = "已上线",
-                    selected = reservationOnline,
-                    modifier = Modifier.focusRequester(reservationOnlineFocus),
-                    onUp = { runCatching { subTabFocusRequesters[MineSubTab.RESERVATION]?.requestFocus() } },
-                    onFocused = { if (!reservationOnline) reservationOnline = true },
-                    onLeftEdge = { runCatching { reservationRefreshFocus.requestFocus() } },
-                    onRightEdge = { runCatching { reservationOfflineFocus.requestFocus() } },
-                    onClick = { reservationOnline = true }
-                )
-                Spacer(Modifier.width(8.dp))
-                SubChip(
-                    label = "未上线",
-                    selected = !reservationOnline,
-                    modifier = Modifier.focusRequester(reservationOfflineFocus),
-                    onUp = { runCatching { subTabFocusRequesters[MineSubTab.RESERVATION]?.requestFocus() } },
-                    onFocused = { if (reservationOnline) reservationOnline = false },
-                    onLeftEdge = { runCatching { reservationOnlineFocus.requestFocus() } },
-                    onRightEdge = { runCatching { reservationRefreshFocus.requestFocus() } },
-                    onClick = { reservationOnline = false }
-                )
-                Spacer(Modifier.width(8.dp))
-                SubChip(
-                    label = if (reservationRefreshing) "刷新中…" else "刷新",
-                    selected = false,
-                    modifier = Modifier.focusRequester(reservationRefreshFocus),
-                    onUp = { runCatching { subTabFocusRequesters[MineSubTab.RESERVATION]?.requestFocus() } },
-                    onLeftEdge = { runCatching { reservationOfflineFocus.requestFocus() } },
-                    onRightEdge = { runCatching { reservationOnlineFocus.requestFocus() } },
-                    onClick = { refreshMineReservations() }
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    SubChip(
+                        label = "已上线",
+                        selected = reservationOnline,
+                        modifier = Modifier.focusRequester(reservationOnlineFocus),
+                        onUp = { runCatching { subTabFocusRequesters[MineSubTab.RESERVATION]?.requestFocus() } },
+                        onDown = {
+                            lastMineControlKey[0] = "resOnline"
+                            runCatching { reservationRefreshFocus.requestFocus() }
+                        },
+                        onFocused = {
+                            lastMineControlKey[0] = "resOnline"
+                            if (!reservationOnline) reservationOnline = true
+                        },
+                        onLeftEdge = { runCatching { reservationOfflineFocus.requestFocus() } },
+                        onRightEdge = { runCatching { reservationOfflineFocus.requestFocus() } },
+                        onClick = { reservationOnline = true }
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    SubChip(
+                        label = "未上线",
+                        selected = !reservationOnline,
+                        modifier = Modifier.focusRequester(reservationOfflineFocus),
+                        onUp = { runCatching { subTabFocusRequesters[MineSubTab.RESERVATION]?.requestFocus() } },
+                        onDown = {
+                            lastMineControlKey[0] = "resOffline"
+                            runCatching { reservationRefreshFocus.requestFocus() }
+                        },
+                        onFocused = {
+                            lastMineControlKey[0] = "resOffline"
+                            if (reservationOnline) reservationOnline = false
+                        },
+                        onLeftEdge = { runCatching { reservationOnlineFocus.requestFocus() } },
+                        onRightEdge = { runCatching { reservationOnlineFocus.requestFocus() } },
+                        onClick = { reservationOnline = false }
+                    )
+                }
+                Spacer(Modifier.height(4.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    SubChip(
+                        label = if (reservationRefreshing) "刷新中…" else "刷新",
+                        selected = false,
+                        modifier = Modifier.focusRequester(reservationRefreshFocus),
+                        onUp = {
+                            lastMineControlKey[0] = if (reservationOnline) "resOnline" else "resOffline"
+                            runCatching {
+                                if (reservationOnline) reservationOnlineFocus.requestFocus()
+                                else reservationOfflineFocus.requestFocus()
+                            }
+                        },
+                        onDown = {
+                            lastMineControlKey[0] = "resRefresh"
+                            focusFirstPosterForSub(MineSubTab.RESERVATION)
+                        },
+                        onFocused = { lastMineControlKey[0] = "resRefresh" },
+                        onClick = { refreshMineReservations() }
+                    )
+                }
             }
         }
         Box(Modifier.fillMaxSize()) {
@@ -1914,6 +2338,8 @@ private fun MineTabContent(
                         }
                     },
                     onReturnedToTop = { runCatching { subTabFocusRequesters[sub]?.requestFocus() } },
+                    onUpFromTop = { focusLastMineControl() },
+                    focusFirstTick = historyPosterFocusTick,
                     showLoadingIndicator = false,
                     restoreSeriesId = historyRestore?.seriesId,
                     selectionMode = historyManageMode,
@@ -1939,6 +2365,8 @@ private fun MineTabContent(
                             emptyText = "暂无收藏短剧",
                             onOpenDetail = { drama -> handleMineOpen(drama) },
                             onReturnedToTop = { runCatching { subTabFocusRequesters[sub]?.requestFocus() } },
+                            onUpFromTop = { focusLastMineControl() },
+                            focusFirstTick = favoritePosterFocusTick,
                             showLoadingIndicator = false,
                             restoreSeriesId = favoriteRestore?.seriesId,
                             onBeforeOpen = { seriesId, scrollIndex, scrollOffset ->
@@ -1962,18 +2390,44 @@ private fun MineTabContent(
                             loading = loadingReservations,
                             error = reservationError,
                             emptyText = if (reservationOnline) "暂无已上线预约短剧" else "暂无未上线预约短剧",
-                            onOpenDetail = { drama -> handleMineOpen(drama) },
+                            onOpenDetail = { drama ->
+                                reservationActionOnline = reservationOnline
+                                reservationActionError = null
+                                reservationActionBusy = false
+                                reservationActionDrama = drama
+                            },
                             onReturnedToTop = { runCatching { subTabFocusRequesters[sub]?.requestFocus() } },
+                            onUpFromTop = { focusLastMineControl() },
+                            focusFirstTick = reservationPosterFocusTick,
                             showLoadingIndicator = false,
                             restoreSeriesId = reservationRestore?.seriesId,
                             onBeforeOpen = { seriesId, scrollIndex, scrollOffset ->
                                 clickHolder[0] = makeMineReturnInfo(seriesId, scrollIndex, scrollOffset)
-                            }
+                            },
+                            focusSeriesId = mineFocusSeriesId,
+                            focusRequestTick = mineFocusTick
                         )
                     }
                 }
             }
         }
+    }
+    val actionDrama = reservationActionDrama
+    if (actionDrama != null) {
+        ReservationActionDialog(
+            drama = actionDrama,
+            online = reservationActionOnline,
+            busy = reservationActionBusy,
+            error = reservationActionError,
+            onDismiss = { if (!reservationActionBusy) reservationActionDrama = null },
+            onPlay = if (reservationActionOnline) {
+                {
+                    reservationActionDrama = null
+                    handleMineOpen(actionDrama)
+                }
+            } else null,
+            onCancelReservation = { cancelMineReservation(actionDrama, reservationActionOnline) }
+        )
     }
 }
 
@@ -1996,7 +2450,19 @@ private fun ReservationHomeTabContent(
     }
     val loadingEmpty = signedIn && ReservationCenter.loading && ReservationCenter.online.isEmpty()
     val refreshing = signedIn && ReservationCenter.loading
-    LaunchedEffect(loadingEmpty) { onLoadingChanged(loadingEmpty) }
+    LaunchedEffect(Unit) { onLoadingChanged(false) }
+    var actionDrama by remember { mutableStateOf<Drama?>(null) }
+    var actionBusy by remember { mutableStateOf(false) }
+    var actionError by remember { mutableStateOf<String?>(null) }
+    var topFocusSeriesId by remember { mutableStateOf<String?>(null) }
+    var topFocusTick by remember { mutableStateOf(0) }
+    var posterFocusTick by remember { mutableStateOf(0) }
+    // 预约页框架（刷新按钮/背景）先显示，海报网格在下一帧再异步组合和加载封面
+    var postersReady by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        androidx.compose.runtime.withFrameNanos { }
+        postersReady = true
+    }
     Column(Modifier.fillMaxSize()) {
         if (signedIn) {
             Row(
@@ -2011,6 +2477,7 @@ private fun ReservationHomeTabContent(
                     selected = false,
                     modifier = Modifier.focusRequester(firstFocusRequester),
                     onUp = onUpToTab,
+                    onDown = { posterFocusTick++ },
                     onClick = {
                         if (!refreshing) {
                             scope.launch { ReservationCenter.refresh(force = true) }
@@ -2022,15 +2489,149 @@ private fun ReservationHomeTabContent(
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when {
                 !signedIn -> CenterState { Text("请先登录", color = TextSub, fontSize = 20.sp) }
+                !postersReady -> Box(Modifier.fillMaxSize())
                 else -> StaticPosterGrid(
                     dramas = ReservationCenter.online,
                     loading = loadingEmpty,
                     error = ReservationCenter.error?.takeIf { ReservationCenter.online.isEmpty() },
                     emptyText = "暂时没有已上线",
-                    onOpenDetail = onOpenDetail,
-                    showLoadingIndicator = false,
-                    onUpToTab = onUpToTab
+                    onOpenDetail = { drama ->
+                        actionError = null
+                        actionBusy = false
+                        actionDrama = drama
+                    },
+                    showLoadingIndicator = true,
+                    onUpToTab = onUpToTab,
+                    onUpFromTop = { runCatching { firstFocusRequester.requestFocus() } },
+                    focusFirstTick = posterFocusTick,
+                    focusSeriesId = topFocusSeriesId,
+                    focusRequestTick = topFocusTick
                 )
+            }
+        }
+    }
+    val currentAction = actionDrama
+    if (currentAction != null) {
+        ReservationActionDialog(
+            drama = currentAction,
+            online = true,
+            busy = actionBusy,
+            error = actionError,
+            onDismiss = { if (!actionBusy) actionDrama = null },
+            onPlay = {
+                actionDrama = null
+                onOpenDetail(currentAction)
+            },
+            onCancelReservation = {
+                if (!actionBusy) {
+                    actionBusy = true
+                    actionError = null
+                    val beforeList = ReservationCenter.online
+                    val beforeIndex = beforeList.indexOfFirst { it.seriesId == currentAction.seriesId }
+                    val prevSeriesId = if (beforeIndex > 0) beforeList[beforeIndex - 1].seriesId else null
+                    scope.launch {
+                        val result = ReservationCenter.cancelManualOnline(
+                            currentAction.seriesId,
+                            currentAction.reservationItemId
+                        )
+                        actionBusy = false
+                        result.onSuccess {
+                            actionDrama = null
+                            if (prevSeriesId != null) {
+                                topFocusSeriesId = prevSeriesId
+                                topFocusTick += 1
+                            } else {
+                                // 取消的是列表第一部：焦点回到顶部「预约」标签
+                                scope.launch {
+                                    kotlinx.coroutines.delay(160)
+                                    onUpToTab()
+                                }
+                            }
+                        }.onFailure { actionError = it.message ?: "取消预约失败，请稍后重试" }
+                    }
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun ReservationActionDialog(
+    drama: Drama,
+    online: Boolean,
+    busy: Boolean,
+    error: String?,
+    onDismiss: () -> Unit,
+    onPlay: (() -> Unit)?,
+    onCancelReservation: () -> Unit
+) {
+    val defaultFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        kotlinx.coroutines.delay(80)
+        runCatching { defaultFocus.requestFocus() }
+    }
+    Dialog(onDismissRequest = { if (!busy) onDismiss() }) {
+        Column(
+            modifier = Modifier
+                .width(460.dp)
+                .clip(RoundedCornerShape(22.dp))
+                .background(CardBg)
+                .border(1.dp, BorderColor, RoundedCornerShape(22.dp))
+                .padding(28.dp)
+        ) {
+            Text(
+                drama.title,
+                color = TextMain,
+                fontSize = 20.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(Modifier.height(10.dp))
+            Text(
+                if (online) "请选择播放还是取消预约" else "是否取消预约？",
+                color = TextSub,
+                fontSize = 15.sp
+            )
+            if (!error.isNullOrBlank()) {
+                Spacer(Modifier.height(8.dp))
+                Text(error, color = Color(0xFFFF98A9), fontSize = 14.sp)
+            }
+            Spacer(Modifier.height(22.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (online) {
+                    DialogButton(
+                        label = if (busy) "处理中…" else "取消预约",
+                        primary = false,
+                        enabled = !busy,
+                        onClick = onCancelReservation
+                    )
+                    DialogButton(
+                        label = "播放",
+                        primary = true,
+                        modifier = Modifier.focusRequester(defaultFocus),
+                        enabled = !busy,
+                        onClick = { onPlay?.invoke() }
+                    )
+                } else {
+                    DialogButton(
+                        label = if (busy) "取消中…" else "取消预约",
+                        primary = false,
+                        enabled = !busy,
+                        onClick = { if (!busy) onCancelReservation() }
+                    )
+                    DialogButton(
+                        label = "保留预约",
+                        primary = true,
+                        modifier = Modifier.focusRequester(defaultFocus),
+                        enabled = !busy,
+                        onClick = { if (!busy) onDismiss() }
+                    )
+                }
             }
         }
     }
@@ -2042,6 +2643,7 @@ private fun SubChip(
     selected: Boolean,
     modifier: Modifier = Modifier,
     onUp: (() -> Unit)? = null,
+    onDown: (() -> Unit)? = null,
     onFocused: (() -> Unit)? = null,
     onLeftEdge: (() -> Unit)? = null,
     onRightEdge: (() -> Unit)? = null,
@@ -2058,6 +2660,7 @@ private fun SubChip(
                 if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                 when {
                     event.key == Key.DirectionUp && onUp != null -> { onUp(); true }
+                    event.key == Key.DirectionDown && onDown != null -> { onDown(); true }
                     event.key == Key.DirectionLeft && onLeftEdge != null -> { onLeftEdge(); true }
                     event.key == Key.DirectionRight && onRightEdge != null -> { onRightEdge(); true }
                     else -> false
@@ -2121,6 +2724,30 @@ private fun RankingsTabContent(
     val groupFocus = remember { mutableMapOf<String, FocusRequester>() }
     val boardFocus = remember { mutableMapOf<String, FocusRequester>() }
     val genderFocus = remember { mutableMapOf<String, FocusRequester>() }
+    val rankFirstPosterFocus = remember { FocusRequester() }
+    var rankPosterFocusTick by remember { mutableStateOf(0) }
+    val lastRankConditionKey = remember { arrayOf("") }
+
+    fun focusFirstRankPoster() {
+        rankPosterFocusTick++
+    }
+
+    fun focusLastRankCondition() {
+        val key = lastRankConditionKey[0]
+        val requester = when {
+            key.startsWith("group:") -> {
+                val id = key.removePrefix("group:")
+                if (id == "all") categoryAllFocusRequester
+                else groupFocus.getOrPut(id) { FocusRequester() }
+            }
+            key.startsWith("board:") -> boardFocus.getOrPut(key.removePrefix("board:")) { FocusRequester() }
+            key.startsWith("gender:") -> genderFocus.getOrPut(key.removePrefix("gender:")) { FocusRequester() }
+            else -> categoryAllFocusRequester
+        }
+        if (runCatching { requester.requestFocus() }.isFailure) {
+            runCatching { categoryAllFocusRequester.requestFocus() }
+        }
+    }
 
     LaunchedEffect(Unit) {
         runCatching { ApiClient.getRankingMeta() }
@@ -2189,6 +2816,15 @@ private fun RankingsTabContent(
                         selected = currentGroup?.id == g.id,
                         modifier = Modifier.focusRequester(fr),
                         onUp = onUpToTab,
+                        onDown = {
+                            val targetBoard = currentBoard ?: currentGroup?.boards?.firstOrNull()
+                            if (targetBoard != null) {
+                                runCatching { boardFocus.getOrPut(targetBoard.id) { FocusRequester() }.requestFocus() }
+                            } else {
+                                focusFirstRankPoster()
+                            }
+                        },
+                        onFocused = { lastRankConditionKey[0] = "group:${g.id}" },
                         onRightEdge = if (isLast && currentGroup != null) {
                             {
                                 currentGroup.boards.firstOrNull()?.let { firstBoard ->
@@ -2226,6 +2862,17 @@ private fun RankingsTabContent(
                             label = b.label,
                             selected = currentBoard?.id == b.id,
                             modifier = Modifier.focusRequester(fr),
+                            onDown = {
+                                if (genders.isNotEmpty()) {
+                                    val targetKey = if (gender.isNotBlank()) gender else (genders.firstOrNull()?.id ?: "")
+                                    runCatching {
+                                        genderFocus.getOrPut(targetKey.ifBlank { "all" }) { FocusRequester() }.requestFocus()
+                                    }
+                                } else {
+                                    focusFirstRankPoster()
+                                }
+                            },
+                            onFocused = { lastRankConditionKey[0] = "board:${b.id}" },
                             onLeftEdge = if (isFirst && lastGroup != null) {
                                 {
                                     val target = if (lastGroup.id == "all") categoryAllFocusRequester
@@ -2266,6 +2913,8 @@ private fun RankingsTabContent(
                             label = option.label,
                             selected = gender == option.id,
                             modifier = Modifier.focusRequester(fr),
+                            onDown = { focusFirstRankPoster() },
+                            onFocused = { lastRankConditionKey[0] = "gender:$key" },
                             onLeftEdge = if (isFirst && boards != null) {
                                 {
                                     runCatching {
@@ -2292,6 +2941,9 @@ private fun RankingsTabContent(
                             focusRestoreController = focusRestoreController,
                             onRestoreHandled = { pendingFocusKey = null },
                             onReturnedToTop = { runCatching { categoryAllFocusRequester.requestFocus() } },
+                            focusFirstTick = rankPosterFocusTick,
+                            firstItemFocusRequester = rankFirstPosterFocus,
+                            onUpFromTop = { focusLastRankCondition() },
                             showLoadingIndicator = false,
                             onLoadingChanged = { gridLoading = it },
                             onPersonClick = { person ->
@@ -2321,6 +2973,9 @@ private fun RankingsTabContent(
                             },
                             emptyText = "该榜单暂无短剧",
                             onReturnedToTop = { runCatching { categoryAllFocusRequester.requestFocus() } },
+                            firstItemFocusRequester = rankFirstPosterFocus,
+                            focusFirstTick = rankPosterFocusTick,
+                            onUpFromTop = { focusLastRankCondition() },
                             showLoadingIndicator = false,
                             onLoadingChanged = { gridLoading = it },
                             restore = rankingRestoreGrid,
@@ -2351,6 +3006,7 @@ private fun RankingsTabContent(
             },
             onOpenWork = { drama ->
                 selectedPerson = null
+                PlayerPlayQueue.useRecommend("")
                 val info = PosterReturnInfo(
                     rankGroup = currentGroup?.id ?: group,
                     rankBoard = currentBoard?.id ?: board,
@@ -2373,6 +3029,9 @@ private fun PagedPersonGrid(
     focusRestoreController: FocusRestoreController,
     onRestoreHandled: () -> Unit,
     onReturnedToTop: (() -> Unit)? = null,
+    focusFirstTick: Int = 0,
+    firstItemFocusRequester: FocusRequester? = null,
+    onUpFromTop: (() -> Unit)? = null,
     showLoadingIndicator: Boolean = true,
     onLoadingChanged: ((Boolean) -> Unit)? = null,
     onPersonClick: (RankPerson) -> Unit
@@ -2410,6 +3069,20 @@ private fun PagedPersonGrid(
 
     LaunchedEffect(loading) {
         onLoadingChanged?.invoke(loading)
+    }
+
+    LaunchedEffect(key, focusFirstTick, people.isNotEmpty()) {
+        if (focusFirstTick <= 0 || people.isEmpty()) return@LaunchedEffect
+        kotlinx.coroutines.delay(40)
+        repeat(15) {
+            runCatching { gridState.scrollToItem(0) }
+            kotlinx.coroutines.delay(30)
+            val firstKey = personFocusKey(people.first())
+            val requester = firstItemFocusRequester
+                ?: focusRequesters.getOrPut(firstKey) { FocusRequester() }
+            if (runCatching { requester.requestFocus() }.isSuccess) return@LaunchedEffect
+            kotlinx.coroutines.delay(50)
+        }
     }
 
     LaunchedEffect(key) {
@@ -2513,9 +3186,23 @@ private fun PagedPersonGrid(
         ) {
             itemsIndexed(people, key = { _, p -> personFocusKey(p) }) { index, person ->
                 val focusRequester = focusRequesters.getOrPut(personFocusKey(person)) { FocusRequester() }
+                var cardModifier = Modifier.focusRequester(focusRequester)
+                if (index == 0 && firstItemFocusRequester != null) {
+                    cardModifier = cardModifier.focusRequester(firstItemFocusRequester)
+                }
+                if (onUpFromTop != null && index < 5) {
+                    cardModifier = cardModifier.onPreviewKeyEvent { event ->
+                        if (event.type == KeyEventType.KeyDown && event.key == Key.DirectionUp) {
+                            onUpFromTop()
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                }
                 PersonCard(
                     person = person,
-                    modifier = Modifier.focusRequester(focusRequester),
+                    modifier = cardModifier,
                     onClick = { onPersonClick(person) }
                 )
                 if (index == people.lastIndex && hasMore && !loadingMore) {
@@ -2833,6 +3520,73 @@ private fun FiltersTabContent(
     val restoreApplied = remember { arrayOf(false) }
     val genreAllFocusRequester = firstFocusRequester
     val filterChipFocus = remember { mutableMapOf<String, FocusRequester>() }
+    val lastFilterControlKey = remember { arrayOf("") }
+
+    fun filterRowShowsAll(row: SelectorRow): Boolean = row.type != "sort" && row.label != "推荐"
+
+    fun filterChipRequester(type: String, id: String): FocusRequester =
+        if (type == "genre" && id.isEmpty()) genreAllFocusRequester
+        else filterChipFocus.getOrPut("$type::$id") { FocusRequester() }
+
+    fun focusRowChip(targetRow: SelectorRow, fallbackFirst: Boolean) {
+        val selected = selections[targetRow.type].orEmpty()
+        val preferredId = when {
+            selected.isNotEmpty() -> targetRow.items.firstOrNull { it.id in selected }?.id
+                ?: targetRow.items.firstOrNull()?.id
+            filterRowShowsAll(targetRow) -> ""
+            else -> (if (fallbackFirst) targetRow.items.firstOrNull() else targetRow.items.lastOrNull())?.id
+        } ?: return
+        val rowIndex = rows.indexOfFirst { it.type == targetRow.type }
+        scope.launch {
+            val requester = filterChipRequester(targetRow.type, preferredId)
+            // 目标筛选行已在可视区域时直接切焦点，避免每次切换条件都把列表滚动到顶部造成跳动
+            if (runCatching { requester.requestFocus() }.isSuccess) return@launch
+            if (rowIndex >= 0) {
+                runCatching { gridState.scrollToItem(rowIndex) }
+                kotlinx.coroutines.delay(40)
+            }
+            repeat(15) {
+                if (runCatching { requester.requestFocus() }.isSuccess) return@launch
+                kotlinx.coroutines.delay(40)
+            }
+        }
+    }
+
+    fun focusLastFilterControl() {
+        val key = lastFilterControlKey[0]
+        if (key.isBlank()) {
+            runCatching { genreAllFocusRequester.requestFocus() }
+            return
+        }
+        val type = key.substringBefore("::")
+        val id = key.substringAfter("::", "")
+        val rowIndex = rows.indexOfFirst { it.type == type }
+        scope.launch {
+            if (rowIndex >= 0) {
+                runCatching { gridState.scrollToItem(rowIndex) }
+                kotlinx.coroutines.delay(40)
+            }
+            val requester = filterChipRequester(type, id)
+            repeat(15) {
+                if (runCatching { requester.requestFocus() }.isSuccess) return@launch
+                kotlinx.coroutines.delay(40)
+            }
+        }
+    }
+
+    fun focusFirstResultPoster() {
+        val first = results.firstOrNull() ?: return
+        val posterGridIndex = rows.size + (if (error != null) 1 else 0)
+        scope.launch {
+            runCatching { gridState.scrollToItem(posterGridIndex) }
+            kotlinx.coroutines.delay(50)
+            val requester = itemFocus.getOrPut(first.seriesId) { FocusRequester() }
+            repeat(20) {
+                if (runCatching { requester.requestFocus() }.isSuccess) return@launch
+                kotlinx.coroutines.delay(50)
+            }
+        }
+    }
 
     fun persistFilterCache() {
         TvHomeCache.filter = CachedFilterState(
@@ -3004,10 +3758,14 @@ private fun FiltersTabContent(
                 row = row,
                 rowIndex = rowIndex,
                 allRows = rows,
+                selections = selections,
                 selectedIds = selections[row.type].orEmpty(),
                 allFocusRequester = if (row.type == "genre") genreAllFocusRequester else null,
                 focusMap = filterChipFocus,
                 onUpToTab = if (row.type == "genre") onUpToTab else null,
+                onFocusRow = { targetRow, fallbackFirst -> focusRowChip(targetRow, fallbackFirst) },
+                onDownToPoster = { focusFirstResultPoster() },
+                onControlFocused = { key -> lastFilterControlKey[0] = key },
                 onSelect = { id -> toggleFilter(row.type, id) }
             )
         }
@@ -3038,9 +3796,20 @@ private fun FiltersTabContent(
             } else {
                 itemsIndexed(results, key = { _, drama -> "filter-drama:${drama.seriesId}" }) { index, drama ->
                     val fr = itemFocus.getOrPut(drama.seriesId) { FocusRequester() }
+                    var posterModifier = Modifier.focusRequester(fr)
+                    if (index < 6) {
+                        posterModifier = posterModifier.onPreviewKeyEvent { event ->
+                            if (event.type == KeyEventType.KeyDown && event.key == Key.DirectionUp) {
+                                focusLastFilterControl()
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                    }
                     PosterCard(
                         drama = drama,
-                        modifier = Modifier.focusRequester(fr),
+                        modifier = posterModifier,
                         onClick = {
                             PlayerPlayQueue.set({ results }, drama.seriesId)
                             onPosterPlay(
@@ -3069,29 +3838,33 @@ private fun FilterSelectorRow(
     row: SelectorRow,
     rowIndex: Int,
     allRows: List<SelectorRow>,
+    selections: Map<String, Set<String>>,
     selectedIds: Set<String>,
     allFocusRequester: FocusRequester? = null,
     focusMap: MutableMap<String, FocusRequester>,
     onUpToTab: (() -> Unit)? = null,
+    onFocusRow: (SelectorRow, Boolean) -> Unit = { _, _ -> },
+    onDownToPoster: () -> Unit = {},
+    onControlFocused: (String) -> Unit = {},
     onSelect: (String?) -> Unit
 ) {
     fun chipRequester(type: String, id: String): FocusRequester =
-        focusMap.getOrPut("$type::$id") { FocusRequester() }
+        if (type == "genre" && id.isEmpty() && allFocusRequester != null) allFocusRequester
+        else focusMap.getOrPut("$type::$id") { FocusRequester() }
 
     fun showsAllChip(targetRow: SelectorRow): Boolean =
         targetRow.type != "sort" && targetRow.label != "推荐"
 
-    fun focusFirstChipOfRow(targetRow: SelectorRow) {
-        val firstId = if (showsAllChip(targetRow)) "" else targetRow.items.firstOrNull()?.id
-        if (firstId == null) return
-        val target = chipRequester(targetRow.type, firstId)
-        runCatching { target.requestFocus() }
-    }
+    val chipBounds = remember { mutableMapOf<String, Rect>() }
 
-    fun focusLastChipOfRow(targetRow: SelectorRow) {
-        val lastId = targetRow.items.lastOrNull()?.id ?: ""
-        val target = chipRequester(targetRow.type, lastId)
-        runCatching { target.requestFocus() }
+    fun hasChipInDirection(myKey: String, down: Boolean): Boolean {
+        val mine = chipBounds[myKey] ?: return false
+        val prefix = "${row.type}::"
+        val threshold = (mine.height * 0.5f).coerceAtLeast(8f)
+        return chipBounds.any { (key, bounds) ->
+            if (!key.startsWith(prefix) || key == myKey) return@any false
+            if (down) bounds.top > mine.top + threshold else bounds.top < mine.top - threshold
+        }
     }
 
     val nextRow = allRows.getOrNull(rowIndex + 1)
@@ -3114,12 +3887,36 @@ private fun FilterSelectorRow(
         ) {
             if (showsAllChip(row)) {
                 val allRequester = allFocusRequester ?: chipRequester(row.type, "")
+                val key = "${row.type}::"
                 FilterOptionChip(
                     label = "全部",
                     selected = selectedIds.isEmpty(),
                     modifier = Modifier.focusRequester(allRequester),
-                    onUp = onUpToTab,
-                    onLeftEdge = prevRow?.let { { focusLastChipOfRow(it) } },
+                    onUp = {
+                        if (hasChipInDirection(key, down = false)) {
+                            false
+                        } else if (prevRow != null) {
+                            onFocusRow(prevRow, false)
+                            true
+                        } else {
+                            onUpToTab?.invoke()
+                            onUpToTab != null
+                        }
+                    },
+                    onDown = {
+                        if (hasChipInDirection(key, down = true)) {
+                            false
+                        } else if (nextRow != null) {
+                            onFocusRow(nextRow, true)
+                            true
+                        } else {
+                            onDownToPoster()
+                            true
+                        }
+                    },
+                    onFocused = { onControlFocused(key) },
+                    onBounds = { chipBounds[key] = it },
+                    onLeftEdge = prevRow?.let { { onFocusRow(it, false) } },
                     onClick = { onSelect(null) }
                 )
             }
@@ -3127,18 +3924,42 @@ private fun FilterSelectorRow(
                 val isLast = itemIndex == row.items.lastIndex
                 val isFirst = itemIndex == 0
                 val requester = chipRequester(row.type, item.id)
+                val key = "${row.type}::${item.id}"
                 FilterOptionChip(
                     label = item.label,
                     selected = item.id in selectedIds,
                     modifier = Modifier.focusRequester(requester),
-                    onUp = onUpToTab,
+                    onUp = {
+                        if (hasChipInDirection(key, down = false)) {
+                            false
+                        } else if (prevRow != null) {
+                            onFocusRow(prevRow, false)
+                            true
+                        } else {
+                            onUpToTab?.invoke()
+                            onUpToTab != null
+                        }
+                    },
+                    onDown = {
+                        if (hasChipInDirection(key, down = true)) {
+                            false
+                        } else if (nextRow != null) {
+                            onFocusRow(nextRow, true)
+                            true
+                        } else {
+                            onDownToPoster()
+                            true
+                        }
+                    },
+                    onFocused = { onControlFocused(key) },
+                    onBounds = { chipBounds[key] = it },
                     onLeftEdge = if (isFirst && prevRow != null) {
-                        { focusLastChipOfRow(prevRow) }
+                        { onFocusRow(prevRow, false) }
                     } else {
                         null
                     },
                     onRightEdge = if (isLast && nextRow != null) {
-                        { focusFirstChipOfRow(nextRow) }
+                        { onFocusRow(nextRow, true) }
                     } else {
                         null
                     },
@@ -3154,20 +3975,28 @@ private fun FilterOptionChip(
     label: String,
     selected: Boolean,
     modifier: Modifier = Modifier,
-    onUp: (() -> Unit)? = null,
+    onUp: (() -> Boolean)? = null,
+    onDown: (() -> Boolean)? = null,
+    onFocused: (() -> Unit)? = null,
+    onBounds: ((Rect) -> Unit)? = null,
     onLeftEdge: (() -> Unit)? = null,
     onRightEdge: (() -> Unit)? = null,
     onClick: () -> Unit
 ) {
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
+    LaunchedEffect(focused) {
+        if (focused) onFocused?.invoke()
+    }
     val shape = RoundedCornerShape(9.dp)
     Box(
         modifier = modifier
+            .onGloballyPositioned { onBounds?.invoke(it.boundsInRoot()) }
             .onPreviewKeyEvent { event ->
                 if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                 when {
-                    event.key == Key.DirectionUp && onUp != null -> { onUp(); true }
+                    event.key == Key.DirectionUp && onUp != null -> onUp()
+                    event.key == Key.DirectionDown && onDown != null -> onDown()
                     event.key == Key.DirectionLeft && onLeftEdge != null -> { onLeftEdge(); true }
                     event.key == Key.DirectionRight && onRightEdge != null -> { onRightEdge(); true }
                     else -> false
@@ -3215,6 +4044,7 @@ private fun SettingsDialog(onDismiss: () -> Unit, onEditServer: () -> Unit, onCh
     val showHomeEpisodeInfo = DisplaySettings.showHomeEpisodeInfo
     val showAccount = DisplaySettings.showAccount
     val danmakuEnabled = DanmakuSettings.enabled
+    val playbackRateLabel = PlaybackSettings.playbackRateLabel
     val firstFocus = remember { FocusRequester() }
     LaunchedEffect(Unit) {
         kotlinx.coroutines.delay(80)
@@ -3223,96 +4053,151 @@ private fun SettingsDialog(onDismiss: () -> Unit, onEditServer: () -> Unit, onCh
     Dialog(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
-                .width(640.dp)
+                .width(720.dp)
+                .heightIn(max = 470.dp)
                 .clip(RoundedCornerShape(24.dp))
                 .background(CardBg)
                 .border(1.dp, BorderColor, RoundedCornerShape(24.dp))
-                .padding(28.dp)
+                .padding(24.dp)
         ) {
             Text("设置", color = TextMain, fontSize = 26.sp, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(18.dp))
+            Spacer(Modifier.height(14.dp))
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(AppBgSoft)
-                    .border(1.dp, BorderColor, RoundedCornerShape(16.dp))
-                    .padding(16.dp)
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState())
             ) {
-                Text("NAS 服务（可选，仅用于已看集合同步和在线设备上报）", color = TextSub, fontSize = 13.sp)
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    ApiClient.baseUrl.ifBlank { "未连接 NAS（不影响观看）" },
-                    color = TextMain,
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(AppBgSoft)
+                        .border(1.dp, BorderColor, RoundedCornerShape(16.dp))
+                        .padding(14.dp)
+                ) {
+                    Text("NAS 服务（可选，仅用于已看集合同步和在线设备上报）", color = TextSub, fontSize = 13.sp)
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        ApiClient.baseUrl.ifBlank { "未连接 NAS（不影响观看）" },
+                        color = TextMain,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        DialogButton(
+                            label = "修改服务器",
+                            primary = true,
+                            modifier = Modifier.focusRequester(firstFocus),
+                            onClick = onEditServer
+                        )
+                        Spacer(Modifier.weight(1f))
+                        DialogButton(label = "检查更新", primary = true, onClick = onCheckUpdate)
+                    }
+                }
                 Spacer(Modifier.height(14.dp))
-                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    DialogButton(
-                        label = "修改服务器",
-                        primary = true,
-                        modifier = Modifier.focusRequester(firstFocus),
-                        onClick = onEditServer
-                    )
-                    Spacer(Modifier.weight(1f))
-                    DialogButton(label = "检查更新", primary = true, onClick = onCheckUpdate)
+                Text("播放设置", color = TextMain, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    PlaybackSettings.RATE_OPTIONS.forEach { rate ->
+                        PlaybackRateOption(
+                            label = "${rate}X",
+                            selected = playbackRateLabel == rate,
+                            modifier = Modifier.weight(1f),
+                            onClick = { PlaybackSettings.setRate(rate) }
+                        )
+                    }
+                }
+                Spacer(Modifier.height(14.dp))
+                Text("显示设置", color = TextMain, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(8.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        HomeSettingToggle(
+                            label = "时间",
+                            enabled = showClock,
+                            modifier = Modifier.weight(1f),
+                            onClick = { DisplaySettings.updateShowClock(!showClock) }
+                        )
+                        HomeSettingToggle(
+                            label = "网速",
+                            enabled = showNetSpeed,
+                            modifier = Modifier.weight(1f),
+                            onClick = { DisplaySettings.updateShowNetSpeed(!showNetSpeed) }
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        HomeSettingToggle(
+                            label = "剧名",
+                            enabled = showHomeEpisodeInfo,
+                            modifier = Modifier.weight(1f),
+                            onClick = { DisplaySettings.updateShowHomeEpisodeInfo(!showHomeEpisodeInfo) }
+                        )
+                        HomeSettingToggle(
+                            label = "简介",
+                            enabled = showHomeIntro,
+                            modifier = Modifier.weight(1f),
+                            onClick = { DisplaySettings.updateShowHomeIntro(!showHomeIntro) }
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        HomeSettingToggle(
+                            label = "弹幕",
+                            enabled = danmakuEnabled,
+                            modifier = Modifier.weight(1f),
+                            onClick = { DanmakuSettings.updateEnabled(!danmakuEnabled) }
+                        )
+                        HomeSettingToggle(
+                            label = "账户",
+                            enabled = showAccount,
+                            modifier = Modifier.weight(1f),
+                            onClick = { DisplaySettings.updateShowAccount(!showAccount) }
+                        )
+                    }
                 }
             }
-            Spacer(Modifier.height(18.dp))
-            Text("显示设置", color = TextMain, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(10.dp))
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    HomeSettingToggle(
-                        label = "时间",
-                        enabled = showClock,
-                        modifier = Modifier.weight(1f),
-                        onClick = { DisplaySettings.updateShowClock(!showClock) }
-                    )
-                    HomeSettingToggle(
-                        label = "网速",
-                        enabled = showNetSpeed,
-                        modifier = Modifier.weight(1f),
-                        onClick = { DisplaySettings.updateShowNetSpeed(!showNetSpeed) }
-                    )
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    HomeSettingToggle(
-                        label = "剧名",
-                        enabled = showHomeEpisodeInfo,
-                        modifier = Modifier.weight(1f),
-                        onClick = { DisplaySettings.updateShowHomeEpisodeInfo(!showHomeEpisodeInfo) }
-                    )
-                    HomeSettingToggle(
-                        label = "简介",
-                        enabled = showHomeIntro,
-                        modifier = Modifier.weight(1f),
-                        onClick = { DisplaySettings.updateShowHomeIntro(!showHomeIntro) }
-                    )
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    HomeSettingToggle(
-                        label = "弹幕",
-                        enabled = danmakuEnabled,
-                        modifier = Modifier.weight(1f),
-                        onClick = { DanmakuSettings.updateEnabled(!danmakuEnabled) }
-                    )
-                    HomeSettingToggle(
-                        label = "账户",
-                        enabled = showAccount,
-                        modifier = Modifier.weight(1f),
-                        onClick = { DisplaySettings.updateShowAccount(!showAccount) }
-                    )
-                }
-            }
-            Spacer(Modifier.height(20.dp))
+            Spacer(Modifier.height(14.dp))
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 DialogButton(label = "关闭", primary = false, onClick = onDismiss)
             }
         }
+    }
+}
+
+@Composable
+private fun PlaybackRateOption(
+    label: String,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+    Box(
+        modifier = modifier
+            .height(40.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (selected) Accent else AppBgSoft)
+            .border(
+                width = if (focused) 2.5.dp else 1.dp,
+                color = if (focused) Color.White else BorderColor,
+                shape = RoundedCornerShape(10.dp)
+            )
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            label,
+            color = Color.White,
+            fontSize = 14.sp,
+            fontWeight = if (selected || focused) FontWeight.SemiBold else FontWeight.Normal
+        )
     }
 }
 
@@ -3386,14 +4271,20 @@ private fun InfoDialog(title: String, message: String, onDismiss: () -> Unit) {
 }
 
 @Composable
-private fun DialogButton(label: String, primary: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
+private fun DialogButton(
+    label: String,
+    primary: Boolean,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    onClick: () -> Unit
+) {
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
     Box(
         modifier = modifier
             .height(44.dp)
             .clip(RoundedCornerShape(12.dp))
-            .background(if (primary) Accent else AppBgSoft)
+            .background((if (primary) Accent else AppBgSoft).copy(alpha = if (enabled) 1f else 0.55f))
             .border(
                 if (focused) 2.5.dp else 1.dp,
                 if (focused) Color.White else BorderColor,
@@ -3402,6 +4293,7 @@ private fun DialogButton(label: String, primary: Boolean, modifier: Modifier = M
             .clickable(
                 interactionSource = interaction,
                 indication = null,
+                enabled = enabled,
                 onClick = onClick
             )
             .padding(horizontal = 20.dp),

@@ -47,6 +47,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import coil.compose.AsyncImage
 import com.hongguotv.core.Series
+import kotlinx.coroutines.launch
 
 @Composable
 fun LocalScreen(onOpenCached: (Series, List<Series>) -> Unit) {
@@ -65,6 +66,13 @@ fun LocalScreen(onOpenCached: (Series, List<Series>) -> Unit) {
 
     val cachedList = DownloadManager.cached.sortedByDescending { it.createdAt }
     val taskList = DownloadManager.tasks.sortedByDescending { it.createdAt }
+    val cachedGridState = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
+    val cachedScope = androidx.compose.runtime.rememberCoroutineScope()
+    val showCachedBackToTop by remember {
+        androidx.compose.runtime.derivedStateOf {
+            tab == 0 && !cachedSelecting && cachedList.isNotEmpty() && cachedGridState.firstVisibleItemIndex >= 10
+        }
+    }
 
     fun clearSelection() {
         cachedSelecting = false
@@ -145,6 +153,7 @@ fun LocalScreen(onOpenCached: (Series, List<Series>) -> Unit) {
                     } else {
                         val cachedSeriesQueue = cachedList.map { it.series }
                         LazyVerticalGrid(
+                            state = cachedGridState,
                             columns = GridCells.Fixed(3),
                             contentPadding = androidx.compose.foundation.layout.PaddingValues(
                                 start = 12.dp, end = 12.dp, top = 4.dp, bottom = 96.dp
@@ -174,6 +183,13 @@ fun LocalScreen(onOpenCached: (Series, List<Series>) -> Unit) {
                             }
                         }
                     }
+                    BackToTopFloatingButton(
+                        visible = showCachedBackToTop,
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(end = 16.dp, bottom = 100.dp),
+                        onClick = { cachedScope.launch { cachedGridState.animateScrollToItem(0) } }
+                    )
                     if (cachedSelecting) {
                         LocalSelectionBar(
                             selectedCount = selectedCached.size,

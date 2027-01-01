@@ -1248,15 +1248,13 @@ constructor(
         return ProducerPage(verified, more && page < 100)
     }
 
-    private val relatedCache = linkedMapOf<String, List<RelatedWork>>()
+    private val relatedCache = linkedMapOf<String, RelatedResult>()
+    private val relatedRowsCache = linkedMapOf<String, List<RelatedWork>>()
 
-    fun related(id: String, force: Boolean = false): List<RelatedWork> {
-        require(id.matches(Regex("[0-9]{1,30}")))
+    private fun fetchRelatedRows(id: String, force: Boolean = false): List<RelatedWork> {
         if (!force)
-            synchronized(relatedCache) {
-                relatedCache[id]?.let {
-                    return it
-                }
+            synchronized(relatedRowsCache) {
+                relatedRowsCache[id]?.let { return it }
             }
         var failure: Exception? = null
         val values =
@@ -1304,9 +1302,9 @@ constructor(
                     continue
                 }
                 val rows = RelatedWorks.parse(raw, id)
-                synchronized(relatedCache) {
-                    if (relatedCache.size >= 8) relatedCache.remove(relatedCache.keys.first())
-                    relatedCache[id] = rows
+                synchronized(relatedRowsCache) {
+                    if (relatedRowsCache.size >= 16) relatedRowsCache.remove(relatedRowsCache.keys.first())
+                    relatedRowsCache[id] = rows
                 }
                 return rows
             } catch (problem: Exception) {
@@ -1315,6 +1313,135 @@ constructor(
             }
         }
         throw IOException("相关作品暂时无法加载，请重试", failure)
+    }
+
+    /**
+     * 相关作品 + 当前剧自身的季信息。当前剧的季角标/季号同样取自官方相关作品接口：
+     * 同系列其它季的相关作品行会把当前剧标为「第N季」/season_index，不按剧名猜。
+     */
+    private fun enrichRelatedGroups(baseRows: List<RelatedWork>): List<RelatedWork> {
+        val currentGroup = baseRows
+            .filter { it.isSameSeries }
+            .sortedBy { it.seasonIndex.takeIf { n -> n > 0 } ?: Int.MAX_VALUE }
+        val others = baseRows.filter { !it.isSameSeries }
+        val order = baseRows.withIndex().associate { it.value.series.id to it.index }
+        val assigned = mutableSetOf<String>()
+        class Group(val ids: Set<String>, val members: List<RelatedWork>, val order: Int)
+        val groups = mutableListOf<Group>()
+        for (anchor in others) {
+            if (anchor.series.id in assigned || anchor.seasonIndex <= 0) continue
+            val linked = runCatching { fetchRelatedRows(anchor.series.id) }
+                .getOrDefault(emptyList())
+                .filter { it.isSameSeries && it.seasonIndex > 0 }
+            val linkedById = linked.associateBy { it.series.id }
+            val memberIds = (listOf(anchor.series.id) + linked.map { it.series.id }).toSet()
+            val members = mutableListOf<RelatedWork>()
+            for (mid in memberIds) {
+                val original = others.firstOrNull { it.series.id == mid }
+                val linkedItem = linkedById[mid]
+                val base = original ?: linkedItem ?: continue
+                val idx = linkedItem?.seasonIndex?.takeIf { it > 0 }
+                    ?: base.seasonIndex.takeIf { it > 0 }
+                    ?: 0
+                val label = linkedItem?.season?.takeIf { it.startsWith("第") }
+                    ?: if (idx > 0) "第${idx}季" else base.season
+                members.add(base.copy(season = label, seasonIndex = idx, isSameSeries = false))
+            }
+            if (members.isEmpty()) continue
+            val sorted = members.sortedWith(
+                compareBy<RelatedWork> { it.seasonIndex.takeIf { n -> n > 0 } ?: Int.MAX_VALUE }
+                    .thenBy { if (it.upcoming) 1 else 0 }
+            )
+            val ids = sorted.mapTo(mutableSetOf()) { it.series.id }
+            groups.add(Group(ids, sorted, ids.minOf { order[it] ?: 9999 }))
+            assigned.addAll(ids)
+        }
+        for (item in others) {
+            if (item.series.id in assigned) continue
+            groups.add(Group(setOf(item.series.id), listOf(item), order[item.series.id] ?: 9999))
+            assigned.add(item.series.id)
+        }
+        groups.sortBy { it.order }
+        val out = mutableListOf<RelatedWork>()
+        currentGroup.forEach { out.add(it.copy(groupKey = "current")) }
+        groups.forEachIndexed { index, group ->
+            group.members.forEach { out.add(it.copy(groupKey = "g${index + 1}")) }
+        }
+        return out
+    }
+
+    fun relatedInfo(id: String, force: Boolean = false): RelatedResult {
+        require(id.matches(Regex("[0-9]{1,30}")))
+        if (!force)
+            synchronized(relatedCache) {
+                relatedCache[id]?.let { return it }
+            }
+        val rows = fetchRelatedRows(id, force)
+        var mark = RelatedSeasonMark()
+        val candidates = rows
+            .filter { it.isSameSeries && it.seasonIndex > 0 }
+            .sortedBy { it.seasonIndex }
+            .take(2)
+        for (candidate in candidates) {
+            try {
+                val back = fetchRelatedRows(candidate.series.id)
+                val self = back.firstOrNull {
+                    it.series.id == id && it.isSameSeries && it.seasonIndex > 0
+                } ?: continue
+                mark = RelatedSeasonMark(
+                    self.seasonIndex,
+                    self.season.ifBlank { "第${self.seasonIndex}季" },
+                )
+                break
+            } catch (_: Exception) {
+                // 反向校验失败时保持未知季信息，不猜测
+            }
+        }
+        val groupedRows = enrichRelatedGroups(rows)
+        val result = RelatedResult(mark.seasonIndex, mark.seasonLabel, groupedRows)
+        synchronized(relatedCache) {
+            if (relatedCache.size >= 12) relatedCache.remove(relatedCache.keys.first())
+            relatedCache[id] = result
+        }
+        return result
+    }
+
+    fun related(id: String, force: Boolean = false): List<RelatedWork> = relatedInfo(id, force).rows
+
+    private val schedulePublishCache = linkedMapOf<String, Long>()
+
+    /** 查询未上线剧的预计上线时间（multi-detail 的 schedule_publish_time）。失败或未公布返回 0。 */
+    fun schedulePublishAt(seriesId: String): Long {
+        val id = seriesId.trim()
+        if (!id.matches(Regex("[0-9]{1,30}"))) return 0L
+        synchronized(schedulePublishCache) { schedulePublishCache[id]?.let { return it } }
+        return try {
+            val signed = signer.sign(
+                "https://api5-normal-sinfonlinec.fqnovel.com/reading/bookapi/multi-detail/v1/",
+                VendorConstants.device + mapOf("book_id" to id, "book_type" to "2"),
+            )
+            val body = text(signed.url, signed)
+            if (body.isBlank()) return 0L
+            val root = JSONObject(body)
+            if (root.optInt("code", -1) != 0) return 0L
+            val data = root.opt("data")
+            val row = when (data) {
+                is JSONObject -> data
+                is JSONArray -> data.optJSONObject(0)
+                else -> null
+            } ?: return 0L
+            val raw = row.opt("schedule_publish_time")?.toString()
+            val at = RelatedWorks.parseSchedulePublishTime(raw)
+            if (at > 0L) {
+                synchronized(schedulePublishCache) {
+                    if (schedulePublishCache.size >= 64) schedulePublishCache.remove(schedulePublishCache.keys.first())
+                    schedulePublishCache[id] = at
+                }
+            }
+            at
+        } catch (_: Exception) {
+            0L
+        }
     }
 
     fun detail(id: String): Detail = warmDetails.take(id) ?: fetchDetail(id)

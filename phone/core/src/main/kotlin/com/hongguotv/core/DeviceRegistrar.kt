@@ -303,3 +303,51 @@ private fun aesEncryptWith(data: ByteArray, key: ByteArray, iv: ByteArray): Byte
         init(javax.crypto.Cipher.ENCRYPT_MODE, javax.crypto.spec.SecretKeySpec(key, "AES"), javax.crypto.spec.IvParameterSpec(iv))
         doFinal(data)
     }
+
+/** 账号接口使用的独立设备标识：复用/生成并持久化到 PlayerDeviceStore，避免共用内置固定设备号。 */
+object AccountDeviceIdentity {
+    private val lock = Any()
+
+    private fun needsUpgrade(creds: AccountCredentials): Boolean {
+        val id = creds.deviceId.trim()
+        val iid = creds.installId.trim()
+        if (id.isBlank() || iid.isBlank()) return true
+        val fixedId = VendorConstants.device["device_id"].orEmpty()
+        val fixedIid = VendorConstants.device["iid"].orEmpty()
+        return id == fixedId || iid == fixedIid
+    }
+
+    private fun AccountCredentials.withDevice(device: PlayerDevice): AccountCredentials = copy(
+        deviceId = device.deviceId,
+        installId = device.installId,
+        device = this.device + mapOf(
+            "device_id" to device.deviceId,
+            "iid" to device.installId,
+            "cdid" to device.cdid,
+        ),
+    )
+
+    private fun existingDevice(): PlayerDevice? =
+        runCatching { ContentRepository.deviceStore?.load()?.let(PlayerDevice::fromJson) }.getOrNull()
+
+    /** 不发起网络请求，仅在本地已有持久化设备标识时补齐。 */
+    fun applyCached(creds: AccountCredentials): AccountCredentials {
+        if (!needsUpgrade(creds)) return creds
+        val device = existingDevice() ?: return creds
+        return creds.withDevice(device)
+    }
+
+    fun obtain(http: OkHttpClient): PlayerDevice? = synchronized(lock) {
+        existingDevice()?.let { return it }
+        val fresh = runCatching { DeviceRegistrar().register(http) }.getOrNull() ?: return null
+        runCatching { ContentRepository.deviceStore?.save(fresh.toJson()) }
+        fresh
+    }
+
+    /** 登录后/凭据缺少独立设备标识时补齐；已有独立设备标识保持不变。 */
+    fun apply(creds: AccountCredentials, http: OkHttpClient): AccountCredentials {
+        if (!needsUpgrade(creds)) return creds
+        val device = obtain(http) ?: return creds
+        return creds.withDevice(device)
+    }
+}

@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -137,6 +138,15 @@ private val QUALITY_OPTIONS = listOf(
 )
 
 private val SPEED_OPTIONS = listOf("0.75", "1.0", "1.25", "1.5", "2.0", "3.0")
+
+private data class UpcomingNextSeasonCard(
+    val seriesId: String,
+    val title: String,
+    val cover: String,
+    val seasonLabel: String,
+    val publishAt: Long,
+    val reservedCountText: String
+)
 
 private fun speedToLabel(speed: Float): String {
     val matched = SPEED_OPTIONS.firstOrNull { kotlin.math.abs(it.toFloat() - speed) < 0.01f }
@@ -437,6 +447,14 @@ fun PlayerScreen(
     var relatedError by remember { mutableStateOf<String?>(null) }
     var reservedSeriesIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var reservationBusyId by remember { mutableStateOf("") }
+    var upcomingNextSeason by remember { mutableStateOf<UpcomingNextSeasonCard?>(null) }
+    var upcomingCardBusy by remember { mutableStateOf(false) }
+    var upcomingCardError by remember { mutableStateOf<String?>(null) }
+    var upcomingCardFromEnded by remember { mutableStateOf(true) }
+    var upcomingCardWasPlaying by remember { mutableStateOf(false) }
+    val upcomingCardFocus = remember { FocusRequester() }
+    val pendingUpcomingStart = remember { TvPendingUpcoming.take(detail.seriesId) }
+    var suppressInitialPlay by remember { mutableStateOf(pendingUpcomingStart != null) }
 
     var clockText by remember { mutableStateOf("") }
     var netSpeedMb by remember { mutableStateOf(0.0) }
@@ -732,11 +750,64 @@ fun PlayerScreen(
         autoNextEpisodeHintKey++
     }
 
+    fun recordPlayedSeriesHistory() {
+        val d = currentDetail
+        if (d.seriesId.isBlank()) return
+        PlayerPlayQueue.recordHistory(
+            Drama(
+                seriesId = d.seriesId,
+                title = d.title,
+                cover = d.cover,
+                episodeCount = d.total,
+                description = d.intro,
+                tags = d.tags,
+                badge = d.badge,
+                badgeColor = d.badgeColor,
+            )
+        )
+    }
+
+    suspend fun showUpcomingNextCard(
+        detailNow: SeriesDetail,
+        related: RelatedSeasonResult,
+        fromEnded: Boolean,
+    ): Boolean {
+        val upcomingSeason = findUpcomingNextSeason(related, detailNow.seriesId) ?: return false
+        if (!signedIn) return false
+        val playingNow = !fromEnded && (exoPlayer.isPlaying || exoPlayer.playWhenReady)
+        upcomingCardWasPlaying = playingNow
+        // 弹窗出现时始终暂停视频（手动切到最后一集触发时关闭弹窗再按原状态恢复）
+        runCatching { exoPlayer.pause() }
+        exoPlayer.playWhenReady = false
+        upcomingCardFromEnded = fromEnded
+        val publishAt = runCatching { ApiClient.getUpcomingPublishAt(upcomingSeason.seriesId) }.getOrDefault(0L)
+        upcomingCardError = null
+        upcomingCardBusy = false
+        upcomingNextSeason = UpcomingNextSeasonCard(
+            seriesId = upcomingSeason.seriesId,
+            title = upcomingSeason.title,
+            cover = upcomingSeason.cover,
+            seasonLabel = upcomingSeason.seasonLabel.ifBlank {
+                if (upcomingSeason.seasonIndex > 0) "第${upcomingSeason.seasonIndex}季" else ""
+            },
+            publishAt = publishAt,
+            reservedCountText = upcomingSeason.reservedCountText
+        )
+        scope.launch {
+            val list = runCatching { ApiClient.getReservations(false) }.getOrNull()
+            if (list != null && upcomingNextSeason?.seriesId == upcomingSeason.seriesId) {
+                reservedSeriesIds = reservedSeriesIds + list.map { it.seriesId }
+            }
+        }
+        return true
+    }
+
     suspend fun nextSeriesFromPlayQueue(currentId: String): Pair<SeriesDetail, Episode>? {
-        val nextDrama = PlayerPlayQueue.next(currentId) ?: return null
+        val nextDrama = PlayerPlayQueue.nextSuspend(currentId) ?: return null
         val detail = runCatching { ApiClient.getSeriesDetail(nextDrama.seriesId, nextDrama) }.getOrNull()
             ?: return null
         val first = detail.episodes.firstOrNull() ?: return null
+        if (currentDetail.seriesId != nextDrama.seriesId) recordPlayedSeriesHistory()
         PlayerPlayQueue.advanceTo(nextDrama.seriesId)
         return detail to first
     }
@@ -746,6 +817,19 @@ fun PlayerScreen(
         if (prev != null) {
             currentEpisodeIndex = prev.index
             showEpisodeSwitchHint(currentDetail, prev.index)
+            return
+        }
+        // 第一集继续向前：按当前播放历史返回上一部最后一集
+        val currentId = currentDetail.seriesId
+        scope.launch {
+            val target = PlayerPlayQueue.previousHistory(currentId) ?: return@launch
+            val newDetail = runCatching { ApiClient.getSeriesDetail(target.seriesId, target) }.getOrNull()
+                ?: return@launch
+            val last = newDetail.episodes.lastOrNull() ?: return@launch
+            if (currentDetail.seriesId != currentId) return@launch
+            currentDetail = newDetail
+            currentEpisodeIndex = last.index
+            showEpisodeSwitchHint(newDetail, last.index)
         }
     }
 
@@ -757,15 +841,22 @@ fun PlayerScreen(
             return
         }
         scope.launch {
-            val nextSeason = runCatching { resolveNextSeasonDetail(currentDetail) }.getOrNull()
-            val first = nextSeason?.episodes?.firstOrNull()
-            if (nextSeason != null && first != null) {
-                currentDetail = nextSeason
-                currentEpisodeIndex = first.index
-                showEpisodeSwitchHint(nextSeason, first.index)
-                return@launch
+            val detailNow = currentDetail
+            val related = runCatching { ApiClient.getRelatedSeasons(detailNow.seriesId) }.getOrNull() ?: RelatedSeasonResult()
+            val nextSeasonItem = findNextSeason(related, detailNow.seriesId)
+            if (nextSeasonItem != null) {
+                val nextSeason = runCatching { ApiClient.getSeriesDetail(nextSeasonItem.seriesId) }.getOrNull()
+                val first = nextSeason?.episodes?.firstOrNull()
+                if (nextSeason != null && first != null) {
+                    if (currentDetail.seriesId != nextSeason.seriesId) recordPlayedSeriesHistory()
+                    currentDetail = nextSeason
+                    currentEpisodeIndex = first.index
+                    showEpisodeSwitchHint(nextSeason, first.index)
+                    return@launch
+                }
             }
-            val nextItem = nextSeriesFromPlayQueue(currentDetail.seriesId) ?: return@launch
+            if (showUpcomingNextCard(detailNow, related, fromEnded = false)) return@launch
+            val nextItem = nextSeriesFromPlayQueue(detailNow.seriesId) ?: return@launch
             currentDetail = nextItem.first
             currentEpisodeIndex = nextItem.second.index
             showEpisodeSwitchHint(nextItem.first, nextItem.second.index)
@@ -970,6 +1061,111 @@ fun PlayerScreen(
         }
     }
 
+    fun toggleUpcomingCardReservation() {
+        val card = upcomingNextSeason ?: return
+        if (upcomingCardBusy) return
+        if (!signedIn) {
+            upcomingCardError = "请先登录红果账号"
+            return
+        }
+        val id = card.seriesId.trim()
+        if (id.isBlank()) return
+        upcomingCardBusy = true
+        upcomingCardError = null
+        val target = id !in reservedSeriesIds
+        scope.launch {
+            val result = runCatching { ApiClient.toggleReservation(id, target) }
+            upcomingCardBusy = false
+            result.onSuccess {
+                reservedSeriesIds = if (target) reservedSeriesIds + id else reservedSeriesIds - id
+                TvHomeCache.mineReservationsOffline = null
+            }.onFailure { err ->
+                upcomingCardError = err.message ?: "预约操作失败，请稍后重试"
+            }
+        }
+    }
+
+    // 弹窗中间层：上键返回当前部最后一集（不自动跳下一部）
+    fun returnToCurrentLastEpisodeFromUpcoming() {
+        if (upcomingCardBusy || upcomingNextSeason == null) return
+        val wasPlaying = upcomingCardWasPlaying
+        upcomingNextSeason = null
+        upcomingCardError = null
+        upcomingCardFromEnded = true
+        upcomingCardWasPlaying = false
+        runCatching { rootFocus.requestFocus() }
+        if (wasPlaying) {
+            runCatching {
+                exoPlayer.playWhenReady = true
+                exoPlayer.play()
+            }
+        }
+    }
+
+    // 弹窗中间层：下键越过弹窗进入下一部第一集
+    suspend fun advancePastUpcomingCardToNextSeries() {
+        if (upcomingCardBusy || upcomingNextSeason == null) return
+        val detailNow = currentDetail
+        val wasPlaying = upcomingCardWasPlaying
+        upcomingNextSeason = null
+        upcomingCardError = null
+        upcomingCardFromEnded = true
+        upcomingCardWasPlaying = false
+        runCatching { rootFocus.requestFocus() }
+        if (detailNow.episodes.any { it.index > currentEpisodeIndex }) return
+        val nextItem = nextSeriesFromPlayQueue(detailNow.seriesId)
+        if (nextItem != null) {
+            if (currentDetail.seriesId == detailNow.seriesId) {
+                currentDetail = nextItem.first
+                currentEpisodeIndex = nextItem.second.index
+                showAutoNextEpisodeHint(nextItem.first, nextItem.second.index)
+            }
+            return
+        }
+        if (wasPlaying) {
+            runCatching {
+                exoPlayer.playWhenReady = true
+                exoPlayer.play()
+            }
+        }
+        osdText = "当前已是最后一部"
+    }
+
+    // 关闭下一季预约弹窗（返回键/点击弹窗外/10 秒自动关闭）
+    fun closeUpcomingNextCard() {
+        if (upcomingCardBusy) return
+        val hadCard = upcomingNextSeason != null
+        val fromEnded = upcomingCardFromEnded
+        val wasPlaying = upcomingCardWasPlaying
+        upcomingNextSeason = null
+        upcomingCardError = null
+        upcomingCardFromEnded = true
+        upcomingCardWasPlaying = false
+        runCatching { rootFocus.requestFocus() }
+        if (!hadCard) return
+        if (!fromEnded) {
+            // 手动切到最后一集再触发弹窗：关闭后恢复当前集播放；之前是暂停则保持暂停
+            if (wasPlaying) {
+                runCatching {
+                    exoPlayer.playWhenReady = true
+                    exoPlayer.play()
+                }
+            }
+            return
+        }
+        val detailNow = currentDetail
+        if (detailNow.episodes.any { it.index > currentEpisodeIndex }) return
+        scope.launch {
+            if (currentDetail.seriesId != detailNow.seriesId) return@launch
+            val nextItem = nextSeriesFromPlayQueue(detailNow.seriesId) ?: return@launch
+            if (currentDetail.seriesId == detailNow.seriesId) {
+                currentDetail = nextItem.first
+                currentEpisodeIndex = nextItem.second.index
+                showAutoNextEpisodeHint(nextItem.first, nextItem.second.index)
+            }
+        }
+    }
+
     fun openRelated(item: RelatedSeason) {
         val id = item.seriesId.trim()
         if (id.isBlank() || id == currentDetail.seriesId) return
@@ -990,6 +1186,8 @@ fun PlayerScreen(
             }
             // 选中相关剧集立即在左侧播放；保留相关剧集侧边栏不关闭，焦点留在原卡片
             pendingSeekMs = savedPosMs
+            PlayerPlayQueue.useRecommend("")
+            if (currentDetail.seriesId != newDetail.seriesId) recordPlayedSeriesHistory()
             currentDetail = newDetail
             currentEpisodeIndex = target.index
             val total = newDetail.total.takeIf { it > 0 } ?: newDetail.episodes.size
@@ -1167,20 +1365,94 @@ fun PlayerScreen(
         }
         // 当前剧最后一集播完：如果它是已上线预约剧，后台取消预约（失败保留并待重试）。
         scope.launch { runCatching { ReservationCenter.cancelOnline(detailNow.seriesId) } }
-        val nextSeason = runCatching { resolveNextSeasonDetail(detailNow) }.getOrNull()
-        val firstEpisode = nextSeason?.episodes?.firstOrNull()
-        if (nextSeason != null && firstEpisode != null) {
-            currentDetail = nextSeason
-            currentEpisodeIndex = firstEpisode.index
-            showAutoNextEpisodeHint(nextSeason, firstEpisode.index)
-            return@LaunchedEffect
+        val related = runCatching { ApiClient.getRelatedSeasons(detailNow.seriesId) }.getOrNull() ?: RelatedSeasonResult()
+        val nextSeasonItem = findNextSeason(related, detailNow.seriesId)
+        if (nextSeasonItem != null) {
+            val nextDetail = runCatching { ApiClient.getSeriesDetail(nextSeasonItem.seriesId) }.getOrNull()
+            val firstEpisode = nextDetail?.episodes?.firstOrNull()
+            if (nextDetail != null && firstEpisode != null) {
+                if (currentDetail.seriesId != nextDetail.seriesId) recordPlayedSeriesHistory()
+                currentDetail = nextDetail
+                currentEpisodeIndex = firstEpisode.index
+                showAutoNextEpisodeHint(nextDetail, firstEpisode.index)
+                return@LaunchedEffect
+            }
         }
+        // 下一季未上线：显示下一季预约卡片（只有已登录才展示）
+        if (showUpcomingNextCard(detailNow, related, fromEnded = true)) return@LaunchedEffect
         // 当前季最后一集且没有下一季：自动播放来源列表里的下一部作品
         val nextItem = nextSeriesFromPlayQueue(detailNow.seriesId)
         if (nextItem != null) {
             currentDetail = nextItem.first
             currentEpisodeIndex = nextItem.second.index
             showAutoNextEpisodeHint(nextItem.first, nextItem.second.index)
+        }
+    }
+
+    LaunchedEffect(currentDetail.seriesId, currentEpisodeIndex) {
+        upcomingNextSeason = null
+        upcomingCardError = null
+        upcomingCardBusy = false
+    }
+
+    LaunchedEffect(upcomingNextSeason?.seriesId) {
+        val card = upcomingNextSeason ?: return@LaunchedEffect
+        kotlinx.coroutines.delay(80)
+        for (attempt in 0 until 30) {
+            if (runCatching { upcomingCardFocus.requestFocus() }.isSuccess) break
+            kotlinx.coroutines.delay(50)
+        }
+        kotlinx.coroutines.delay(9900)
+        if (!upcomingCardBusy && upcomingNextSeason?.seriesId == card.seriesId) {
+            // 时限内无操作：自动越过弹窗中间层，进入下一部第一集
+            advancePastUpcomingCardToNextSeries()
+        }
+    }
+
+    LaunchedEffect(pendingUpcomingStart) {
+        if (pendingUpcomingStart == null) return@LaunchedEffect
+        val related = runCatching { ApiClient.getRelatedSeasons(detail.seriesId) }.getOrNull() ?: RelatedSeasonResult()
+        if (!showUpcomingNextCard(detail, related, fromEnded = true)) {
+            suppressInitialPlay = false
+            runCatching {
+                exoPlayer.playWhenReady = true
+                exoPlayer.play()
+            }
+        }
+    }
+
+    // 进入某部剧即后台预取相关作品（分组接口较慢），切到最后一集时秒开弹窗/下一季判断
+    LaunchedEffect(currentDetail.seriesId) {
+        runCatching { ApiClient.getRelatedSeasons(currentDetail.seriesId) }
+    }
+
+    // 最后一集提前解析下一季/预约/下一部并预加载详情与首集视频流
+    LaunchedEffect(currentDetail.seriesId, currentEpisodeIndex, videoQuality, signedIn) {
+        val detailNow = currentDetail
+        val maxIndex = detailNow.episodes.maxOfOrNull { it.index } ?: return@LaunchedEffect
+        if (currentEpisodeIndex < maxIndex) return@LaunchedEffect
+        val related = runCatching { ApiClient.getRelatedSeasons(detailNow.seriesId) }.getOrNull() ?: RelatedSeasonResult()
+        val nextSeasonItem = findNextSeason(related, detailNow.seriesId)
+        if (nextSeasonItem != null) {
+            val nextDetail = runCatching { ApiClient.getSeriesDetail(nextSeasonItem.seriesId) }.getOrNull()
+            if (nextDetail != null) {
+                TvSeriesPrefetchCache.put(nextDetail)
+                nextDetail.episodes.firstOrNull()?.vid?.takeIf { it.isNotBlank() }?.let { vid ->
+                    runCatching { ApiClient.prefetchMedia(vid, videoQuality) }
+                }
+            }
+            return@LaunchedEffect
+        }
+        val upcoming = findUpcomingNextSeason(related, detailNow.seriesId)
+        if (upcoming != null) {
+            runCatching { ApiClient.getUpcomingPublishAt(upcoming.seriesId) }
+            if (signedIn) runCatching { ApiClient.getReservations(false) }
+        }
+        val nextDrama = runCatching { PlayerPlayQueue.nextSuspend(detailNow.seriesId) }.getOrNull() ?: return@LaunchedEffect
+        val nextDetail = runCatching { ApiClient.getSeriesDetail(nextDrama.seriesId, nextDrama) }.getOrNull() ?: return@LaunchedEffect
+        TvSeriesPrefetchCache.put(nextDetail)
+        nextDetail.episodes.firstOrNull()?.vid?.takeIf { it.isNotBlank() }?.let { vid ->
+            runCatching { ApiClient.prefetchMedia(vid, videoQuality) }
         }
     }
 
@@ -1205,7 +1477,9 @@ fun PlayerScreen(
                 }
                 exoPlayer.prepare()
                 PlaybackSettings.apply(exoPlayer)
-                exoPlayer.playWhenReady = true
+                val shouldAutoPlay = !suppressInitialPlay
+                suppressInitialPlay = false
+                exoPlayer.playWhenReady = shouldAutoPlay
                 runCatching { old?.close() }
             }
         }
@@ -1241,7 +1515,7 @@ fun PlayerScreen(
         }
     }
 
-    PrefetchNextEpisodesEffect(exoPlayer, currentDetail, currentEpisodeIndex)
+    PrefetchNextEpisodesEffect(exoPlayer, currentDetail, currentEpisodeIndex, videoQuality)
 
     LaunchedEffect(danmakuEnabled, currentDetail.seriesId, episode?.vid) {
         val vid = episode?.vid.orEmpty()
@@ -1331,8 +1605,24 @@ fun PlayerScreen(
         }
         val result = runCatching { ApiClient.getRelatedSeasons(detailSnap.seriesId) }
         if (sidebarMode == PlayerSidebar.RELATED) {
-            result.onSuccess { list ->
-                relatedItems = listOf(self) + list.filter { it.seriesId != self.seriesId }
+            result.onSuccess { related ->
+                val current = self.copy(
+                    seasonIndex = related.currentSeasonIndex,
+                    seasonLabel = related.currentSeasonLabel,
+                    isSameSeries = related.currentSeasonIndex > 0 || related.currentSeasonLabel.isNotBlank(),
+                )
+                val others = related.items.filter { it.seriesId != self.seriesId }
+                val marked = buildList {
+                    if (current.isSameSeries) add(current)
+                    others.filter { it.isSameSeries }.forEach { add(it) }
+                }.sortedBy { it.seasonIndex.takeIf { n -> n > 0 } ?: Int.MAX_VALUE }
+                val markedIds = marked.mapTo(mutableSetOf()) { it.seriesId }
+                val unknownCurrent = current.takeIf { it.seriesId !in markedIds }
+                relatedItems = buildList {
+                    if (unknownCurrent != null) add(unknownCurrent)
+                    addAll(marked)
+                    others.filter { it.seriesId !in markedIds }.forEach { add(it) }
+                }
             }.onFailure { relatedError = it.message }
             relatedLoading = false
         }
@@ -1352,19 +1642,21 @@ fun PlayerScreen(
         }
     }
 
-    LaunchedEffect(sidebarMode, episodeVisibleRows) {
+    LaunchedEffect(sidebarMode, episodeVisibleRows, currentDetail.seriesId, currentEpisodeIndex) {
         if (sidebarMode == PlayerSidebar.EPISODES) {
             val cols = 5
             val visibleRows = episodeVisibleRows.coerceAtLeast(1)
             val episodes = currentDetail.episodes
+            if (episodes.isEmpty()) return@LaunchedEffect
             val targetPos = episodes.indexOfFirst { it.index == currentEpisodeIndex }.takeIf { it >= 0 } ?: 0
             val targetRow = targetPos / cols
             val totalRows = (episodes.size + cols - 1) / cols
             val firstRow = (targetRow - (visibleRows - 1) / 2).coerceIn(0, (totalRows - visibleRows).coerceAtLeast(0))
             episodeWindowStart = firstRow * cols
             val slot = ((targetRow - firstRow) * cols + (targetPos % cols)).coerceIn(0, episodeSlotFocus.lastIndex)
+            focusedEpisodeSlot = slot
             delay(80)
-            repeat(24) {
+            repeat(30) {
                 if (runCatching { episodeSlotFocus[slot].requestFocus() }.isSuccess) return@LaunchedEffect
                 delay(50)
             }
@@ -1420,6 +1712,23 @@ fun PlayerScreen(
             .focusable()
             .onPreviewKeyEvent { event ->
                 val key = event.key
+                if (upcomingNextSeason != null) {
+                    // 预约弹窗显示期间：按键由弹窗接管，避免根节点把确认键当成播放/暂停或把返回键当成退出播放
+                    if (event.type == KeyEventType.KeyDown) {
+                        when (key) {
+                            Key.Back -> if (!upcomingCardBusy) closeUpcomingNextCard()
+                            Key.DirectionUp -> returnToCurrentLastEpisodeFromUpcoming()
+                            Key.DirectionDown -> {
+                                if (!upcomingCardBusy) scope.launch { advancePastUpcomingCardToNextSeries() }
+                            }
+                            Key.DirectionCenter, Key.Enter, Key.Spacebar -> {
+                                if (!upcomingCardBusy) toggleUpcomingCardReservation()
+                            }
+                            else -> Unit
+                        }
+                    }
+                    return@onPreviewKeyEvent true
+                }
                 if (key == Key.Back) {
                     if (event.type == KeyEventType.KeyDown) {
                         if (sidebarMode == PlayerSidebar.COMMENTS && commentsReplyFocused) {
@@ -2351,6 +2660,136 @@ fun PlayerScreen(
             }
             PlayerSidebar.NONE -> Unit
         }
+
+        val card = upcomingNextSeason
+        if (card != null) {
+            BackHandler {
+                if (!upcomingCardBusy) closeUpcomingNextCard()
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0xB8000000))
+                    .pointerInput(Unit) {
+                        detectTapGestures {
+                            if (!upcomingCardBusy && upcomingNextSeason != null) closeUpcomingNextCard()
+                        }
+                    }
+                    .zIndex(20f),
+                contentAlignment = Alignment.Center
+            ) {
+                Row(
+                    modifier = Modifier
+                        .width(640.dp)
+                        .clip(RoundedCornerShape(24.dp))
+                        .background(Color(0xF214161D))
+                        .border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(24.dp))
+                        .pointerInput(Unit) { detectTapGestures { } }
+                        .padding(20.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    AsyncImage(
+                        model = card.cover,
+                        contentDescription = card.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .width(140.dp)
+                            .aspectRatio(3f / 4f)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Color(0xFF12141A))
+                    )
+                    Spacer(Modifier.width(22.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "下一季预告",
+                            color = Color(0xFFFFB3C0),
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = card.title,
+                            color = Color.White,
+                            fontSize = 23.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (card.seasonLabel.isNotBlank()) {
+                            Spacer(Modifier.height(8.dp))
+                            Text(card.seasonLabel, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = if (card.publishAt > 0L) {
+                                "预计 ${com.hongguotv.core.formatExpectedOnlineDate(card.publishAt)} 上线"
+                            } else {
+                                "上线时间待定"
+                            },
+                            color = Color.White.copy(alpha = 0.86f),
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                        if (card.reservedCountText.isNotBlank()) {
+                            Spacer(Modifier.height(4.dp))
+                            Text(card.reservedCountText, color = Color(0xFFB9C0D0), fontSize = 14.sp)
+                        }
+                        if (!upcomingCardError.isNullOrBlank()) {
+                            Spacer(Modifier.height(4.dp))
+                            Text(upcomingCardError.orEmpty(), color = Color(0xFFFF98A9), fontSize = 14.sp)
+                        }
+                        Spacer(Modifier.height(14.dp))
+                        val reserved = card.seriesId in reservedSeriesIds
+                        UpcomingCardButton(
+                            label = when {
+                                upcomingCardBusy -> "处理中…"
+                                reserved -> "已预约（再点取消）"
+                                else -> "预约下一季"
+                            },
+                            selected = reserved,
+                            enabled = !upcomingCardBusy,
+                            modifier = Modifier.focusRequester(upcomingCardFocus),
+                            onClick = { toggleUpcomingCardReservation() }
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Text("上键返回最后一集 · 下键进入下一部 · 返回键关闭", color = Color(0x99FFFFFF), fontSize = 12.sp)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun UpcomingCardButton(
+    label: String,
+    selected: Boolean,
+    enabled: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+    Box(
+        modifier = modifier
+            .height(44.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (selected) Color(0x33FFFFFF) else Accent)
+            .border(
+                width = if (focused) 2.5.dp else 1.dp,
+                color = if (focused) Color.White else Color(0x33FFFFFF),
+                shape = RoundedCornerShape(12.dp)
+            )
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                enabled = enabled,
+                onClick = onClick
+            )
+            .padding(horizontal = 22.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(label, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
     }
 }
 
@@ -3963,7 +4402,8 @@ private fun PlayerRelatedCard(
 internal fun PrefetchNextEpisodesEffect(
     exoPlayer: ExoPlayer,
     detail: SeriesDetail?,
-    currentEpisodeIndex: Int
+    currentEpisodeIndex: Int,
+    quality: String = "auto"
 ) {
     val prefetchedVids = remember { mutableSetOf<String>() }
     LaunchedEffect(detail?.seriesId, currentEpisodeIndex) {
@@ -3985,14 +4425,14 @@ internal fun PrefetchNextEpisodesEffect(
                 if (vid.isBlank()) continue
                 val key = "${detailNow.seriesId}:$vid"
                 if (!prefetchedVids.add(key)) continue
-                val ok = runCatching { ApiClient.prefetchMedia(vid) }.isSuccess
+                val ok = runCatching { ApiClient.prefetchMedia(vid, quality) }.isSuccess
                 if (!ok) prefetchedVids.remove(key)
             }
             if (remaining > 0 && remaining <= 45.0 && System.currentTimeMillis() - lastNearEndAt >= 20_000L) {
                 val next = detailNow.episodes.firstOrNull { it.index == currentEpisodeIndex + 1 }
                 if (next?.vid?.isNotBlank() == true) {
                     lastNearEndAt = System.currentTimeMillis()
-                    runCatching { ApiClient.prefetchEpisode(next.vid) }
+                    runCatching { ApiClient.prefetchEpisode(next.vid, quality) }
                 }
             }
         }

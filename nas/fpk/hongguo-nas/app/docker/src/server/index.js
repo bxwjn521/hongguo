@@ -1173,6 +1173,15 @@ app.get('/api/series/:seriesId/related', async (req, res) => {
   }
 });
 
+app.get('/api/series/:seriesId/schedule', async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  try {
+    res.json(await dramaService.getUpcomingSchedule(req.params.seriesId));
+  } catch (err) {
+    res.json({ success: true, publish_at: 0 });
+  }
+});
+
 app.get('/api/series/:seriesId', async (req, res) => {
   res.set('Cache-Control', 'no-store');
   try {

@@ -10,6 +10,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.hongguotv.core.AccountCredentials
+import com.hongguotv.core.AccountDeviceIdentity
 import com.hongguotv.core.AppCommentPages
 import com.hongguotv.core.CloudAccountClient
 import com.hongguotv.core.CloudProgress
@@ -234,6 +235,9 @@ object AccountManager {
         }
     }
 
+    private fun withDeviceIdentity(creds: AccountCredentials): AccountCredentials =
+        AccountDeviceIdentity.apply(creds, http)
+
     fun init(context: Context) {
         if (store != null) return
         val appContext = context.applicationContext
@@ -241,9 +245,14 @@ object AccountManager {
         profileCache = appContext.getSharedPreferences("hongguo_account_profile_cache_v1", Context.MODE_PRIVATE)
         pendingCancelPrefs = appContext.getSharedPreferences("hongguo_account_pending_reserve_cancel_v1", Context.MODE_PRIVATE)
         val saved = store?.read()
+        val upgradedSaved = saved?.let { AccountDeviceIdentity.applyCached(it) }
+        if (saved != null && upgradedSaved != null && upgradedSaved != saved) {
+            store?.save(upgradedSaved)
+        }
+        val savedWithDevice = upgradedSaved ?: saved
         val cachedProfile = readCachedProfile()
-        if (saved != null) {
-            credentials = saved
+        if (savedWithDevice != null) {
+            credentials = savedWithDevice
             profile = cachedProfile
             signedIn = true
             // 先用缓存的账号资料恢复已看集合同步上下文，避免启动后把账号数据误记到未登录空间
@@ -253,7 +262,12 @@ object AccountManager {
                 WatchSyncManager.scheduleSync()
             }
             executor.execute {
-                runCatching { cloud.profile(saved) }.onSuccess { p ->
+                val active = withDeviceIdentity(savedWithDevice)
+                if (active != savedWithDevice && credentials == savedWithDevice) {
+                    credentials = active
+                    store?.save(active)
+                }
+                runCatching { cloud.profile(active) }.onSuccess { p ->
                     Handler(Looper.getMainLooper()).post {
                         profile = p
                         saveCachedProfile(p)
@@ -264,7 +278,7 @@ object AccountManager {
                 }
                 // 历史 / 收藏 / 预约同步放在后台延后执行，不抢占首页推荐流首屏请求
                 runCatching { Thread.sleep(2500) }
-                runCatching { syncCloudToLocal(saved) }
+                runCatching { syncCloudToLocal(active) }
             }
         } else {
             LocalStore.ensureWatchedMigration()
@@ -314,7 +328,7 @@ object AccountManager {
     /** 验证码登录并同步云端数据（阻塞调用，请在 IO 线程执行）。 */
     fun verifyAndLogin(code: String): CloudProfile {
         val login = currentLogin ?: throw IllegalStateException("请先获取验证码")
-        val creds = login.verify(code.trim())
+        val creds = withDeviceIdentity(login.verify(code.trim()))
         val p = cloud.profile(creds)
         credentials = creds
         store?.save(creds)
@@ -486,6 +500,69 @@ object AccountManager {
         executor.execute {
             runCatching {
                 cloud.reserve(creds, RelatedWork(series, "", true), reserved)
+            }
+        }
+    }
+
+    /** 预约未上线剧：官方接口确认成功后再由调用方更新本地。 */
+    fun reserveReservation(series: Series, onDone: (Boolean, String?) -> Unit = { _, _ -> }) {
+        val creds = credentials
+        if (creds == null) {
+            onDone(false, "请先登录红果账号")
+            return
+        }
+        executor.execute {
+            val result = runCatching { cloud.reserve(creds, RelatedWork(series, "", true), true) }
+            Handler(Looper.getMainLooper()).post {
+                if (credentials != creds) return@post
+                result.onSuccess { onDone(true, null) }
+                    .onFailure { onDone(false, it.message ?: "预约失败，请稍后重试") }
+            }
+        }
+    }
+
+    /**
+     * 取消预约：已上线走官方预约列表取消接口（预约条目 ID + is_online=true），
+     * 未上线走官方预约开关接口；接口确认成功后才由调用方更新本地，失败保留原状态并提示。
+     */
+    fun cancelReservation(
+        series: Series,
+        reservationItemId: String = "",
+        online: Boolean = false,
+        onDone: (Boolean, String?) -> Unit = { _, _ -> },
+    ) {
+        val creds = credentials
+        if (creds == null) {
+            onDone(false, "请先登录红果账号")
+            return
+        }
+        val hintId = reservationItemId.trim()
+        executor.execute {
+            val result = runCatching {
+                if (online || hintId.isNotBlank()) {
+                    var targetId = hintId
+                    if (targetId.isBlank()) {
+                        targetId = cloud.reservations(creds, true)
+                            .firstOrNull { it.series.id == series.id }
+                            ?.itemId
+                            .orEmpty()
+                            .trim()
+                    }
+                    if (targetId.isBlank()) throw IllegalStateException("未找到预约记录，请刷新后重试")
+                    cloud.cancelSubscriptions(creds, listOf(targetId), true)
+                } else if (series.id.startsWith("reservation:")) {
+                    // 没有可播放剧集 ID 的未上线预约条目：按预约条目 ID + is_online=false 官方取消
+                    val targetId = series.id.removePrefix("reservation:").trim()
+                    if (!targetId.matches(Regex("[0-9]{1,30}"))) throw IllegalStateException("预约编号无效")
+                    cloud.cancelSubscriptions(creds, listOf(targetId), false)
+                } else {
+                    cloud.reserve(creds, RelatedWork(series, "", true), false)
+                }
+            }
+            Handler(Looper.getMainLooper()).post {
+                if (credentials != creds) return@post
+                result.onSuccess { onDone(true, null) }
+                    .onFailure { onDone(false, it.message ?: "取消预约失败，请稍后重试") }
             }
         }
     }

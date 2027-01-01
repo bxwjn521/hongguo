@@ -233,6 +233,9 @@ const app = createApp({
     const isBuffering = ref(false);
     const loadingSeries = ref(false);
     let lastRequestedDrama = null;
+    // 本次剧场播放的来源队列：推荐列表回落 / 固定结果列表
+    let theaterQueue = null;
+    const recommendQueueState = { items: [], seen: new Set(), nextPage: 1, hasMore: true, loading: null };
     const videoErrorMessage = ref('');
     const currentTime = ref(0);
     const duration = ref(0);
@@ -452,6 +455,11 @@ const app = createApp({
     const relatedSeasons = ref([]);
     const reservedSeriesIds = ref(new Set());
     const reservationBusyId = ref('');
+    const upcomingNextSeason = ref(null);
+    const upcomingNextError = ref('');
+    let upcomingNextContinueOptions = null;
+    let upcomingNextWasPlaying = false;
+    let upcomingLayerNavLockUntil = 0;
     const favoriteBusyId = ref('');
     const historyBusyId = ref('');
     const reservationOnline = ref(true); // true=已上线（默认），false=未上线
@@ -2149,15 +2157,36 @@ const app = createApp({
       }
     }
 
+    function scrollActiveEpisodeIntoView() {
+      nextTick(() => {
+        const grid = document.querySelector('#episode-sidebar .episode-grid');
+        if (!grid) return;
+        const btn = grid.querySelector('.episode-btn.active');
+        if (!btn) return;
+        const target = btn.offsetTop - (grid.clientHeight - btn.clientHeight) / 2;
+        grid.scrollTop = Math.max(0, target);
+      });
+    }
+
     function openSidebarTab(tab) {
       sidebarTab.value = tab;
-      if (tab === 'comments') {
+      if (tab === 'episodes') {
+        sidebarOpen.value = true;
+        scrollActiveEpisodeIntoView();
+      } else if (tab === 'comments') {
         sidebarOpen.value = true;
         loadComments();
       } else if (tab === 'seasons') {
         loadReservationsForRelated();
       }
     }
+
+    watch(
+      () => [sidebarOpen.value, sidebarTab.value, activeEpisodeIndex.value, activeEpisodes.value.length],
+      () => {
+        if (sidebarOpen.value && sidebarTab.value === 'episodes') scrollActiveEpisodeIntoView();
+      },
+    );
 
     function currentEpisode() {
       return activeEpisodes.value.find(ep => ep.vid_index === activeEpisodeIndex.value) || null;
@@ -4072,7 +4101,11 @@ const app = createApp({
         flowHistoryIndex -= 1;
         flowSwitching.value = true;
         // 不等待详情/视频加载完成，连续滑动/按键可以继续切换；旧请求由 theaterRequest 自动作废
-        openTheater(target, { autoFlow: true, skipPreviousProgressSave: options?.skipPreviousProgressSave === true });
+        openTheater(target, {
+          autoFlow: true,
+          skipPreviousProgressSave: options?.skipPreviousProgressSave === true,
+          forceFirstEpisode: options?.forceFirstEpisode === true,
+        });
         return { stop: false };
       }
       const currentId = activeSeries.value?.series_id ? String(activeSeries.value.series_id) : '';
@@ -4098,7 +4131,11 @@ const app = createApp({
       }
       flowSwitching.value = true;
       // 不等待详情/视频加载完成，连续滑动/按键可以继续切换；旧请求由 theaterRequest 自动作废
-      openTheater(next, { autoFlow: true, skipPreviousProgressSave: options?.skipPreviousProgressSave === true });
+      openTheater(next, {
+        autoFlow: true,
+        skipPreviousProgressSave: options?.skipPreviousProgressSave === true,
+        forceFirstEpisode: options?.forceFirstEpisode === true,
+      });
       return { stop: false };
     }
 
@@ -4159,6 +4196,17 @@ const app = createApp({
       if (showVolumeSlider.value && deltaY && !e?.target?.closest?.('.volume-popup')) {
         closeVolumePopup();
       }
+      if (upcomingNextSeason.value && viewMode.value === 'theater') {
+        if (Math.abs(deltaY) < 4) return;
+        e.preventDefault?.();
+        const now = Date.now();
+        if (now < upcomingLayerNavLockUntil) return;
+        upcomingLayerNavLockUntil = now + 300;
+        // 弹窗是最后一集与下一部之间的中间层：继续向下滚进入下一部，向上滚返回当前部最后一集
+        if (deltaY > 0) advancePastUpcomingNextSeason();
+        else returnFromUpcomingNextSeasonToLastEpisode();
+        return;
+      }
       if (flowImmersive.value) {
         if (!canFlowSwitchFromEvent(e)) return;
         if (Math.abs(deltaY) < 4) return;
@@ -4178,12 +4226,18 @@ const app = createApp({
       handleFlowHomeUserActivity();
       closePlayerPopupsOutside(e?.target);
       flowTouchStart = null;
-      const seriesMode = flowImmersive.value && canFlowSwitchFromEvent(e);
-      const detailMode = !seriesMode && canDetailNavigateFromEvent(e);
-      if (!seriesMode && !detailMode) return;
+      const upcomingMode = Boolean(upcomingNextSeason.value) && viewMode.value === 'theater';
+      const seriesMode = !upcomingMode && flowImmersive.value && canFlowSwitchFromEvent(e);
+      const detailMode = !upcomingMode && !seriesMode && canDetailNavigateFromEvent(e);
+      if (!upcomingMode && !seriesMode && !detailMode) return;
       const touch = e.touches?.[0];
       if (!touch) return;
-      flowTouchStart = { x: Number(touch.clientX) || 0, y: Number(touch.clientY) || 0, at: Date.now(), mode: seriesMode ? 'series' : 'detail' };
+      flowTouchStart = {
+        x: Number(touch.clientX) || 0,
+        y: Number(touch.clientY) || 0,
+        at: Date.now(),
+        mode: upcomingMode ? 'upcoming' : (seriesMode ? 'series' : 'detail')
+      };
     }
 
     function handleGlobalTouchEnd(e) {
@@ -4197,6 +4251,14 @@ const app = createApp({
       const dy = (Number(touch.clientY) || 0) - start.y;
       if (Math.abs(dy) < 56 || Math.abs(dy) < Math.abs(dx) * 1.2) return;
       if (Date.now() - start.at > 1200) return;
+      if (start.mode === 'upcoming') {
+        const now = Date.now();
+        if (now < upcomingLayerNavLockUntil) return;
+        upcomingLayerNavLockUntil = now + 300;
+        if (dy < 0) advancePastUpcomingNextSeason();
+        else returnFromUpcomingNextSeasonToLastEpisode();
+        return;
+      }
       if (start.mode === 'series') {
         if (dy < 0) playNextSeriesFlow();
         else playPrevSeriesFlow();
@@ -4712,6 +4774,7 @@ const app = createApp({
 
     function playActorWork(work) {
       closeActorDetail();
+      setRecommendTheaterQueue();
       return openTheater(work);
     }
 
@@ -4978,51 +5041,90 @@ const app = createApp({
         .replace(/\s+/g, '');
     }
 
-    // 自动连播完当前季最后一集时，优先找同一系列的下一季；找不到再切列表里的下一部作品
-    async function fetchNextSeasonSeries(series) {
+    // 自动连播完当前季最后一集时，优先找同一系列的下一季；找不到再切列表里的下一部作品。
+    // 季号/同系列判断完全按官方相关作品接口返回的 season_index、tag_info.text，不再从剧名猜。
+    async function fetchRelatedSeasonMeta(series) {
       const currentId = String(series?.series_id || '');
-      const currentTitle = String(series?.series_title || '');
-      if (!currentId || !currentTitle) return null;
-      const { baseTitle, seasonNum } = parseSeasonInfo(currentTitle);
-      const normBase = normalizeBaseTitle(baseTitle || currentTitle);
+      if (!currentId) return null;
       try {
         const res = await fetch(`/api/series/${encodeURIComponent(currentId)}/related`, { headers: accountAuthHeaders() }).then(r => r.json());
         if (!res || res.success === false || !Array.isArray(res.results)) return null;
-        let best = null;
-        for (const item of res.results) {
-          const id = String(item?.series_id || '');
-          if (!id || id === currentId || item?.upcoming) continue;
-          const title = String(item?.series_title || '');
-          if (!title) continue;
-          const parsed = parseSeasonInfo(title);
-          const itemNormBase = normalizeBaseTitle(parsed.baseTitle || title);
-          const sameSeries = itemNormBase === normBase
-            || (normBase.length >= 4 && (itemNormBase.includes(normBase) || normBase.includes(itemNormBase)));
-          if (!sameSeries) continue;
-          const officialSeason = Number(item?.season_index) > 0 ? Number(item.season_index) : 0;
-          const itemSeasonNum = officialSeason || parsed.seasonNum;
-          if (!(itemSeasonNum > seasonNum)) continue;
-          if (!best || itemSeasonNum < best.seasonNum) {
-            best = { item, seasonNum: itemSeasonNum };
-          }
-        }
-        if (!best) return null;
-        const chosen = best.item;
-        const total = Number(chosen.total || chosen.episode_count) || 0;
-        return {
-          series_id: String(chosen.series_id),
-          series_title: chosen.series_title || '',
-          cover: chosen.cover || '',
-          total,
-          episode_count: total,
-          description: chosen.description || '',
-          tags: Array.isArray(chosen.tags) ? chosen.tags : [],
-          social_info: chosen.social_info || null,
-          source: 'season'
-        };
+        const currentSeason = Number(res.current_season_index) > 0 ? Number(res.current_season_index) : 0;
+        const currentLabel = res.current_season_label || (currentSeason > 0 ? `第${currentSeason}季` : '');
+        return { res, currentSeason, currentLabel };
       } catch {
         return null;
       }
+    }
+
+    async function fetchNextSeasonSeries(series) {
+      const currentId = String(series?.series_id || '');
+      if (!currentId) return null;
+      const meta = await fetchRelatedSeasonMeta(series);
+      if (!meta || !(meta.currentSeason > 0)) return null;
+      const candidates = meta.res.results
+        .filter(item => {
+          const id = String(item?.series_id || '');
+          if (!id || id === currentId || item?.upcoming) return false;
+          if (item?.is_same_series !== true) return false;
+          const season = Number(item?.season_index) > 0 ? Number(item.season_index) : 0;
+          return season > meta.currentSeason;
+        })
+        .sort((a, b) => Number(a.season_index) - Number(b.season_index));
+      const chosen = candidates[0];
+      if (!chosen) return null;
+      const total = Number(chosen.total || chosen.episode_count) || 0;
+      return {
+        series_id: String(chosen.series_id),
+        series_title: chosen.series_title || '',
+        cover: chosen.cover || '',
+        total,
+        episode_count: total,
+        description: chosen.description || '',
+        tags: Array.isArray(chosen.tags) ? chosen.tags : [],
+        social_info: chosen.social_info || null,
+        season_index: Number(chosen.season_index) || 0,
+        season_label: chosen.season_label || '',
+        source: 'season'
+      };
+    }
+
+    async function fetchUpcomingNextSeason(series) {
+      const currentId = String(series?.series_id || '');
+      if (!currentId) return null;
+      const meta = await fetchRelatedSeasonMeta(series);
+      if (!meta || !(meta.currentSeason > 0)) return null;
+      const upcomingCandidates = meta.res.results
+        .filter(item => {
+          const id = String(item?.series_id || '');
+          if (!id || id === currentId || !item?.upcoming) return false;
+          if (item?.is_same_series !== true) return false;
+          const season = Number(item?.season_index) > 0 ? Number(item.season_index) : 0;
+          return season > meta.currentSeason;
+        })
+        .sort((a, b) => Number(a.season_index) - Number(b.season_index));
+      const chosen = upcomingCandidates[0];
+      if (!chosen) return null;
+      const chosenSeason = Number(chosen.season_index) > 0 ? Number(chosen.season_index) : 0;
+      // 同一季如果已有可播放条目，交给已上线下一季逻辑处理
+      const hasOnline = meta.res.results.some(item => {
+        if (item?.upcoming || item?.is_same_series !== true) return false;
+        return (Number(item?.season_index) || 0) === chosenSeason;
+      });
+      if (hasOnline) return null;
+      let publishAt = 0;
+      try {
+        const scheduleRes = await fetch(`/api/series/${encodeURIComponent(chosen.series_id)}/schedule`, { headers: accountAuthHeaders() }).then(r => r.json());
+        publishAt = Number(scheduleRes?.publish_at) || 0;
+      } catch {}
+      return {
+        series_id: String(chosen.series_id),
+        series_title: chosen.series_title || '',
+        cover: chosen.cover || '',
+        season_label: chosen.season_label || (chosenSeason > 0 ? `第${chosenSeason}季` : ''),
+        publish_at: publishAt,
+        reserved_count_text: chosen.reserved_count_text || '',
+      };
     }
 
     async function playNextSeasonOrSeriesFlow(options = {}) {
@@ -5049,11 +5151,33 @@ const app = createApp({
         });
         return;
       }
-      if (options.fallbackSeries) {
-        playNextSeriesFlow({ skipPreviousProgressSave: options.skipPreviousProgressSave === true });
+      // 下一季未上线：只有已登录账户才在播放页展示下一季卡片；未登录保持原有续播逻辑
+      const upcoming = account.value ? await fetchUpcomingNextSeason(current) : null;
+      if (seq !== nextSeasonResolveSeq) return;
+      if (viewMode.value !== 'theater') return;
+      if (String(activeSeries.value?.series_id || '') !== currentId) return;
+      if (upcoming) {
+        upcomingNextError.value = '';
+        upcomingNextContinueOptions = { ...options };
+        // 滑动触发弹窗时暂停视频；关闭弹窗时按原播放状态恢复
+        upcomingNextWasPlaying = Boolean(videoEl.value && !videoEl.value.paused && !videoEl.value.ended);
+        if (upcomingNextWasPlaying) {
+          try { videoEl.value.pause(); } catch {}
+        }
+        upcomingNextSeason.value = upcoming;
+        if (account.value) loadReservationsForRelated();
         return;
       }
-      if (options.randomFallback) playRandomSeries();
+      if (options.randomFallback) {
+        playRandomSeries();
+        return;
+      }
+      if (options.fallbackSeries) {
+        const moved = await continueToNextSeriesFromLayer({
+          skipPreviousProgressSave: options.skipPreviousProgressSave === true
+        });
+        if (!moved) showOSD('当前已是最后一部');
+      }
     }
 
     async function loadReservationsForRelated() {
@@ -5109,6 +5233,113 @@ const app = createApp({
       }
     }
 
+    function clearUpcomingNextSeasonCard() {
+      const wasPlaying = upcomingNextWasPlaying;
+      upcomingNextWasPlaying = false;
+      upcomingNextSeason.value = null;
+      upcomingNextError.value = '';
+      upcomingNextContinueOptions = null;
+      return wasPlaying;
+    }
+
+    function resumeVideoAfterUpcomingCard(wasPlaying) {
+      if (!wasPlaying) return;
+      const v = videoEl.value;
+      if (v && v.paused && !v.ended) attemptAutoplay(v);
+    }
+
+    // 关闭下一季预约弹窗（点外部/返回/Esc/10 秒自动关闭）：按原逻辑继续
+    async function dismissUpcomingNextSeason() {
+      const cont = upcomingNextContinueOptions;
+      const wasPlaying = clearUpcomingNextSeasonCard();
+      // 只有“播完最后一集”触发的弹窗，关闭后继续下一部；手动滑动触发的弹窗关闭后恢复当前集播放
+      if (cont?.fromEnded) {
+        const moved = await continueToNextSeriesFromLayer({
+          skipPreviousProgressSave: cont.skipPreviousProgressSave === true,
+          randomFallback: cont.randomFallback === true,
+        });
+        if (!moved) resumeVideoAfterUpcomingCard(wasPlaying);
+        return;
+      }
+      resumeVideoAfterUpcomingCard(wasPlaying);
+    }
+
+    // 弹窗作为当前部最后一集与下一部之间的中间层：滑动到弹窗后，继续下滑回最后一集
+    function returnFromUpcomingNextSeasonToLastEpisode() {
+      if (!upcomingNextSeason.value) return;
+      const wasPlaying = clearUpcomingNextSeasonCard();
+      resumeVideoAfterUpcomingCard(wasPlaying);
+      showOSD('已返回当前剧最后一集');
+    }
+
+    // 弹窗层继续上滑/到时自动关闭：越过弹窗中间层，直接进入下一部第一集
+    async function advancePastUpcomingNextSeason() {
+      if (!upcomingNextSeason.value) return;
+      const cont = upcomingNextContinueOptions;
+      const wasPlaying = clearUpcomingNextSeasonCard();
+      const moved = await continueToNextSeriesFromLayer({
+        skipPreviousProgressSave: cont?.skipPreviousProgressSave === true,
+        randomFallback: cont?.randomFallback === true || randomMode.value,
+        forceFirstEpisode: true,
+      });
+      if (!moved) {
+        resumeVideoAfterUpcomingCard(wasPlaying);
+        showOSD('当前已是最后一部');
+      }
+    }
+
+    function timeoutUpcomingNextSeason() {
+      if (!upcomingNextSeason.value) return;
+      advancePastUpcomingNextSeason();
+    }
+
+    let upcomingNextAutoCloseTimer = null;
+    watch(upcomingNextSeason, card => {
+      if (upcomingNextAutoCloseTimer) {
+        clearTimeout(upcomingNextAutoCloseTimer);
+        upcomingNextAutoCloseTimer = null;
+      }
+      if (!card) return;
+      upcomingNextAutoCloseTimer = setTimeout(() => {
+        upcomingNextAutoCloseTimer = null;
+        if (reservationBusyId.value) return;
+        if (upcomingNextSeason.value === card) timeoutUpcomingNextSeason();
+      }, 10000);
+    });
+
+    async function toggleUpcomingNextReservation() {
+      const card = upcomingNextSeason.value;
+      if (!card || reservationBusyId.value) return;
+      if (!account.value) {
+        upcomingNextError.value = '请先登录红果账号';
+        openAccountModal();
+        return;
+      }
+      const id = String(card.series_id || '').trim();
+      if (!id) return;
+      const wasReserved = reservedSeriesIds.value.has(id);
+      reservationBusyId.value = id;
+      upcomingNextError.value = '';
+      try {
+        const res = await fetch('/api/reservations', {
+          method: 'POST',
+          headers: accountAuthHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({ seriesId: id, reserved: !wasReserved, online: false }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || data?.success === false) throw new Error(data?.error || '预约操作失败');
+        const next = new Set(reservedSeriesIds.value);
+        if (data.reserved === false || wasReserved) next.delete(id);
+        else next.add(id);
+        reservedSeriesIds.value = next;
+        notify(wasReserved ? '已取消预约' : `已预约《${card.series_title || '该剧'}》`);
+      } catch (err) {
+        upcomingNextError.value = err.message || '预约操作失败，请稍后重试';
+      } finally {
+        reservationBusyId.value = '';
+      }
+    }
+
     function formatReservationPublishAt(publishAt) {
       const ms = Number(publishAt) || 0;
       if (!ms) return '';
@@ -5141,6 +5372,12 @@ const app = createApp({
       if (drama?.upcoming) {
         notify('该短剧尚未上线，敬请期待');
         return;
+      }
+      // 榜单/筛选按当前结果列表顺序；历史/预约/搜索/收藏等其他入口回落到推荐列表第一条
+      if (currentTab.value === 'rankings' || currentTab.value === 'filters') {
+        setListTheaterQueue(catalogBuffer, drama?.series_id || '');
+      } else {
+        setRecommendTheaterQueue();
       }
       return openTheater(drama);
     }
@@ -5325,23 +5562,34 @@ const app = createApp({
       }
     }
 
-    async function fetchOfficialRelatedSeasons(seriesId, currentItem, requestId, normBase) {
+    async function fetchOfficialRelatedSeasons(seriesId, currentItem, requestId) {
       try {
         const res = await fetch(`/api/series/${encodeURIComponent(seriesId)}/related`).then(r => r.json());
         if (requestId !== currentSeasonsRequest) return null;
         if (!res || res.success === false || !Array.isArray(res.results) || res.results.length === 0) return null;
         loadReservationsForRelated();
         const seen = new Set([String(currentItem.series_id)]);
-        const result = [{ ...currentItem, _sameSeries: true, upcoming: false }];
+        const currentSeason = Number(res.current_season_index) > 0 ? Number(res.current_season_index) : 0;
+        const currentLabel = res.current_season_label || (currentSeason > 0 ? `第${currentSeason}季` : '');
+        const result = [{
+          ...currentItem,
+          seasonNum: currentSeason,
+          seasonLabel: currentLabel,
+          isExplicit: currentSeason > 0 || Boolean(currentLabel),
+          _sameSeries: true,
+          _order: 0,
+          upcoming: false
+        }];
+        let order = 1;
         for (const item of res.results) {
           const id = item?.series_id ? String(item.series_id) : '';
           if (!id || seen.has(id)) continue;
-          const parsed = parseSeasonInfo(item.series_title || '');
-          const itemNormBase = normalizeBaseTitle(parsed.baseTitle);
-          const sameSeries = itemNormBase === normBase
-            || (normBase.length >= 4 && (itemNormBase.includes(normBase) || normBase.includes(itemNormBase)));
-          const officialSeason = Number(item.season_index) > 0 ? Number(item.season_index) : 0;
           seen.add(id);
+          const sameSeries = item?.is_same_series === true;
+          const officialSeason = sameSeries && Number(item?.season_index) > 0 ? Number(item.season_index) : 0;
+          const seasonLabel = sameSeries
+            ? (item?.season_label || (officialSeason > 0 ? `第${officialSeason}季` : ''))
+            : (item?.season_label || '');
           result.push({
             series_id: id,
             series_title: item.series_title || '',
@@ -5349,21 +5597,21 @@ const app = createApp({
             total: Number(item.total || item.episode_count) || 0,
             social_info: item.social_info,
             tags: item.tags,
-            seasonNum: officialSeason || parsed.seasonNum,
-            seasonLabel: item.season_label || (sameSeries ? parsed.seasonLabel : '同IP'),
-            isExplicit: officialSeason > 0 || Boolean(item.season_label) || parsed.isExplicit,
+            seasonNum: officialSeason,
+            seasonLabel,
+            isExplicit: officialSeason > 0 || Boolean(seasonLabel),
             upcoming: !!item.upcoming,
             _sameSeries: sameSeries,
+            _order: order++,
             source: item.source || 'related',
           });
         }
         result.sort((a, b) => {
-          // 同一部剧的不同季排在最前面，按季升序；同 IP 的剧排在后面
+          // 同一部剧的不同季（接口标记）排在最前面，按接口季号升序；同 IP 的剧保持接口顺序排后面
           if (Boolean(a._sameSeries) !== Boolean(b._sameSeries)) return a._sameSeries ? -1 : 1;
-          if (a.seasonNum !== b.seasonNum) return a.seasonNum - b.seasonNum;
-          if (Boolean(a.upcoming) !== Boolean(b.upcoming)) return a.upcoming ? 1 : -1;
-          if (a.isExplicit !== b.isExplicit) return a.isExplicit ? -1 : 1;
-          return String(a.series_title || '').localeCompare(String(b.series_title || ''), 'zh-Hans-CN');
+          if (a._sameSeries && a.seasonNum !== b.seasonNum) return a.seasonNum - b.seasonNum;
+          if (a._sameSeries && Boolean(a.upcoming) !== Boolean(b.upcoming)) return a.upcoming ? 1 : -1;
+          return (a._order || 0) - (b._order || 0);
         });
         return result;
       } catch {
@@ -5403,10 +5651,10 @@ const app = createApp({
 
       isCheckingSeasons.value = true;
       try {
-        // 优先使用官方 App 相关作品接口：同系列多季 + 同 IP
-        const official = await fetchOfficialRelatedSeasons(currentItem.series_id, currentItem, requestId, normBase);
+        // 优先使用官方 App 相关作品接口：同系列多季 + 同 IP。接口成功即以接口数据为准，不再用剧名猜。
+        const official = await fetchOfficialRelatedSeasons(currentItem.series_id, currentItem, requestId);
         if (requestId !== currentSeasonsRequest) return;
-        if (official && official.length > 1) {
+        if (official) {
           seasonsCache.set(cacheKey, official);
           relatedSeasons.value = official;
           return;
@@ -5490,6 +5738,7 @@ const app = createApp({
       closeSeasonsModal();
       closeDramaDetail();
       sidebarTab.value = 'episodes';
+      setRecommendTheaterQueue();
       return openTheater(season);
     }
 
@@ -5584,6 +5833,10 @@ const app = createApp({
 
     async function openTheater(drama, options = {}) {
       if (!options?.keepMouseForward) mouseForwardStack.length = 0;
+      upcomingNextSeason.value = null;
+      upcomingNextError.value = '';
+      upcomingNextContinueOptions = null;
+      upcomingNextWasPlaying = false;
       nextSeasonResolveSeq++;
       hideDetailChrome();
       showBackToTop.value = false;
@@ -5625,6 +5878,12 @@ const app = createApp({
       sidebarTab.value = 'episodes';
       sidebarIntroExpanded.value = false;
       currentGroup.value = { start: 1, end: 30 };
+      const previousSeriesId = String(activeSeries.value?.series_id || '');
+      const nextSeriesId = String(drama?.series_id || '');
+      if (!options.fromTheaterBack && previousSeriesId && nextSeriesId && previousSeriesId !== nextSeriesId) {
+        theaterBackHistory.push({ ...activeSeries.value });
+        if (theaterBackHistory.length > 30) theaterBackHistory.shift();
+      }
       activeSeries.value = {
         series_id: String(drama?.series_id || ''),
         series_title: drama?.series_title || '加载中...',
@@ -5686,7 +5945,10 @@ const app = createApp({
         let targetIndex = fallbackIndex;
         let resumeSec = 0;
         const savedProgress = drama.saved_progress;
-        if (options.forceFirstEpisode) {
+        if (options.forceLastEpisode) {
+          targetIndex = lastEpisodeIndex;
+          resumeSec = 0;
+        } else if (options.forceFirstEpisode) {
           targetIndex = firstEpisodeIndex;
           resumeSec = 0;
         } else if (savedProgress && Number(savedProgress.episode_index) > 0 &&
@@ -5801,7 +6063,10 @@ const app = createApp({
         let targetIndex = fallbackIndex;
         let resumeSec = 0;
         const savedProgress = detail.saved_progress;
-        if (options.forceFirstEpisode) {
+        if (options.forceLastEpisode) {
+          targetIndex = lastEpisodeIndex;
+          resumeSec = 0;
+        } else if (options.forceFirstEpisode) {
           targetIndex = firstEpisodeIndex;
           resumeSec = 0;
         } else if (savedProgress && Number(savedProgress.episode_index) > 0 &&
@@ -5942,14 +6207,169 @@ const app = createApp({
         switchEpisode(target);
         return;
       }
+      if (direction > 0) {
+        // 与播完最后一集一致：优先下一季，其次未上线预约卡片，最后按原模式切下一部
+        continueAfterLastEpisode();
+        return;
+      }
+      if (openPreviousSeriesLastEpisode()) return;
       if (autoFlowActive.value && AUTO_FLOW_TABS.includes(currentTab.value)) {
         openAdjacentSeriesInDetail(direction);
       } else {
-        showOSD(direction < 0 ? '已经是第一集' : '已经是最后一集');
+        showOSD('已经是第一集');
       }
+    }
+
+    function setRecommendTheaterQueue() {
+      theaterQueue = { mode: 'recommend', list: [], anchor: '', nextMap: new Map() };
+    }
+    function setListTheaterQueue(list, anchor) {
+      theaterQueue = {
+        mode: 'list',
+        list: Array.isArray(list) ? list.slice() : [],
+        anchor: String(anchor || ''),
+        nextMap: new Map(),
+      };
+    }
+
+    async function loadRecommendQueuePage() {
+      const state = recommendQueueState;
+      if (!state.hasMore) return false;
+      if (state.loading) return state.loading;
+      const page = state.nextPage;
+      const task = (async () => {
+        try {
+          const res = await fetch(`/api/catalog?category=recommend&page=${page}`, { headers: accountAuthHeaders() });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok || data?.error || data?.success === false) return false;
+          state.nextPage = page + 1;
+          state.hasMore = !!data?.hasMore;
+          const results = Array.isArray(data?.results) ? data.results : [];
+          if (!results.length) state.hasMore = false;
+          for (const item of results) {
+            const id = String(item?.series_id || '');
+            if (!id || state.seen.has(id)) continue;
+            state.seen.add(id);
+            state.items.push(item);
+          }
+          return true;
+        } catch {
+          return false;
+        } finally {
+          state.loading = null;
+        }
+      })();
+      state.loading = task;
+      return task;
+    }
+
+    async function nextRecommendQueueSeries(anchor) {
+      const state = recommendQueueState;
+      if (!state.items.length || state.nextPage === 1) await loadRecommendQueuePage();
+      if (!state.items.length) return null;
+      if (!anchor) return state.items[0];
+      let idx = state.items.findIndex(item => String(item?.series_id || '') === String(anchor));
+      if (idx < 0) return state.items[0];
+      let guard = 0;
+      while (idx + 1 >= state.items.length && state.hasMore && guard++ < 3) {
+        const before = state.items.length;
+        const ok = await loadRecommendQueuePage();
+        if (!ok || state.items.length === before) break;
+        idx = state.items.findIndex(item => String(item?.series_id || '') === String(anchor));
+        if (idx < 0) return state.items[0];
+      }
+      return state.items[idx + 1] || null;
+    }
+
+    async function nextTheaterQueueSeries() {
+      if (!theaterQueue) return null;
+      const currentId = String(activeSeries.value?.series_id || '');
+      if (currentId && theaterQueue.nextMap?.has(currentId)) {
+        const cached = theaterQueue.nextMap.get(currentId);
+        if (cached && String(cached.series_id || '') !== currentId) return cached;
+      }
+      let next = null;
+      if (theaterQueue.mode === 'recommend') {
+        next = await nextRecommendQueueSeries(theaterQueue.anchor || '');
+      } else if (theaterQueue.mode === 'list') {
+        const list = Array.isArray(theaterQueue.list) ? theaterQueue.list : [];
+        if (list.length) {
+          let idx = list.findIndex(item => String(item?.series_id || '') === String(theaterQueue.anchor));
+          if (idx < 0 && activeSeries.value) {
+            idx = list.findIndex(item => String(item?.series_id || '') === String(activeSeries.value?.series_id || ''));
+          }
+          if (idx >= 0) next = list[idx + 1] || null;
+        }
+      }
+      if (next && currentId && String(next.series_id || '') !== currentId) {
+        if (!theaterQueue.nextMap) theaterQueue.nextMap = new Map();
+        theaterQueue.nextMap.set(currentId, next);
+      }
+      return next;
+    }
+
+    async function playNextSeriesFromTheaterQueue(options = {}) {
+      const next = await nextTheaterQueueSeries();
+      if (!next?.series_id) return false;
+      if (String(next.series_id) === String(activeSeries.value?.series_id || '')) return false;
+      if (theaterQueue) theaterQueue.anchor = String(next.series_id);
+      await openTheater(next, {
+        autoPlay: true,
+        forceFirstEpisode: true,
+        skipPreviousProgressSave: options.skipPreviousProgressSave === true,
+      });
+      return true;
+    }
+
+    // 弹窗中间层之后/自动播完最后一集：按本次来源队列进入下一部
+    async function continueToNextSeriesFromLayer(options = {}) {
+      if (options.randomFallback) {
+        await playRandomSeries();
+        return true;
+      }
+      if (autoFlowActive.value && AUTO_FLOW_TABS.includes(currentTab.value)) {
+        await playNextSeriesFlow({
+          skipPreviousProgressSave: options.skipPreviousProgressSave === true,
+          forceFirstEpisode: options.forceFirstEpisode === true,
+        });
+        return true;
+      }
+      return playNextSeriesFromTheaterQueue({
+        skipPreviousProgressSave: options.skipPreviousProgressSave === true,
+        forceFirstEpisode: options.forceFirstEpisode === true,
+      });
+    }
+
+    function continueAfterLastEpisode(options = {}) {
+      if (autoFlowActive.value && AUTO_FLOW_TABS.includes(currentTab.value)) {
+        playNextSeasonOrSeriesFlow({ fallbackSeries: true, ...options });
+        return;
+      }
+      if (randomMode.value) {
+        playNextSeasonOrSeriesFlow({ randomFallback: true, ...options });
+        return;
+      }
+      playNextSeasonOrSeriesFlow({ fallbackSeries: true, ...options });
     }
     function playPrevDetailEpisode() { playDetailEpisode(-1); }
     function playNextDetailEpisode() { playDetailEpisode(1); }
+
+    // 跨部/跨季浏览历史：统一按当前播放历史返回上一部并停留在最后一集
+    const theaterBackHistory = [];
+    function openPreviousSeriesLastEpisode() {
+      if (!theaterBackHistory.length) return false;
+      const prev = theaterBackHistory[theaterBackHistory.length - 1];
+      const keepAutoFlow = autoFlowActive.value && AUTO_FLOW_TABS.includes(currentTab.value);
+      if (keepAutoFlow && flowHistoryIndex > 0 &&
+          String(flowHistory[flowHistoryIndex - 1]?.series_id || '') === String(prev?.series_id || '')) {
+        flowHistoryIndex -= 1;
+      }
+      theaterBackHistory.pop();
+      if (!prev?.series_id) return true;
+      if (theaterQueue) theaterQueue.anchor = String(prev.series_id || '');
+      openTheater(prev, { autoFlow: keepAutoFlow, autoPlay: true, forceLastEpisode: true, fromTheaterBack: true });
+      return true;
+    }
 
     let detailWheelLockUntil = 0;
     function canDetailNavigateFromEvent(e) {
@@ -6359,16 +6779,8 @@ const app = createApp({
       if (finishedSeriesId && activeOnlineReservationId === finishedSeriesId) {
         autoCancelOnlineReservation(finishedSeriesId, activeOnlineReservationItemId);
       }
-      if (autoFlowActive.value && AUTO_FLOW_TABS.includes(currentTab.value)) {
-        playNextSeasonOrSeriesFlow({ fallbackSeries: true });
-        return;
-      }
-      if (randomMode.value) {
-        playNextSeasonOrSeriesFlow({ randomFallback: true });
-        return;
-      }
-      // 普通详情页播放完最后一集也优先自动播放下一季第一集
-      playNextSeasonOrSeriesFlow();
+      // 普通详情页/自动流/随机模式播完最后一集，统一按原规则续播
+      continueAfterLastEpisode({ fromEnded: true });
     }
 
     async function onVideoError(e) {
@@ -6943,6 +7355,7 @@ const app = createApp({
     function handleKeyDown(e) {
       handleFlowHomeUserActivity();
       if (e.code === 'Escape' || e.key === 'Escape') {
+        if (upcomingNextSeason.value) { e.preventDefault?.(); dismissUpcomingNextSeason(); return; }
         if (showDanmakuSettings.value) { e.preventDefault?.(); showDanmakuSettings.value = false; return; }
         if (showSpeedMenu.value) { e.preventDefault?.(); showSpeedMenu.value = false; return; }
         if (showQualityMenu.value) { e.preventDefault?.(); showQualityMenu.value = false; return; }
@@ -7016,6 +7429,20 @@ const app = createApp({
         }
       }
 
+      if (viewMode.value === 'theater' && upcomingNextSeason.value) {
+        const upKey = e.code === 'ArrowUp' || e.code === 'PageUp' || e.key === 'ArrowUp' || e.key === 'PageUp';
+        const downKey = e.code === 'ArrowDown' || e.code === 'PageDown' || e.key === 'ArrowDown' || e.key === 'PageDown';
+        if (upKey || downKey) {
+          e.preventDefault?.();
+          e.target?.blur?.();
+          const now = Date.now();
+          if (now < upcomingLayerNavLockUntil) return;
+          upcomingLayerNavLockUntil = now + 220;
+          if (downKey) advancePastUpcomingNextSeason();
+          else returnFromUpcomingNextSeasonToLastEpisode();
+          return;
+        }
+      }
       if (viewMode.value === 'theater') {
         const isEnterKey = e.code === 'Enter' || e.key === 'Enter' || e.code === 'NumpadEnter';
         if (isEnterKey && flowImmersive.value) {
@@ -7403,7 +7830,7 @@ const app = createApp({
       closeDramaDetail,
       openActorFromDrama,
       onDramaModalKeydown,
-      relatedSeasons, reservedSeriesIds, reservationBusyId, favoriteBusyId, historyBusyId, reservationOnline, switchReservationOnline, toggleReservation, handlePosterCardClick, cancelReservationItem, cancelFavoriteItem, deleteHistoryItem, reservationPublishLabel, reservationPublishTitle,
+      relatedSeasons, reservedSeriesIds, reservationBusyId, favoriteBusyId, historyBusyId, reservationOnline, switchReservationOnline, toggleReservation, handlePosterCardClick, cancelReservationItem, cancelFavoriteItem, deleteHistoryItem, reservationPublishLabel, reservationPublishTitle, formatReservationPublishAt, upcomingNextSeason, upcomingNextError, toggleUpcomingNextReservation, dismissUpcomingNextSeason,
       loadAccountFavorites, loadAccountHistory, getAccountHistoryEntry, syncAccountProgress, saveProgressNow,
       isCheckingSeasons,
       seriesBaseTitle,

@@ -199,6 +199,8 @@ private fun AppRoot() {
         if (TVAccountManager.signedIn) runCatching { ReservationCenter.refresh(force = true) }
     }
 
+    PlayerPlayQueue.configureRecommend { anchorId -> TvRecommendQueue.next(anchorId) }
+
     LaunchedEffect(Unit) {
         // TV 直连红果官方接口，NAS 连接仅用于已看集合同步与在线设备上报，不再阻塞启动。
         val savedBase = prefs.getString(KEY_BASE_URL, "").orEmpty()
@@ -305,7 +307,6 @@ private fun AppRoot() {
             initial = current.drama,
             onBack = { screen = AppScreen.Home },
             onPlay = { detail, episodeIndex ->
-                PlayerPlayQueue.set({ emptyList() }, detail.seriesId)
                 playerBackTarget = current
                 screen = AppScreen.Player(detail, episodeIndex, fromCanvas = false)
             }

@@ -61,6 +61,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
@@ -329,6 +330,25 @@ class HomeFeedState(private val repository: ContentRepository) {
         details[series.id] = d
         return d
     }
+}
+
+/** 从首页某个列表（真人/AI/推荐）取下一部：anchor 为空表示从列表第一条开始；到页尾自动续拉下一页。 */
+suspend fun nextSeriesInFeed(homeState: HomeFeedState, tab: FeedTab, anchorId: String): Series? {
+    homeState.ensureLoaded(tab)
+    val st = homeState.state(tab)
+    if (st.items.isEmpty()) return null
+    if (anchorId.isBlank()) return st.items.firstOrNull()
+    var idx = st.items.indexOfFirst { it.id == anchorId }
+    if (idx < 0) return st.items.firstOrNull()
+    var guard = 0
+    while (idx + 1 >= st.items.size && st.hasMore && guard++ < 3) {
+        val before = st.items.size
+        homeState.loadNext(tab)
+        if (st.items.size == before) break
+        idx = st.items.indexOfFirst { it.id == anchorId }
+        if (idx < 0) return st.items.firstOrNull()
+    }
+    return st.items.getOrNull(idx + 1)?.takeIf { it.id != anchorId }
 }
 
 fun friendlyError(e: Throwable): String {
@@ -1782,6 +1802,11 @@ private fun ReservationHomeTabPage(
     val signedIn = AccountManager.signedIn
     val online = LocalStore.reservations.filter { isOnlineReservedEntry(it) }
     val refreshing = AccountManager.reservationsRefreshing
+    val scope = rememberCoroutineScope()
+    val gridState = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
+    val showBackToTop by remember {
+        derivedStateOf { online.isNotEmpty() && gridState.firstVisibleItemIndex >= 10 }
+    }
     val refreshAction = {
         if (AccountManager.signedIn && !AccountManager.reservationsRefreshing) {
             AccountManager.refreshReservations()
@@ -1836,15 +1861,17 @@ private fun ReservationHomeTabPage(
             !signedIn -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text("请先登录", color = TextSub, fontSize = 15.sp)
             }
-            else -> PullToRefreshBox(
+            else -> AppPullToRefreshBox(
                 isRefreshing = refreshing,
                 onRefresh = refreshAction,
+                indicatorTopPadding = 90.dp,
                 modifier = Modifier
                     .fillMaxSize()
                     .then(rememberUpSwipeRefreshModifier(refreshing, refreshAction))
             ) {
                 Box(Modifier.fillMaxSize()) {
                     LazyVerticalGrid(
+                        state = gridState,
                         columns = GridCells.Fixed(3),
                         contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 100.dp, bottom = 84.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1896,6 +1923,14 @@ private fun ReservationHomeTabPage(
                             Text("暂时没有已上线", color = TextSub, fontSize = 15.sp)
                         }
                     }
+                    BackToTopFloatingButton(
+                        visible = showBackToTop,
+                        modifier = Modifier
+                            .zIndex(2f)
+                            .align(Alignment.BottomEnd)
+                            .padding(end = 16.dp, bottom = 100.dp),
+                        onClick = { scope.launch { gridState.animateScrollToItem(0) } }
+                    )
                 }
             }
         }

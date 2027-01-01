@@ -43,6 +43,14 @@ const val KEY_DANMAKU_OPACITY = "danmaku_opacity"
 
 enum class PlayContext { HOME, PLAYER }
 
+data class UpcomingNextSeasonInfo(
+    val series: Series,
+    val seasonIndex: Int,
+    val seasonLabel: String,
+    val publishAt: Long,
+    val reservedCountText: String,
+)
+
 class PhonePlayer(
     private val context: Context,
     val repository: ContentRepository,
@@ -63,6 +71,16 @@ class PhonePlayer(
     private var standbyTargetSeriesId: String? = null
     private var standbyTargetIndex: Int = -1
     private var standbySerial = 0
+    private var edgePrefetchKey = ""
+    private var edgePrefetchJob: Job? = null
+    private var edgeTargetKey = ""
+    private var edgeTargetSeries: Series? = null
+    private var edgeTargetDetail: Detail? = null
+    private var prevPrefetchKey = ""
+    private var prevPrefetchJob: Job? = null
+    private var prevTargetSeries: Series? = null
+    private var prevTargetDetail: Detail? = null
+    private var prevTargetIndex = -1
     var standbyExo by mutableStateOf<ExoPlayer?>(null)
         private set
     var standbySeriesIdState by mutableStateOf<String?>(null)
@@ -125,6 +143,99 @@ class PhonePlayer(
     var playContext: PlayContext = PlayContext.HOME
     // 评论区展开时循环播放本集，不自动续播、不从首页切到播放页
     var loopCurrentEpisode by mutableStateOf(false)
+    var upcomingNextSeason by mutableStateOf<UpcomingNextSeasonInfo?>(null)
+        private set
+    private var upcomingCardWasPlaying = false
+    private var upcomingCardFromEnded = false
+
+    private fun showUpcomingCard(info: UpcomingNextSeasonInfo, fromEnded: Boolean) {
+        upcomingNextSeason = info
+        upcomingCardFromEnded = fromEnded
+        val playingNow = !fromEnded && active.playWhenReady && active.playbackState != Player.STATE_ENDED
+        upcomingCardWasPlaying = playingNow
+        if (playingNow) {
+            runCatching { active.pause() }
+            active.playWhenReady = false
+        }
+    }
+
+    fun dismissUpcomingNextSeason() {
+        if (upcomingNextSeason == null) return
+        val wasPlaying = upcomingCardWasPlaying
+        val fromEnded = upcomingCardFromEnded
+        upcomingNextSeason = null
+        upcomingCardWasPlaying = false
+        upcomingCardFromEnded = false
+        if (playContext != PlayContext.PLAYER) return
+        if (!fromEnded) {
+            // 手动滑动触发：弹窗消失后恢复视频播放；若之前是手动暂停则保持暂停
+            if (wasPlaying) {
+                runCatching {
+                    active.playWhenReady = true
+                    active.play()
+                }
+            }
+            return
+        }
+        // 播完最后一集触发：按原逻辑继续播放下一部
+        val current = currentSeries ?: return
+        val detailNow = currentDetail
+        if (detailNow != null && currentEpisodeIndex < detailNow.episodes.size - 1) return
+        scope.launch {
+            if (currentSeries?.id != current.id) return@launch
+            val nextItem = resolveNextFromQueue(current.id) ?: return@launch
+            if (currentSeries?.id == current.id && upcomingNextSeason == null) {
+                playQueueAnchorId = nextItem.first.id
+                play(nextItem.first, nextItem.second, 0, 0L, autoPlay = true)
+            }
+        }
+    }
+
+    /**
+     * 弹窗作为最后一集与下一部之间的中间层：
+     * 下滑返回当前部最后一集，只关闭弹窗并恢复原播放状态，不自动切下一部。
+     */
+    fun returnToCurrentLastEpisodeFromUpcoming() {
+        if (upcomingNextSeason == null) return
+        val wasPlaying = upcomingCardWasPlaying
+        val fromEnded = upcomingCardFromEnded
+        upcomingNextSeason = null
+        upcomingCardWasPlaying = false
+        upcomingCardFromEnded = false
+        if (playContext != PlayContext.PLAYER) return
+        if (!fromEnded && wasPlaying) {
+            runCatching {
+                active.playWhenReady = true
+                active.play()
+            }
+        }
+        // 播完最后一集触发时保持最后一集结束画面，不自动跳下一部
+    }
+
+    /** 弹窗层继续上滑：直接进入来源列表里的下一部，不再重复触发同一个弹窗。 */
+    suspend fun advancePastUpcomingNextSeason(): Boolean {
+        if (upcomingNextSeason == null) return false
+        val current = currentSeries ?: return false
+        val detailNow = currentDetail
+        if (detailNow != null && currentEpisodeIndex < detailNow.episodes.size - 1) return false
+        val wasPlaying = upcomingCardWasPlaying
+        upcomingNextSeason = null
+        upcomingCardWasPlaying = false
+        upcomingCardFromEnded = false
+        val nextItem = resolveNextFromQueue(current.id)
+        if (nextItem == null) {
+            if (wasPlaying && playContext == PlayContext.PLAYER) {
+                runCatching {
+                    active.playWhenReady = true
+                    active.play()
+                }
+            }
+            return false
+        }
+        playQueueAnchorId = nextItem.first.id
+        play(nextItem.first, nextItem.second, 0, 0L, autoPlay = true)
+        return true
+    }
     var homeUpcomingProvider: (() -> List<Series>)? = null
     /** 首页整集播放结束后回调；返回 true 表示已自动进入播放页，否则继续原有自动连播。 */
     var onHomeEpisodeEnded: ((Series, Detail, Int) -> Boolean)? = null
@@ -133,45 +244,161 @@ class PhonePlayer(
     /** 播放页来源列表（榜单/筛选/我的/搜索/首页流）；播完当前季最后一集且无下一季时自动播下一部。 */
     private var playQueueProvider: (() -> List<Series>)? = null
     private var playQueueAnchorId: String = ""
+    private var recommendQueueProvider: (suspend (String) -> Series?)? = null
+    private var dynamicQueueProvider: (suspend (String) -> Series?)? = null
+    private val playedSeriesHistory = ArrayDeque<Series>()
+    // 同一播放会话内，每部剧已确定的“下一部”固定下来；返回上一部后再前进仍进入同一部
+    private val nextSeriesCache = mutableMapOf<String, Series>()
+
+    /** 配置“推荐列表”动态队列（首页推荐流/番茄推荐源）。 */
+    fun configureRecommendQueue(provider: suspend (String) -> Series?) {
+        recommendQueueProvider = provider
+    }
+
+    /** 来源需要回落到推荐列表：anchor 为空表示从推荐列表第一条开始。 */
+    fun useRecommendQueue(anchorId: String = "") {
+        playQueueProvider = null
+        dynamicQueueProvider = null
+        playQueueAnchorId = anchorId
+        nextSeriesCache.clear()
+    }
+
+    /** 首页真人/AI/推荐标签等动态列表队列。 */
+    fun setDynamicQueue(provider: suspend (String) -> Series?, anchorId: String) {
+        playQueueProvider = null
+        dynamicQueueProvider = provider
+        playQueueAnchorId = anchorId
+        nextSeriesCache.clear()
+    }
 
     fun setPlayQueue(provider: (() -> List<Series>)?, anchorId: String) {
         playQueueProvider = provider
+        dynamicQueueProvider = null
         playQueueAnchorId = anchorId
+        nextSeriesCache.clear()
     }
 
-    /** 当前季最后一集之后自动播出的下一季（兼容标题改写的双向校验）。 */
+    /** 当前季最后一集之后自动播出的下一季（季号/同系列完全按接口字段识别）。 */
     private suspend fun resolveNextSeason(current: Series): Pair<Series, Detail>? {
-        val rows = withContext(Dispatchers.IO) {
-            runCatching { repository.related(current.id) }.getOrNull().orEmpty()
-        }
-        val ordered = com.hongguotv.core.RelatedWorks.ordered(current, rows)
-        // 只认接口明确标为同一部剧「第N季」/season_index 的下一季，同IP等相关作品不参与
-        val nextSeason = com.hongguotv.core.RelatedWorks.strictNextSeason(current, ordered)?.series ?: return null
-        val nextDetail = withContext(Dispatchers.IO) {
-            runCatching { repository.detail(nextSeason) }.getOrNull()
+        val info = withContext(Dispatchers.IO) {
+            runCatching { repository.relatedInfo(current.id) }.getOrNull()
         } ?: return null
+        // 只认接口明确标为同一部剧「第N季」/season_index 的下一季，同IP等相关作品不参与
+        val nextSeason = com.hongguotv.core.RelatedWorks.strictNextSeason(
+            current,
+            info.rows,
+            info.currentSeasonIndex,
+        )?.series ?: return null
+        val nextDetail = seriesDetails[nextSeason.id] ?: withContext(Dispatchers.IO) {
+            runCatching { repository.detail(nextSeason) }.getOrNull()
+        }?.also { if (it.episodes.isNotEmpty()) seriesDetails[nextSeason.id] = it } ?: return null
         if (nextDetail.episodes.isEmpty()) return null
         return nextSeason to nextDetail
     }
 
+    /** 当前季的下一季尚未上线时返回卡片信息（按接口季号识别的同系列下一季）。 */
+    private suspend fun resolveUpcomingNextSeason(current: Series): UpcomingNextSeasonInfo? {
+        val info = withContext(Dispatchers.IO) {
+            runCatching { repository.relatedInfo(current.id) }.getOrNull()
+        } ?: return null
+        val next = com.hongguotv.core.RelatedWorks.nextUpcomingSeason(
+            current,
+            info.rows,
+            info.currentSeasonIndex,
+        ) ?: return null
+        val publishAt = withContext(Dispatchers.IO) {
+            runCatching { repository.schedulePublishAt(next.series.id) }.getOrDefault(0L)
+        }
+        val label = next.season.ifBlank {
+            if (next.seasonIndex > 0) "第${next.seasonIndex}季" else ""
+        }
+        return UpcomingNextSeasonInfo(
+            series = next.series,
+            seasonIndex = next.seasonIndex,
+            seasonLabel = label,
+            publishAt = publishAt,
+            reservedCountText = next.reservedCountText,
+        )
+    }
+
     /** 在来源列表里取当前剧之后的下一部（主线程读取，避免与列表状态并发）。 */
-    private fun nextSeriesInQueue(currentId: String): Series? {
-        val list = runCatching { playQueueProvider?.invoke() }.getOrNull().orEmpty()
-        if (list.isEmpty()) return null
-        val currentIdx = list.indexOfFirst { it.id == currentId }
-        val anchorIdx = list.indexOfFirst { it.id == playQueueAnchorId }
-        val idx = if (currentIdx >= 0) currentIdx else anchorIdx
-        if (idx < 0) return null
-        return list.drop(idx + 1).firstOrNull { it.id != currentId }
+    private suspend fun nextSeriesInQueue(currentId: String): Series? {
+        nextSeriesCache[currentId]?.let { cached ->
+            if (cached.id != currentId) return cached
+        }
+        val computed: Series? = run {
+            dynamicQueueProvider?.let { provider -> return@run provider(playQueueAnchorId) }
+            if (playQueueProvider == null) {
+                recommendQueueProvider?.let { provider -> return@run provider(playQueueAnchorId) }
+            }
+            val list = runCatching { playQueueProvider?.invoke() }.getOrNull().orEmpty()
+            if (list.isEmpty()) return@run null
+            val currentIdx = list.indexOfFirst { it.id == currentId }
+            val anchorIdx = list.indexOfFirst { it.id == playQueueAnchorId }
+            val idx = if (currentIdx >= 0) currentIdx else anchorIdx
+            if (idx < 0) return@run null
+            list.drop(idx + 1).firstOrNull { it.id != currentId }
+        }
+        if (computed != null && computed.id != currentId) nextSeriesCache[currentId] = computed
+        return computed
+    }
+
+    /** 回退统一按当前播放历史上一部（而不是按来源队列）。 */
+    suspend fun playPreviousSeriesLastEpisode() {
+        if (currentEpisodeIndex != 0) return
+        val current = currentSeries ?: return
+        var prev: Series? = null
+        while (playedSeriesHistory.isNotEmpty()) {
+            val candidate = playedSeriesHistory.removeLast()
+            if (candidate.id != current.id) {
+                prev = candidate
+                break
+            }
+        }
+        val target = prev ?: return
+        val detail = seriesDetails[target.id] ?: withContext(Dispatchers.IO) {
+            runCatching { repository.detail(target) }.getOrNull()
+        }?.also { if (it.episodes.isNotEmpty()) seriesDetails[target.id] = it } ?: return
+        if (detail.episodes.isEmpty()) return
+        if (currentSeries?.id != current.id) return
+        playQueueAnchorId = target.id
+        play(target, detail, detail.episodes.lastIndex, 0L, autoPlay = true, recordHistory = false)
     }
 
     private suspend fun resolveNextFromQueue(currentId: String): Pair<Series, Detail>? {
         val next = withContext(Dispatchers.Main.immediate) { nextSeriesInQueue(currentId) } ?: return null
-        val nextDetail = withContext(Dispatchers.IO) {
+        val nextDetail = seriesDetails[next.id] ?: withContext(Dispatchers.IO) {
             runCatching { repository.detail(next) }.getOrNull()
-        } ?: return null
+        }?.also { if (it.episodes.isNotEmpty()) seriesDetails[next.id] = it } ?: return null
         if (nextDetail.episodes.isEmpty()) return null
         return next to nextDetail
+    }
+
+    /** 播完/手动滑过最后一集后继续：优先下一季第一集；未上线下一季展示预约卡片；否则来源列表下一部。 */
+    suspend fun playNextAfterLastEpisode(): Boolean {
+        if (upcomingNextSeason != null) return advancePastUpcomingNextSeason()
+        val s = currentSeries ?: return false
+        val detailNow = currentDetail ?: return false
+        if (detailNow.episodes.isEmpty() || currentEpisodeIndex < detailNow.episodes.size - 1) return false
+        val resolved = resolveNextSeason(s)
+        if (resolved != null) {
+            play(resolved.first, resolved.second, 0, 0L, autoPlay = true)
+            return true
+        }
+        if (playContext == PlayContext.PLAYER && AccountManager.signedIn) {
+            val upcoming = resolveUpcomingNextSeason(s)
+            if (upcoming != null) {
+                showUpcomingCard(upcoming, fromEnded = active.playbackState == Player.STATE_ENDED)
+                return true
+            }
+        }
+        if (playContext == PlayContext.PLAYER) {
+            val nextItem = resolveNextFromQueue(s.id) ?: return false
+            playQueueAnchorId = nextItem.first.id
+            play(nextItem.first, nextItem.second, 0, 0L, autoPlay = true)
+            return true
+        }
+        return false
     }
 
     init {
@@ -244,21 +471,7 @@ class PhonePlayer(
                         if (next < d.episodes.size) {
                             scope.launch { play(s, d, next, 0L, autoPlay = true) }
                         } else {
-                            scope.launch {
-                                val resolved = resolveNextSeason(s)
-                                if (resolved != null) {
-                                    play(resolved.first, resolved.second, 0, 0L, autoPlay = true)
-                                    return@launch
-                                }
-                                // 当前季最后一集且没有下一季：自动播放来源列表里的下一部
-                                if (playContext == PlayContext.PLAYER) {
-                                    val nextItem = resolveNextFromQueue(s.id)
-                                    if (nextItem != null) {
-                                        playQueueAnchorId = nextItem.first.id
-                                        play(nextItem.first, nextItem.second, 0, 0L, autoPlay = true)
-                                    }
-                                }
-                            }
+                            scope.launch { playNextAfterLastEpisode() }
                         }
                     }
                 }
@@ -335,7 +548,36 @@ class PhonePlayer(
         positionMs = clamped
     }
 
-    fun play(series: Series, detail: Detail, episodeIndex: Int, positionMs: Long = 0L, autoPlay: Boolean = true) {
+    fun play(
+        series: Series,
+        detail: Detail,
+        episodeIndex: Int,
+        positionMs: Long = 0L,
+        autoPlay: Boolean = true,
+        recordHistory: Boolean = true,
+    ) {
+        val previousSeries = currentSeries
+        if (recordHistory && previousSeries != null && previousSeries.id != series.id) {
+            if (playedSeriesHistory.lastOrNull()?.id != previousSeries.id) {
+                playedSeriesHistory.addLast(previousSeries)
+                while (playedSeriesHistory.size > 30) playedSeriesHistory.removeFirst()
+            }
+        }
+        upcomingNextSeason = null
+        upcomingCardWasPlaying = false
+        upcomingCardFromEnded = false
+        edgePrefetchKey = ""
+        edgePrefetchJob?.cancel()
+        edgePrefetchJob = null
+        edgeTargetKey = ""
+        edgeTargetSeries = null
+        edgeTargetDetail = null
+        prevPrefetchKey = ""
+        prevPrefetchJob?.cancel()
+        prevPrefetchJob = null
+        prevTargetSeries = null
+        prevTargetDetail = null
+        prevTargetIndex = -1
         val index = episodeIndex.coerceIn(0, (detail.episodes.size - 1).coerceAtLeast(0))
         val vid = detail.episodes.getOrNull(index) ?: run {
             error = "该剧暂无可播放剧集"
@@ -537,6 +779,59 @@ class PhonePlayer(
         return surface
     }
 
+    /** 当前处于本季最后一集时，按规则解析下一季或来源列表下一部，并预读取其第一集。 */
+    private fun maybePrefetchEdgeTarget() {
+        if (playContext != PlayContext.PLAYER) return
+        val series = currentSeries ?: return
+        val detail = currentDetail ?: return
+        if (detail.episodes.isEmpty() || currentEpisodeIndex < detail.episodes.size - 1) return
+        val key = "${series.id}:${currentEpisodeIndex}"
+        if (edgePrefetchKey == key) return
+        edgePrefetchKey = key
+        edgeTargetKey = ""
+        edgeTargetSeries = null
+        edgeTargetDetail = null
+        edgePrefetchJob?.cancel()
+        edgePrefetchJob = scope.launch {
+            val nextSeason = resolveNextSeason(series)
+            val target = nextSeason ?: resolveNextFromQueue(series.id)
+            if (target == null) return@launch
+            if (edgePrefetchKey != key || currentSeries?.id != series.id) return@launch
+            edgeTargetSeries = target.first
+            edgeTargetDetail = target.second
+            edgeTargetKey = key
+            seriesDetails[target.first.id] = target.second
+            prefetchEpisode(target.first, target.second, 0)
+        }
+    }
+
+    /** 当前处于某部第一集且存在上一部时，预读取上一部最后一集，往回滑时可直接无缝切回。 */
+    private fun maybePrefetchPreviousEdge() {
+        if (playContext != PlayContext.PLAYER) return
+        if (currentEpisodeIndex != 0) return
+        val series = currentSeries ?: return
+        val key = "${series.id}:0"
+        if (prevPrefetchKey == key) return
+        prevPrefetchKey = key
+        prevTargetSeries = null
+        prevTargetDetail = null
+        prevTargetIndex = -1
+        prevPrefetchJob?.cancel()
+        prevPrefetchJob = scope.launch {
+            val prev = playedSeriesHistory.lastOrNull { it.id != series.id } ?: return@launch
+            val prevDetail = seriesDetails[prev.id] ?: withContext(Dispatchers.IO) {
+                runCatching { repository.detail(prev) }.getOrNull()
+            }?.also { if (it.episodes.isNotEmpty()) seriesDetails[prev.id] = it } ?: return@launch
+            if (prevDetail.episodes.isEmpty()) return@launch
+            if (prevPrefetchKey != key || currentSeries?.id != series.id || currentEpisodeIndex != 0) return@launch
+            val lastIdx = prevDetail.episodes.lastIndex
+            prevTargetSeries = prev
+            prevTargetDetail = prevDetail
+            prevTargetIndex = lastIdx
+            prefetchEpisode(prev, prevDetail, lastIdx)
+        }
+    }
+
     private fun requestStandby() {
         val series = currentSeries ?: return
         val detail = currentDetail ?: return
@@ -546,11 +841,37 @@ class PhonePlayer(
         var targetIndex = 0
         var targetStart = 0L
         if (playContext == PlayContext.PLAYER) {
-            val nextIdx = currentEpisodeIndex + 1
-            if (nextIdx in detail.episodes.indices) {
-                targetSeries = series
-                targetDetail = detail
-                targetIndex = nextIdx
+            val prevKey = "${series.id}:0"
+            val prevSeries = prevTargetSeries
+            val prevDetail = prevTargetDetail
+            if (currentEpisodeIndex == 0 && prevPrefetchKey == prevKey &&
+                prevSeries != null && prevDetail != null && prevDetail.episodes.isNotEmpty() &&
+                prevTargetIndex in prevDetail.episodes.indices
+            ) {
+                // 第一集优先预准备上一部最后一集，保证往回滑丝滑
+                targetSeries = prevSeries
+                targetDetail = prevDetail
+                targetIndex = prevTargetIndex
+                targetStart = 0L
+            } else {
+                val nextIdx = currentEpisodeIndex + 1
+                if (nextIdx in detail.episodes.indices) {
+                    targetSeries = series
+                    targetDetail = detail
+                    targetIndex = nextIdx
+                } else {
+                    val edgeKey = "${series.id}:${currentEpisodeIndex}"
+                    if (edgeTargetKey == edgeKey) {
+                        val edgeSeries = edgeTargetSeries
+                        val edgeDetail = edgeTargetDetail
+                        if (edgeSeries != null && edgeDetail != null && edgeDetail.episodes.isNotEmpty()) {
+                            targetSeries = edgeSeries
+                            targetDetail = edgeDetail
+                            targetIndex = 0
+                            targetStart = 0L
+                        }
+                    }
+                }
             }
         } else {
             val upcoming = homeUpcomingProvider?.invoke()?.firstOrNull { it.id != series.id }
@@ -689,6 +1010,21 @@ class PhonePlayer(
     }
 
     fun stop() {
+        upcomingNextSeason = null
+        upcomingCardWasPlaying = false
+        upcomingCardFromEnded = false
+        edgePrefetchKey = ""
+        edgePrefetchJob?.cancel()
+        edgePrefetchJob = null
+        edgeTargetKey = ""
+        edgeTargetSeries = null
+        edgeTargetDetail = null
+        prevPrefetchKey = ""
+        prevPrefetchJob?.cancel()
+        prevPrefetchJob = null
+        prevTargetSeries = null
+        prevTargetDetail = null
+        prevTargetIndex = -1
         generation++
         openJob?.cancel()
         saveProgress()
@@ -733,6 +1069,8 @@ class PhonePlayer(
         // 只要正在播放（含缓冲）就持续检查可预取内容，按当前所在页面决定预取范围
         if (active.playWhenReady && !loading && error == null) {
             maybePrefetchForContext()
+            maybePrefetchEdgeTarget()
+            maybePrefetchPreviousEdge()
             requestStandby()
         }
     }
@@ -868,6 +1206,18 @@ class PhonePlayer(
     }
 
     fun clearPrefetch() {
+        edgePrefetchKey = ""
+        edgePrefetchJob?.cancel()
+        edgePrefetchJob = null
+        edgeTargetKey = ""
+        edgeTargetSeries = null
+        edgeTargetDetail = null
+        prevPrefetchKey = ""
+        prevPrefetchJob?.cancel()
+        prevPrefetchJob = null
+        prevTargetSeries = null
+        prevTargetDetail = null
+        prevTargetIndex = -1
         synchronized(prefetchLock) {
             prefetched.values.forEach { runCatching { it.close() } }
             prefetched.clear()

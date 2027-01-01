@@ -1500,7 +1500,7 @@ fun NovelReaderDialog(
         val pl = player ?: return@LaunchedEffect
         pl.playContext = PlayContext.PLAYER
         pl.homeUpcomingProvider = null
-        pl.setPlayQueue({ target.queue }, target.series.id)
+        pl.useRecommendQueue("")
         pl.rememberDetail(target.series, target.detail)
         val vid = target.detail.episodes.getOrNull(target.episodeIndex).orEmpty()
         if (pl.currentSeries?.id != target.series.id || pl.currentVid != vid) {
@@ -4128,38 +4128,7 @@ private fun ParaCommentImages(
 
 @Composable
 private fun BackToTopButton(modifier: Modifier = Modifier, onClick: () -> Unit) {
-    Box(
-        modifier = modifier
-            .size(44.dp)
-            .shadow(8.dp, CircleShape)
-            .clip(CircleShape)
-            .background(CardBg)
-            .border(1.dp, Color.White.copy(alpha = 0.10f), CircleShape)
-            .clickable(onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        Canvas(Modifier.size(19.dp)) {
-            val stroke = 2.dp.toPx()
-            val w = size.width
-            val h = size.height
-            val path = Path().apply {
-                moveTo(w * 0.5f, h * 0.90f)
-                lineTo(w * 0.5f, h * 0.12f)
-                moveTo(w * 0.16f, h * 0.46f)
-                lineTo(w * 0.5f, h * 0.12f)
-                lineTo(w * 0.84f, h * 0.46f)
-            }
-            drawPath(
-                path,
-                color = TextMain,
-                style = Stroke(
-                    width = stroke,
-                    cap = androidx.compose.ui.graphics.StrokeCap.Round,
-                    join = androidx.compose.ui.graphics.StrokeJoin.Round,
-                ),
-            )
-        }
-    }
+    BackToTopFloatingButton(visible = true, modifier = modifier, onClick = onClick)
 }
 
 private fun historySourceLabel(raw: String): String {

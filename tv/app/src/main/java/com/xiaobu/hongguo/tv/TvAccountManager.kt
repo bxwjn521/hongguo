@@ -12,6 +12,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.hongguotv.core.AccountCredentials
+import com.hongguotv.core.AccountDeviceIdentity
 import com.hongguotv.core.CloudAccountClient
 import com.hongguotv.core.CloudFavorite
 import com.hongguotv.core.CloudProfile
@@ -105,18 +106,28 @@ object TVAccountManager {
         store = TvAccountStore(appContext)
         profileCache = appContext.getSharedPreferences("hongguo_tv_account_profile_v1", Context.MODE_PRIVATE)
         val saved = store?.read()
+        val upgradedSaved = saved?.let { AccountDeviceIdentity.applyCached(it) }
+        if (saved != null && upgradedSaved != null && upgradedSaved != saved) {
+            store?.save(upgradedSaved)
+        }
+        val savedWithDevice = upgradedSaved ?: saved
         val cached = readCachedProfile()
-        if (saved != null) {
-            credentials = saved
+        if (savedWithDevice != null) {
+            credentials = savedWithDevice
             profile = cached
             signedIn = true
             if (cached != null && cached.id.isNotBlank()) {
                 TvLocalStore.mergeAnonymousWatchedIntoUser(cached.id)
             }
             executor.execute {
-                runCatching { cloud.profile(saved) }.onSuccess { p ->
+                val active = withDeviceIdentity(savedWithDevice)
+                if (active != savedWithDevice && credentials == savedWithDevice) {
+                    credentials = active
+                    store?.save(active)
+                }
+                runCatching { cloud.profile(active) }.onSuccess { p ->
                     Handler(Looper.getMainLooper()).post {
-                        if (credentials != saved) return@post
+                        if (credentials != active) return@post
                         profile = p
                         saveCachedProfile(p)
                         if (p.id.isNotBlank()) TvLocalStore.mergeAnonymousWatchedIntoUser(p.id)
@@ -227,18 +238,8 @@ object TVAccountManager {
     }
 
     /** 官网扫码登录得到的 cookie 不带 App 设备身份，这里补一次匿名设备注册再访问红果账号接口。 */
-    private fun withDeviceIdentity(creds: AccountCredentials): AccountCredentials {
-        if (creds.deviceId.isNotBlank() && creds.installId.isNotBlank()) return creds
-        val registered = runCatching { cloud.registerDevice() }.getOrNull() ?: return creds
-        return creds.copy(
-            deviceId = registered.deviceId,
-            installId = registered.installId,
-            device = creds.device + mapOf(
-                "device_id" to registered.deviceId,
-                "iid" to registered.installId,
-            ),
-        )
-    }
+    private fun withDeviceIdentity(creds: AccountCredentials): AccountCredentials =
+        AccountDeviceIdentity.apply(creds, http)
 
     private fun completeLogin(rawCreds: AccountCredentials): CloudProfile {
         val creds = withDeviceIdentity(rawCreds)

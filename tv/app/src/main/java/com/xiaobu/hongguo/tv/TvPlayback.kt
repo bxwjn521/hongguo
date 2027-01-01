@@ -24,6 +24,40 @@ object TvPlayback {
 
     @Volatile private var current: OpenedStream? = null
 
+    private val preloaded = object : LinkedHashMap<String, OpenedStream>(4, 0.75f, true) {}
+    private val preloading = mutableSetOf<String>()
+
+    /** 预加载某一集的可播流（含首段缓冲），切换时直接命中，避免切集/切部时等待网络。 */
+    fun preload(vid: String, quality: String = "auto") {
+        require(vid.matches(Regex("[0-9]{1,30}"))) { "剧集编号无效" }
+        val key = "$vid#${qualityKey(quality)}"
+        synchronized(preloaded) {
+            if (preloaded.containsKey(key)) return
+            if (current?.vid == vid && current?.qualityKey == qualityKey(quality)) return
+            if (!preloading.add(key)) return
+        }
+        try {
+            val stream = open(vid, quality)
+            runCatching { stream.video.warm(1024 * 1024) }
+            synchronized(preloaded) {
+                preloading.remove(key)
+                val cur = current
+                if (cur?.vid == stream.vid && cur?.qualityKey == stream.qualityKey) {
+                    stream.close()
+                    return
+                }
+                preloaded[key] = stream
+                while (preloaded.size > 4) {
+                    val firstKey = preloaded.keys.first()
+                    preloaded.remove(firstKey)?.close()
+                }
+            }
+        } catch (e: Exception) {
+            synchronized(preloaded) { preloading.remove(key) }
+            throw e
+        }
+    }
+
     private fun maxQualityOf(quality: String): Int = when (quality.trim().uppercase()) {
         "480P", "480" -> 480
         "720P", "720" -> 720
@@ -35,6 +69,10 @@ object TvPlayback {
 
     fun open(vid: String, quality: String = "auto"): OpenedStream {
         require(vid.matches(Regex("[0-9]{1,30}"))) { "剧集编号无效" }
+        val cacheKey = "$vid#${qualityKey(quality)}"
+        synchronized(preloaded) {
+            preloaded.remove(cacheKey)?.let { return it }
+        }
         val repo = TvCore.repository
         val maxQuality = maxQualityOf(quality)
         val acceptable: (Rendition) -> Boolean = { it.quality <= maxQuality && CodecCapabilities.supports(it) }
@@ -107,6 +145,11 @@ object TvPlayback {
         val old = current
         current = null
         old?.close()
+        synchronized(preloaded) {
+            preloaded.values.forEach { runCatching { it.close() } }
+            preloaded.clear()
+            preloading.clear()
+        }
     }
 
     fun closeCurrentIfMatches(stream: OpenedStream) {

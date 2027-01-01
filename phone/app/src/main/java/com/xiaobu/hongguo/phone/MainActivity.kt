@@ -122,12 +122,12 @@ private fun PhoneApp(debugScreen: String? = null) {
         AppSettings.init(context)
         SwipedSeriesStore.init(context)
         FeedCache.init(context)
-        AccountManager.init(context)
-        TomatoAccountManager.init(context)
-        CodecCapabilities.init(context)
         ContentRepository.deviceStore = PreferencesPlayerDeviceStore(
             context.getSharedPreferences("hongguo_phone_device", Context.MODE_PRIVATE)
         )
+        AccountManager.init(context)
+        TomatoAccountManager.init(context)
+        CodecCapabilities.init(context)
         DownloadManager.init(context)
     }
     val repository = remember { ContentRepository(playbackSession = PlaybackDeviceSession.shared) }
@@ -183,6 +183,10 @@ private fun PhoneApp(debugScreen: String? = null) {
             ExoPlayer.Builder(context).build().also { it.setHandleAudioBecomingNoisy(true) },
             scope,
         )
+    }
+
+    player.configureRecommendQueue { anchorId ->
+        nextSeriesInFeed(homeState, FeedTab.RECOMMEND, anchorId)
     }
 
     DisposableEffect(player) {
@@ -374,7 +378,8 @@ private fun PhoneApp(debugScreen: String? = null) {
                 }
                 val target = pendingPlayer
                 if (target != null) {
-                    player.setPlayQueue({ homeState.state(homeTab).items.toList() }, target.series.id)
+                    val feedTab = homeTab
+                    player.setDynamicQueue({ anchorId -> nextSeriesInFeed(homeState, feedTab, anchorId) }, target.series.id)
                     returnScreen = PhoneScreen.Home
                     returnToSearch = false
                     screen = target
@@ -412,7 +417,8 @@ private fun PhoneApp(debugScreen: String? = null) {
     }
 
     fun openPlayerAnimated(series: Series, detail: Detail, index: Int) {
-        player.setPlayQueue({ homeState.state(homeTab).items.toList() }, series.id)
+        val feedTab = homeTab
+        player.setDynamicQueue({ anchorId -> nextSeriesInFeed(homeState, feedTab, anchorId) }, series.id)
         val target = PhoneScreen.Player(series, detail, index)
         if (screen !is PhoneScreen.Home) {
             returnScreen = PhoneScreen.Home
@@ -463,7 +469,12 @@ private fun PhoneApp(debugScreen: String? = null) {
         onDispose { }
     }
 
-    fun openSeries(series: Series, queue: List<Series> = emptyList(), fromSearch: Boolean = false) {
+    fun openSeries(
+        series: Series,
+        queue: List<Series> = emptyList(),
+        fromSearch: Boolean = false,
+        fixedList: Boolean = false,
+    ) {
         if (openingPlayer || screen is PhoneScreen.Player) return
         openingPlayer = true
         val entry = screen
@@ -499,7 +510,12 @@ private fun PhoneApp(debugScreen: String? = null) {
             player.rememberDetail(resolvedSeries, resolvedDetail)
             LocalStore.touchSeries(resolvedSeries)
             val playQueue = queue.toList()
-            player.setPlayQueue({ playQueue }, resolvedSeries.id)
+            if (fixedList) {
+                player.setPlayQueue({ playQueue }, resolvedSeries.id)
+            } else {
+                // 历史/预约/搜索/收藏/相关剧集/小说改编/本地缓存等来源：下一部从推荐列表第一条开始
+                player.useRecommendQueue("")
+            }
             returnScreen = entry
             returnToSearch = fromSearch
             val hist = LocalStore.historyFor(resolvedSeries.id)
@@ -626,7 +642,7 @@ private fun PhoneApp(debugScreen: String? = null) {
             PhoneScreen.Novel -> Box(Modifier.fillMaxSize()) {}
             PhoneScreen.Catalog -> SeriesScreen(
                 repository = repository,
-                onOpenDetail = { series, queue -> openSeries(series, queue) },
+                onOpenDetail = { series, queue -> openSeries(series, queue, fixedList = true) },
                 onOpenSearch = { showSearch = true }
             )
             PhoneScreen.Shelf -> TomatoLibraryScreen()

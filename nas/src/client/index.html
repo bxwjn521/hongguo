@@ -475,7 +475,7 @@
                   v-if="drama.online"
                   type="button"
                   class="reservation-action-btn primary"
-                  @click.stop="openTheater(drama)"
+                  @click.stop="handlePosterCardClick(drama)"
                 >立即播放</button>
                 <button
                   type="button"
@@ -488,7 +488,7 @@
                 <button
                   type="button"
                   class="reservation-action-btn primary"
-                  @click.stop="openTheater(drama)"
+                  @click.stop="handlePosterCardClick(drama)"
                 >立即播放</button>
                 <button
                   type="button"
@@ -501,7 +501,7 @@
                 <button
                   type="button"
                   class="reservation-action-btn primary"
-                  @click.stop="openTheater(drama)"
+                  @click.stop="handlePosterCardClick(drama)"
                 >立即播放</button>
                 <button
                   type="button"
@@ -1053,7 +1053,7 @@
       </div>
     </main>
 
-    <!-- 海报类列表/榜单：下滑超过 20 条后显示回到顶部 -->
+    <!-- 海报类列表/榜单：下滑超过 20 条后显示圆形回到顶部按钮 -->
     <button
       v-if="showBackToTop"
       type="button"
@@ -1063,7 +1063,6 @@
       aria-label="回到顶部"
     >
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg>
-      <span>回到顶部</span>
     </button>
 
     <!-- 演员个人主页与参演短剧弹窗 -->
@@ -1755,6 +1754,27 @@
               <p class="account-mfa-status">{{ smsVerifyStatus || '发送后自动检测结果...' }}</p>
             </div>
           </div>
+        </div>
+      </div>
+    </div>
+
+    <div v-if="upcomingNextSeason" class="next-season-overlay" @click.self="dismissUpcomingNextSeason">
+      <div class="next-season-card" role="dialog" aria-modal="true" aria-label="下一季预告">
+        <img class="next-season-poster" :src="upcomingNextSeason.cover" :alt="upcomingNextSeason.series_title || '下一季'" referrerpolicy="no-referrer" />
+        <div class="next-season-info">
+          <div class="next-season-tag">下一季预告</div>
+          <h3 class="next-season-title">{{ upcomingNextSeason.series_title }}</h3>
+          <div v-if="upcomingNextSeason.season_label" class="next-season-meta">{{ upcomingNextSeason.season_label }}</div>
+          <div class="next-season-meta">{{ upcomingNextSeason.publish_at ? `预计 ${formatReservationPublishAt(upcomingNextSeason.publish_at)} 上线` : '上线时间待定' }}</div>
+          <div v-if="upcomingNextSeason.reserved_count_text" class="next-season-count">{{ upcomingNextSeason.reserved_count_text }}</div>
+          <div v-if="upcomingNextError" class="next-season-error">{{ upcomingNextError }}</div>
+          <button
+            type="button"
+            class="next-season-reserve-btn"
+            :class="{ reserved: reservedSeriesIds.has(String(upcomingNextSeason.series_id)) }"
+            :disabled="reservationBusyId === String(upcomingNextSeason.series_id)"
+            @click="toggleUpcomingNextReservation"
+          >{{ reservationBusyId === String(upcomingNextSeason.series_id) ? '处理中…' : (reservedSeriesIds.has(String(upcomingNextSeason.series_id)) ? '已预约（再点取消）' : '预约下一季') }}</button>
         </div>
       </div>
     </div>

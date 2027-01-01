@@ -140,6 +140,7 @@ fun AutoFlowTabContent(
     onCanvasFocusChanged: (Boolean) -> Unit = {},
     onOpenDetail: (Drama) -> Unit,
     onPlay: (SeriesDetail, Int) -> Unit,
+    signedIn: Boolean = false,
     onRequestTopBarFocus: () -> Unit,
     searchOpen: Boolean = false,
     paused: Boolean = false,
@@ -494,6 +495,37 @@ fun AutoFlowTabContent(
         PrefetchNextEpisodesEffect(exoPlayer, currentDetail, currentEpisodeIndex)
     }
 
+    LaunchedEffect(category, currentDetail?.seriesId) {
+        currentDetail?.seriesId?.takeIf { it.isNotBlank() }?.let { sid ->
+            runCatching { ApiClient.getRelatedSeasons(sid) }
+        }
+    }
+
+    LaunchedEffect(category, currentDetail?.seriesId, currentEpisodeIndex, ownsPlayer) {
+        if (!ownsPlayer) return@LaunchedEffect
+        val d = currentDetail ?: return@LaunchedEffect
+        val maxIndex = d.episodes.maxOfOrNull { it.index } ?: return@LaunchedEffect
+        if (currentEpisodeIndex < maxIndex) return@LaunchedEffect
+        val related = runCatching { ApiClient.getRelatedSeasons(d.seriesId) }.getOrNull() ?: RelatedSeasonResult()
+        val nextSeasonItem = findNextSeason(related, d.seriesId)
+        if (nextSeasonItem != null) {
+            val nextDetail = runCatching { ApiClient.getSeriesDetail(nextSeasonItem.seriesId) }.getOrNull()
+            if (nextDetail != null) {
+                cacheDetail(nextDetail)
+                TvSeriesPrefetchCache.put(nextDetail)
+                nextDetail.episodes.firstOrNull()?.vid?.takeIf { it.isNotBlank() }?.let { vid ->
+                    runCatching { ApiClient.prefetchMedia(vid, "auto") }
+                }
+            }
+            return@LaunchedEffect
+        }
+        val upcoming = findUpcomingNextSeason(related, d.seriesId)
+        if (upcoming != null) {
+            runCatching { ApiClient.getUpcomingPublishAt(upcoming.seriesId) }
+            if (signedIn) runCatching { ApiClient.getReservations(false) }
+        }
+    }
+
     // 画布播放期间持续记录播放进度（本地内存 + 服务端），供上下滑动返回和首页后续刷到该剧时续播
     LaunchedEffect(category, currentDetail?.seriesId, currentEpisodeIndex) {
         val d = currentDetail ?: return@LaunchedEffect
@@ -562,6 +594,7 @@ fun AutoFlowTabContent(
         val vids = mutableListOf<String>()
         val currentVid = preferredEpisodeVidOf(currentDetail)
         if (currentVid.isNotBlank()) vids.add(currentVid)
+        var nextFlowDetail: SeriesDetail? = null
         if (upcoming.isNotEmpty()) {
             val details = coroutineScope {
                 upcoming.map { item ->
@@ -574,9 +607,13 @@ fun AutoFlowTabContent(
                 val vid = preferredEpisodeVidOf(detail)
                 if (vid.isNotBlank() && vid !in vids) vids.add(vid)
             }
+            nextFlowDetail = details.firstOrNull { it != null }
         }
         if (vids.isNotEmpty() && isActive) {
             ApiClient.prefetchHome(vids)
+            // 真正预加载下一部第一部视频流，避免切换时等待模型/片源
+            val nextVid = preferredEpisodeVidOf(nextFlowDetail)
+            if (nextVid.isNotBlank()) runCatching { ApiClient.prefetchMedia(nextVid, "auto") }
         }
     }
 
@@ -697,13 +734,23 @@ fun AutoFlowTabContent(
         }
         // 当前季最后一集播完：已上线预约剧后台取消预约（失败保留并待重试）
         scope.launch { runCatching { ReservationCenter.cancelOnline(detail.seriesId) } }
-        // 优先进入播放页播放同一系列下一季的第一集
         loadingDetail = true
-        val nextSeason = runCatching { resolveNextSeasonDetail(detail) }.getOrNull()
+        val related = runCatching { ApiClient.getRelatedSeasons(detail.seriesId) }.getOrNull() ?: RelatedSeasonResult()
+        val nextSeasonItem = findNextSeason(related, detail.seriesId)
+        val nextSeason = if (nextSeasonItem != null) {
+            runCatching { ApiClient.getSeriesDetail(nextSeasonItem.seriesId) }.getOrNull()
+        } else null
         val nextSeasonFirst = nextSeason?.episodes?.firstOrNull()
         loadingDetail = false
         if (nextSeason != null && nextSeasonFirst != null) {
             playInPlayerFromFlow(nextSeason, nextSeasonFirst.index)
+            return@LaunchedEffect
+        }
+        // 下一季未上线且已登录：进入播放页并显示下一季预约弹窗（弹窗关闭后按队列进入下一部）
+        val upcoming = findUpcomingNextSeason(related, detail.seriesId)
+        if (upcoming != null && signedIn) {
+            TvPendingUpcoming.set(detail, currentEpisodeIndex)
+            playInPlayerFromFlow(detail, currentEpisodeIndex)
             return@LaunchedEffect
         }
         // 没有下一季时再自动播放流里的下一部其他作品

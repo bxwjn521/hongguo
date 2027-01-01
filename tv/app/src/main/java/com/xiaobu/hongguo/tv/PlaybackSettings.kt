@@ -11,7 +11,8 @@ import androidx.media3.exoplayer.ExoPlayer
 object PlaybackSettings {
     private const val PREFS_NAME = "hongguo_tv_prefs"
     private const val KEY_PLAYBACK_RATE = "playback_rate"
-    private val VALID_RATES = listOf("0.75", "1.0", "1.25", "1.5", "2.0", "3.0")
+    val RATE_OPTIONS = listOf("0.75", "1.0", "1.25", "1.5", "2.0", "3.0")
+    private val VALID_RATES = RATE_OPTIONS
 
     var playbackRateLabel by mutableStateOf("1.0")
         private set

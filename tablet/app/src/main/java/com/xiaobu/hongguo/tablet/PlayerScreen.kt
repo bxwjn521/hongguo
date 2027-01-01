@@ -54,6 +54,8 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -121,6 +123,7 @@ import coil.compose.AsyncImage
 import com.hongguotv.core.AppCommentPages
 import com.hongguotv.core.Detail
 import com.hongguotv.core.RelatedWork
+import com.hongguotv.core.RelatedResult
 import com.hongguotv.core.Series
 import com.hongguotv.core.formatCount
 import com.hongguotv.core.TimedComments
@@ -152,6 +155,18 @@ fun PlayerScreen(
     LaunchedEffect(Unit) {
         player.playContext = PlayContext.PLAYER
         player.homeUpcomingProvider = null
+    }
+    var upcomingCardBusy by remember { mutableStateOf(false) }
+    var upcomingCardError by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(player.upcomingNextSeason?.series?.id) {
+        upcomingCardBusy = false
+        upcomingCardError = null
+        val card = player.upcomingNextSeason ?: return@LaunchedEffect
+        delay(10000)
+        if (!upcomingCardBusy && player.upcomingNextSeason?.series?.id == card.series.id) {
+            // 时限内无操作：自动越过弹窗中间层，直接进入下一部第一集
+            player.advancePastUpcomingNextSeason()
+        }
     }
     var collapsed by remember { mutableStateOf(false) }
     var landscapeHidden by remember { mutableStateOf(false) }
@@ -197,7 +212,7 @@ fun PlayerScreen(
     var popupDanmakuRect by remember { mutableStateOf<Rect?>(null) }
     var popupWidth by remember { mutableIntStateOf(0) }
     var popupHeight by remember { mutableIntStateOf(0) }
-    var landscapeRelated by remember { mutableStateOf<List<RelatedWork>?>(null) }
+    var landscapeRelated by remember { mutableStateOf<RelatedResult?>(null) }
     var landscapeRelatedLoading by remember { mutableStateOf(false) }
     var landscapeRelatedError by remember { mutableStateOf<String?>(null) }
     fun exitLandscape() {
@@ -283,7 +298,7 @@ fun PlayerScreen(
         landscapeRelated = null
         landscapeRelatedLoading = true
         landscapeRelatedError = null
-        val result = withContext(Dispatchers.IO) { runCatching { player.repository.related(s.id) } }
+        val result = withContext(Dispatchers.IO) { runCatching { player.repository.relatedInfo(s.id) } }
         result.onSuccess { landscapeRelated = it }
             .onFailure { landscapeRelatedError = it.message ?: "相关剧集加载失败" }
         landscapeRelatedLoading = false
@@ -665,17 +680,27 @@ fun PlayerScreen(
         ) {
         val d = detail
         if (d != null && d.episodes.isNotEmpty()) {
-            val pagerState = rememberPagerState(
-                initialPage = player.currentEpisodeIndex.coerceIn(0, d.episodes.lastIndex),
-                pageCount = { d.episodes.size }
-            )
-            LaunchedEffect(player.currentEpisodeIndex, d.episodes.size) {
+            // Pager 按剧集隔离：切到上一部/下一部时以目标集为初始页，避免旧剧页码触发错误切回第一集
+            val pagerSeriesId = d.series.id
+            val pagerState = key(pagerSeriesId) {
+                rememberPagerState(
+                    initialPage = player.currentEpisodeIndex.coerceIn(0, d.episodes.lastIndex),
+                    pageCount = { d.episodes.size }
+                )
+            }
+            var pagerProgrammaticSync by remember(pagerSeriesId, pagerState) { mutableStateOf(false) }
+            LaunchedEffect(player.currentEpisodeIndex, d.episodes.size, pagerState) {
                 val target = player.currentEpisodeIndex.coerceIn(0, (d.episodes.size - 1).coerceAtLeast(0))
                 if (pagerState.currentPage != target && !pagerState.isScrollInProgress) {
-                    pagerState.scrollToPage(target)
+                    pagerProgrammaticSync = true
+                    try {
+                        pagerState.scrollToPage(target)
+                    } finally {
+                        pagerProgrammaticSync = false
+                    }
                 }
             }
-            LaunchedEffect(d.episodes.size, pagerState) {
+            LaunchedEffect(pagerSeriesId, d.episodes.size, pagerState) {
                 // 只有松手且翻页停稳后才切集，拖动过程中继续播放当前视频
                 snapshotFlow {
                     Triple(
@@ -684,9 +709,11 @@ fun PlayerScreen(
                         episodeSwipeDragging
                     )
                 }.collect { (page, scrolling, swipeDragging) ->
-                    if (scrolling || swipeDragging) return@collect
+                    if (scrolling || swipeDragging || pagerProgrammaticSync) return@collect
                     val dNow = player.currentDetail ?: return@collect
                     val sNow = player.currentSeries ?: return@collect
+                    // 忽略旧剧 Pager 的延迟页码事件，避免刚切到上一部又被切回第一集
+                    if (sNow.id != pagerSeriesId || dNow.series.id != pagerSeriesId) return@collect
                     if (page in dNow.episodes.indices && page != player.currentEpisodeIndex) {
                         player.play(sNow, dNow, page, 0L, true)
                     }
@@ -715,7 +742,7 @@ fun PlayerScreen(
             }
             // 覆盖整个画布区域（含画面外空白）的统一切集手势：短距离/快滑即可触发，松手后才切集。
             // 横屏锁定状态下禁用上下滑切集，只能靠自动连播推进。
-            if (panel == PlayerPanel.NONE && d.episodes.size > 1 && !(landscapeMode && locked)) {
+            if (panel == PlayerPanel.NONE && !(landscapeMode && locked)) {
                 val swipeThresholdPx = minOf(videoDispH * 0.10f, with(LocalDensity.current) { 72.dp.toPx() })
                 Box(
                     modifier = Modifier
@@ -748,8 +775,9 @@ fun PlayerScreen(
                                     }
                                     if (dragging) {
                                         if (dy != 0f) {
-                                            val consumed = pagerState.dispatchRawDelta(-dy)
-                                            total += consumed
+                                            pagerState.dispatchRawDelta(-dy)
+                                            // 累加原始手势位移，避免翻到首/末页后 pager 不消费导致边缘滑动无法识别
+                                            total += -dy
                                             velocity = dy / dt * 1000f
                                             lastY = change.position.y
                                             lastTime = now
@@ -767,13 +795,23 @@ fun PlayerScreen(
                                             (scrollVelocity <= -350f && total < 0f) -> -1
                                         else -> 0
                                     }
-                                    val target = (startPage + direction)
-                                        .coerceIn(0, d.episodes.lastIndex)
-                                    scope.launch {
-                                        try {
-                                            pagerState.animateScrollToPage(target)
-                                        } finally {
-                                            episodeSwipeDragging = false
+                                    if (direction == -1 && startPage == 0) {
+                                        // 第一部往回滑：返回上一部的最后一集
+                                        episodeSwipeDragging = false
+                                        scope.launch { player.playPreviousSeriesLastEpisode() }
+                                    } else if (direction == 1 && startPage >= d.episodes.lastIndex) {
+                                        // 最后一集向前滑：与自动连播相同逻辑，进入下一季或列表下一部的第一集
+                                        episodeSwipeDragging = false
+                                        scope.launch { player.playNextAfterLastEpisode() }
+                                    } else {
+                                        val target = (startPage + direction)
+                                            .coerceIn(0, d.episodes.lastIndex)
+                                        scope.launch {
+                                            try {
+                                                pagerState.animateScrollToPage(target)
+                                            } finally {
+                                                episodeSwipeDragging = false
+                                            }
                                         }
                                     }
                                 }
@@ -1756,7 +1794,7 @@ fun PlayerScreen(
         if (landscapeMode && !landscapeHidden) {
             if (panel == PlayerPanel.RELATED) {
                 LandscapeRelatedSidebar(
-                    works = landscapeRelated,
+                    info = landscapeRelated,
                     loading = landscapeRelatedLoading,
                     error = landscapeRelatedError,
                     currentSeries = player.currentSeries,
@@ -1772,7 +1810,7 @@ fun PlayerScreen(
                                     }
                                 if (detail != null && detail.episodes.isNotEmpty()) {
                                     player.rememberDetail(target, detail)
-                                    player.setPlayQueue({ emptyList() }, target.id)
+                                    player.useRecommendQueue("")
                                     player.playContext = PlayContext.PLAYER
                                     kotlinx.coroutines.withTimeoutOrNull(2000L) { AccountManager.refreshCloudHistory() }
                                     val hist = LocalStore.historyFor(target.id)
@@ -1935,6 +1973,174 @@ fun PlayerScreen(
                     .width(with(od) { barWidth.toDp() })
                     .zIndex(6f)
             )
+        }
+        val popupSwipeThresholdPx = with(LocalDensity.current) { 56.dp.toPx() }
+        player.upcomingNextSeason?.let { card ->
+            var cardBounds by remember(card.series.id) { mutableStateOf<Rect?>(null) }
+            var overlayBounds by remember(card.series.id) { mutableStateOf<Rect?>(null) }
+            BackHandler {
+                if (!upcomingCardBusy) {
+                    player.dismissUpcomingNextSeason()
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0xB8000000))
+                    .onGloballyPositioned { overlayBounds = it.boundsInRoot() }
+                    .pointerInput(card.series.id, upcomingCardBusy, popupSwipeThresholdPx) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            var dragging = false
+                            var totalY = 0f
+                            var lastY = down.position.y
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                val dy = change.position.y - lastY
+                                lastY = change.position.y
+                                if (!dragging && kotlin.math.abs(change.position.y - down.position.y) > viewConfiguration.touchSlop) {
+                                    dragging = true
+                                }
+                                if (dragging) {
+                                    totalY += dy
+                                    change.consume()
+                                }
+                                if (!change.pressed) {
+                                    // 弹窗作为当前部最后一集与下一部之间的中间层：
+                                    // 上滑进入下一部，下滑返回当前部最后一集；点外部关闭。
+                                    val rect = cardBounds
+                                    val rootX = (overlayBounds?.left ?: 0f) + down.position.x
+                                    val rootY = (overlayBounds?.top ?: 0f) + down.position.y
+                                    val insideCard = rect != null &&
+                                        rootX >= rect.left && rootX <= rect.right &&
+                                        rootY >= rect.top && rootY <= rect.bottom
+                                    if (dragging) {
+                                        if (kotlin.math.abs(totalY) >= popupSwipeThresholdPx && !upcomingCardBusy) {
+                                            if (totalY < 0f) {
+                                                scope.launch { player.advancePastUpcomingNextSeason() }
+                                            } else {
+                                                player.returnToCurrentLastEpisodeFromUpcoming()
+                                            }
+                                        }
+                                    } else if (!insideCard && !upcomingCardBusy) {
+                                        player.dismissUpcomingNextSeason()
+                                    }
+                                    break
+                                }
+                            }
+                        }
+                    }
+                    .zIndex(20f),
+                contentAlignment = Alignment.Center
+            ) {
+                Row(
+                    modifier = Modifier
+                        .padding(horizontal = 24.dp)
+                        .widthIn(max = 480.dp)
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(Color(0xFF171A22))
+                        .border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(20.dp))
+                        .onGloballyPositioned { cardBounds = it.boundsInRoot() }
+                        .pointerInput(Unit) { detectTapGestures { } }
+                        .padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    AsyncImage(
+                        model = card.series.cover,
+                        contentDescription = card.series.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .width(94.dp)
+                            .aspectRatio(3f / 4f)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color(0xFF12141A))
+                    )
+                    Spacer(Modifier.width(14.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("下一季预告", color = Color(0xFFFFB3C0), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            card.series.title,
+                            color = Color.White,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (card.seasonLabel.isNotBlank()) {
+                            Spacer(Modifier.height(4.dp))
+                            Text(card.seasonLabel, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            if (card.publishAt > 0L) {
+                                "预计 ${com.hongguotv.core.formatExpectedOnlineDate(card.publishAt)} 上线"
+                            } else {
+                                "上线时间待定"
+                            },
+                            color = Color.White.copy(alpha = 0.86f),
+                            fontSize = 13.sp
+                        )
+                        if (card.reservedCountText.isNotBlank()) {
+                            Spacer(Modifier.height(2.dp))
+                            Text(card.reservedCountText, color = Color(0xFFB9C0D0), fontSize = 12.sp)
+                        }
+                        if (!upcomingCardError.isNullOrBlank()) {
+                            Spacer(Modifier.height(4.dp))
+                            Text(upcomingCardError.orEmpty(), color = Color(0xFFFF98A9), fontSize = 12.sp)
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        val reserved = LocalStore.isReserved(card.series.id)
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(38.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (reserved) Color(0x33FFFFFF) else Accent)
+                                .clickable(enabled = !upcomingCardBusy) {
+                                    if (upcomingCardBusy) return@clickable
+                                    upcomingCardBusy = true
+                                    upcomingCardError = null
+                                    if (reserved) {
+                                        AccountManager.cancelReservation(card.series, "", false) { ok, err ->
+                                            upcomingCardBusy = false
+                                            if (ok) {
+                                                LocalStore.removeReservation(card.series.id)
+                                            } else {
+                                                upcomingCardError = err ?: "取消预约失败，请稍后重试"
+                                            }
+                                        }
+                                    } else {
+                                        AccountManager.reserveReservation(card.series) { ok, err ->
+                                            upcomingCardBusy = false
+                                            if (ok) {
+                                                if (!LocalStore.isReserved(card.series.id)) {
+                                                    LocalStore.toggleReservation(card.series)
+                                                }
+                                            } else {
+                                                upcomingCardError = err ?: "预约失败，请稍后重试"
+                                            }
+                                        }
+                                    }
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                when {
+                                    upcomingCardBusy -> "处理中…"
+                                    reserved -> "已预约（再点取消）"
+                                    else -> "预约下一季"
+                                },
+                                color = Color.White,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -2278,7 +2484,7 @@ private fun PanelContent(
     val panelScope = rememberCoroutineScope()
     var commentTotal by remember { mutableStateOf(0L) }
     var descExpanded by remember(player.currentSeries?.id, panel) { mutableStateOf(false) }
-    var relatedWorks by remember(player.currentSeries?.id) { mutableStateOf<List<RelatedWork>?>(null) }
+    var relatedWorks by remember(player.currentSeries?.id) { mutableStateOf<RelatedResult?>(null) }
     var relatedLoading by remember(player.currentSeries?.id) { mutableStateOf(false) }
     var relatedError by remember(player.currentSeries?.id) { mutableStateOf<String?>(null) }
     var relatedOpening by remember { mutableStateOf(false) }
@@ -2289,7 +2495,7 @@ private fun PanelContent(
         if (relatedWorks != null || relatedLoading) return@LaunchedEffect
         relatedLoading = true
         relatedError = null
-        val result = withContext(Dispatchers.IO) { runCatching { player.repository.related(s.id) } }
+        val result = withContext(Dispatchers.IO) { runCatching { player.repository.relatedInfo(s.id) } }
         result.onSuccess { relatedWorks = it }
             .onFailure { relatedError = it.message ?: "相关剧集加载失败" }
         relatedLoading = false
@@ -2397,7 +2603,16 @@ private fun PanelContent(
                         }
                     }
                     Spacer(Modifier.height(12.dp))
+                    val episodeGridState = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
+                    LaunchedEffect(detail.series.id, detail.episodes.size, player.currentEpisodeIndex) {
+                        if (detail.episodes.isEmpty()) return@LaunchedEffect
+                        val idx = player.currentEpisodeIndex.coerceIn(0, detail.episodes.lastIndex)
+                        val row = idx / 6
+                        val targetRow = (row - 2).coerceAtLeast(0)
+                        episodeGridState.scrollToItem((targetRow * 6).coerceAtMost(detail.episodes.lastIndex))
+                    }
                     LazyVerticalGrid(
+                        state = episodeGridState,
                         columns = GridCells.Fixed(6),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -2522,10 +2737,20 @@ private fun PanelContent(
                 }
             }
             PlayerPanel.RELATED -> {
-                val works = relatedWorks
+                val info = relatedWorks
+                val works = info?.rows
                 val currentSeries = player.currentSeries
-                val displayWorks = remember(works, currentSeries?.id, currentSeries?.title) {
-                    buildRelatedDisplayWorks(currentSeries, works)
+                val displayWorks = remember(info, currentSeries?.id, currentSeries?.title) {
+                    buildRelatedDisplayWorks(
+                        currentSeries,
+                        works,
+                        info?.currentSeasonIndex ?: 0,
+                        info?.currentSeasonLabel.orEmpty(),
+                    )
+                }
+                val relatedGridState = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
+                val showRelatedBackTop by remember {
+                    androidx.compose.runtime.derivedStateOf { relatedGridState.firstVisibleItemIndex >= 10 }
                 }
                 when {
                     displayWorks.isEmpty() && relatedLoading -> Box(
@@ -2538,7 +2763,9 @@ private fun PanelContent(
                     ) {
                         Text(relatedError ?: "暂无相关剧集", color = TextSub, fontSize = 13.sp)
                     }
-                    else -> LazyVerticalGrid(
+                    else -> Box(Modifier.fillMaxWidth()) {
+                    LazyVerticalGrid(
+                        state = relatedGridState,
                         columns = GridCells.Fixed(3),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -2555,8 +2782,18 @@ private fun PanelContent(
                                         if (relatedOpening) return@clickable
                                         if (work.upcoming) {
                                             val was = LocalStore.isReserved(target.id)
-                                            LocalStore.toggleReservation(target)
-                                            AccountManager.onReserve(target, !was)
+                                            if (was) {
+                                                AccountManager.cancelReservation(target) { ok, err ->
+                                                    if (ok) {
+                                                        LocalStore.removeReservation(target.id)
+                                                    } else {
+                                                        Toast.makeText(context, err ?: "取消预约失败，请稍后重试", Toast.LENGTH_SHORT).show()
+                                                    }
+                                                }
+                                            } else {
+                                                LocalStore.toggleReservation(target)
+                                                AccountManager.onReserve(target, true)
+                                            }
                                             return@clickable
                                         }
                                         if (isCurrent) {
@@ -2573,7 +2810,7 @@ private fun PanelContent(
                                             if (detail != null && detail.episodes.isNotEmpty()) {
                                                 player.rememberDetail(target, detail)
                                                 // 手动选择相关剧集后按单剧处理，播完不自动顺着相关剧集/同IP连播
-                                                player.setPlayQueue({ emptyList() }, target.id)
+                                                player.useRecommendQueue("")
                                                 player.playContext = PlayContext.PLAYER
                                                 kotlinx.coroutines.withTimeoutOrNull(2000L) { AccountManager.refreshCloudHistory() }
                                                 val hist = LocalStore.historyFor(target.id)
@@ -2698,6 +2935,14 @@ private fun PanelContent(
                             }
                         }
                     }
+                    BackToTopFloatingButton(
+                        visible = showRelatedBackTop,
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(8.dp),
+                        onClick = { panelScope.launch { relatedGridState.animateScrollToItem(0) } }
+                    )
+                    }
                 }
             }
             PlayerPanel.COMMENTS -> {
@@ -2730,28 +2975,17 @@ private fun chineseNumToInt(raw: String): Int? {
 }
 
 private fun relatedSeasonNumber(work: RelatedWork, isCurrent: Boolean): Int? {
-    if (isCurrent) {
-        val match = Regex("第\\s*([0-9零〇一二两三四五六七八九十百]+)\\s*季").find(work.series.title)
-            ?: return 1
-        return chineseNumToInt(match.groupValues[1]) ?: 1
-    }
-    val raw = work.rawTag.trim()
-    if (raw.contains("同IP", ignoreCase = true)) return null
-    val tagged = Regex("^第\\s*([0-9零〇一二两三四五六七八九十百]+)\\s*季$").find(work.season.trim())
-        ?.let { chineseNumToInt(it.groupValues[1]) }
-    val indexed = work.seasonIndex.takeIf { it > 0 }
-    if (tagged != null && indexed != null && tagged != indexed) return null
-    return tagged ?: indexed
+    // 季号只认接口字段解析出的 isSameSeries/seasonIndex，不再从剧名猜
+    if (!isCurrent && !work.isSameSeries) return null
+    return work.seasonIndex.takeIf { it > 0 }
 }
 
 private fun relatedSeasonLabel(work: RelatedWork, title: String, isCurrent: Boolean): String {
-    if (isCurrent) {
-        val match = Regex("第\\s*([0-9零〇一二两三四五六七八九十百]+)\\s*季").find(title) ?: return ""
-        val num = chineseNumToInt(match.groupValues[1])
-        return if (num != null) "第${num}季" else match.value
-    }
-    if (work.rawTag.trim().contains("同IP", ignoreCase = true)) return ""
-    val num = relatedSeasonNumber(work, false) ?: return ""
+    if (!isCurrent && !work.isSameSeries && work.groupKey.isBlank()) return ""
+    val raw = work.season.trim()
+    if (Regex("^第\\s*[0-9零〇一二两三四五六七八九十百]+\\s*季$").matches(raw)) return raw
+    if (isCurrent && raw.isNotBlank() && !raw.contains("同IP")) return raw
+    val num = work.seasonIndex.takeIf { it > 0 } ?: return ""
     return "第${num}季"
 }
 
@@ -2981,22 +3215,39 @@ private fun LandscapePopupCard(
 }
 
 
-private fun buildRelatedDisplayWorks(currentSeries: Series?, works: List<RelatedWork>?): List<RelatedWork> {
-    val current = currentSeries?.let { RelatedWork(it, "", false) }
-    val all = buildList {
-        if (current != null) add(current)
-        works.orEmpty().forEach { item ->
-            if (item.series.id != current?.series?.id) add(item)
-        }
+private fun buildRelatedDisplayWorks(
+    currentSeries: Series?,
+    works: List<RelatedWork>?,
+    currentSeasonIndex: Int,
+    currentSeasonLabel: String,
+): List<RelatedWork> {
+    val currentLabel = currentSeasonLabel.ifBlank {
+        if (currentSeasonIndex > 0) "第${currentSeasonIndex}季" else ""
     }
-    // 同一部剧的不同季（含当前播放项）排在最前，按季数从大到小；同IP等相关作品排在其后
-    val seasonRows = all.mapNotNull { item ->
-        val isCurrent = current != null && item.series.id == current.series.id
-        relatedSeasonNumber(item, isCurrent)?.let { season -> item to season }
+    val current = currentSeries?.let {
+        RelatedWork(
+            it,
+            currentLabel,
+            false,
+            currentSeasonIndex,
+            "",
+            "",
+            isSameSeries = currentSeasonIndex > 0 || currentLabel.isNotBlank(),
+        )
     }
-    val sameSeries = seasonRows.sortedByDescending { it.second }.map { it.first }
-    val sameIds = sameSeries.mapTo(mutableSetOf()) { it.series.id }
-    return sameSeries + all.filter { it.series.id !in sameIds }
+    val others = works.orEmpty().filter { it.series.id != current?.series?.id }
+    // 同一部剧的不同季（含当前播放项）按接口季号升序排在最前；同IP等相关作品保持接口顺序排后
+    val marked = buildList {
+        if (current != null && current.isSameSeries) add(current)
+        others.filter { it.isSameSeries }.forEach { add(it) }
+    }.sortedBy { it.seasonIndex.takeIf { n -> n > 0 } ?: Int.MAX_VALUE }
+    val markedIds = marked.mapTo(mutableSetOf()) { it.series.id }
+    val unknownCurrent = current?.takeIf { it.series.id !in markedIds }
+    return buildList {
+        if (unknownCurrent != null) add(unknownCurrent)
+        addAll(marked)
+        others.filter { it.series.id !in markedIds }.forEach { add(it) }
+    }
 }
 
 private val landscapeSidebarShape = RoundedCornerShape(18.dp)
@@ -3037,7 +3288,7 @@ private fun LandscapeSidebarHeader(title: String) {
 
 @Composable
 private fun LandscapeRelatedSidebar(
-    works: List<RelatedWork>?,
+    info: RelatedResult?,
     loading: Boolean,
     error: String?,
     currentSeries: Series?,
@@ -3045,8 +3296,15 @@ private fun LandscapeRelatedSidebar(
     modifier: Modifier = Modifier,
     onOpen: (RelatedWork) -> Unit
 ) {
-    val displayWorks = remember(works, currentSeries?.id, currentSeries?.title) {
-        buildRelatedDisplayWorks(currentSeries, works)
+    val context = LocalContext.current
+    val works = info?.rows
+    val displayWorks = remember(info, currentSeries?.id, currentSeries?.title) {
+        buildRelatedDisplayWorks(
+            currentSeries,
+            works,
+            info?.currentSeasonIndex ?: 0,
+            info?.currentSeasonLabel.orEmpty(),
+        )
     }
     Column(modifier = modifier.landscapeSidebar(end = false)) {
         LandscapeSidebarHeader("相关剧集")
@@ -3087,8 +3345,18 @@ private fun LandscapeRelatedSidebar(
                             .clickable(enabled = !isCurrent) {
                                 if (work.upcoming) {
                                     val was = LocalStore.isReserved(target.id)
-                                    LocalStore.toggleReservation(target)
-                                    AccountManager.onReserve(target, !was)
+                                    if (was) {
+                                        AccountManager.cancelReservation(target) { ok, err ->
+                                            if (ok) {
+                                                LocalStore.removeReservation(target.id)
+                                            } else {
+                                                Toast.makeText(context, err ?: "取消预约失败，请稍后重试", Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
+                                    } else {
+                                        LocalStore.toggleReservation(target)
+                                        AccountManager.onReserve(target, true)
+                                    }
                                 } else {
                                     onOpen(work)
                                 }
@@ -3263,7 +3531,16 @@ private fun LandscapeEpisodesSidebar(
                 }
             }
             Spacer(Modifier.height(10.dp))
+            val landscapeEpisodeGridState = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
+            LaunchedEffect(detail.series.id, detail.episodes.size, player.currentEpisodeIndex) {
+                if (detail.episodes.isEmpty()) return@LaunchedEffect
+                val idx = player.currentEpisodeIndex.coerceIn(0, detail.episodes.lastIndex)
+                val row = idx / 5
+                val targetRow = (row - 3).coerceAtLeast(0)
+                landscapeEpisodeGridState.scrollToItem((targetRow * 5).coerceAtMost(detail.episodes.lastIndex))
+            }
             LazyVerticalGrid(
+                state = landscapeEpisodeGridState,
                 columns = GridCells.Fixed(5),
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 12.dp, end = 12.dp, bottom = 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),

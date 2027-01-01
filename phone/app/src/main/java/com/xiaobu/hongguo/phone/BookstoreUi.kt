@@ -1600,31 +1600,11 @@ fun TomatoBookstoreScreen(onOpenHongguoSeries: (String, String, String) -> Unit 
                             item(span = { GridItemSpan(2) }) { Spacer(Modifier.height(76.dp)) }
                         }
                         }
-                        if (showBackTop) {
-                            Box(
-                                Modifier.align(Alignment.BottomEnd).padding(end = 18.dp, bottom = 84.dp).size(44.dp)
-                                    .clip(CircleShape).background(BookstoreAccent)
-                                    .border(1.dp, Color(0x40FFFFFF), CircleShape)
-                                    .clickable { scope.launch { gridState.scrollToItem(0) } },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Canvas(Modifier.size(22.dp)) {
-                                    val w = size.width
-                                    val h = size.height
-                                    val stroke = 2.2.dp.toPx()
-                                    val color = Color.White
-                                    // 回到顶部：底部横线 + 向上箭头
-                                    drawLine(color, Offset(w * 0.28f, h * 0.84f), Offset(w * 0.72f, h * 0.84f), stroke, cap = StrokeCap.Round)
-                                    drawLine(color, Offset(w * 0.50f, h * 0.74f), Offset(w * 0.50f, h * 0.28f), stroke, cap = StrokeCap.Round)
-                                    val head = Path().apply {
-                                        moveTo(w * 0.26f, h * 0.50f)
-                                        lineTo(w * 0.50f, h * 0.26f)
-                                        lineTo(w * 0.74f, h * 0.50f)
-                                    }
-                                    drawPath(head, color, style = Stroke(stroke, cap = StrokeCap.Round, join = StrokeJoin.Round))
-                                }
-                            }
-                        }
+                        BackToTopFloatingButton(
+                            visible = showBackTop,
+                            modifier = Modifier.align(Alignment.BottomEnd).padding(end = 18.dp, bottom = 84.dp),
+                            onClick = { scope.launch { gridState.scrollToItem(0) } }
+                        )
                     }
                 }
             }
