@@ -13,12 +13,16 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -469,14 +473,17 @@ fun AppUpdateDialog(initialUpdate: UpdateInfo? = null, onDismiss: () -> Unit) {
     }
 
     Dialog(onDismissRequest = { if (state !is UpdateUiState.Downloading) onDismiss() }) {
-        Column(
-            modifier = Modifier
-                .width(560.dp)
-                .clip(RoundedCornerShape(22.dp))
-                .background(CardBg)
-                .border(1.dp, BorderColor, RoundedCornerShape(22.dp))
-                .padding(28.dp)
-        ) {
+        BoxWithConstraints {
+            val cardMaxHeight = maxHeight * 0.86f
+            Column(
+                modifier = Modifier
+                    .width(560.dp)
+                    .heightIn(max = cardMaxHeight)
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(CardBg)
+                    .border(1.dp, BorderColor, RoundedCornerShape(22.dp))
+                    .padding(28.dp)
+            ) {
             Text("检查更新", color = TextMain, fontSize = 24.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(16.dp))
             when (val s = state) {
@@ -503,7 +510,13 @@ fun AppUpdateDialog(initialUpdate: UpdateInfo? = null, onDismiss: () -> Unit) {
                     Text("发现新版本 v${s.info.versionName}", color = TextMain, fontSize = 20.sp, fontWeight = FontWeight.Bold)
                     if (s.info.notes.isNotBlank()) {
                         Spacer(Modifier.height(10.dp))
-                        Text(s.info.notes.take(600), color = TextSub, fontSize = 15.sp, lineHeight = 22.sp)
+                        Box(
+                            modifier = Modifier
+                                .weight(1f, fill = false)
+                                .verticalScroll(rememberScrollState())
+                        ) {
+                            Text(s.info.notes.take(600), color = TextSub, fontSize = 15.sp, lineHeight = 22.sp)
+                        }
                     }
                     Spacer(Modifier.height(22.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
@@ -551,6 +564,7 @@ fun AppUpdateDialog(initialUpdate: UpdateInfo? = null, onDismiss: () -> Unit) {
                     }
                 }
             }
+        }
         }
     }
 }

@@ -196,9 +196,10 @@ fun SearchScreen(
     var resultFirstFocused by remember { mutableStateOf(false) }
 
     val inputFocus = remember { FocusRequester() }
+    val phoneInputFocus = remember { FocusRequester() }
     val resultFirstFocus = remember { FocusRequester() }
-    // 26 个字母 + 手机输入 + 清空，共 4×7
-    val letterFocus = remember { List(REMOTE_LETTERS.length + 2) { FocusRequester() } }
+    // 26 个字母 + 清空（最后一排占两格）
+    val letterFocus = remember { List(REMOTE_LETTERS.length + 1) { FocusRequester() } }
     val digitFocus = remember { List(10) { FocusRequester() } }
     val middleFocus = remember { mutableMapOf<String, FocusRequester>() }
     val middleListState = rememberLazyListState()
@@ -283,6 +284,22 @@ fun SearchScreen(
             }
             else -> false
         }
+    }
+
+    fun clearDirection(key: Key): Boolean = when (key) {
+        Key.DirectionLeft -> {
+            focusLetter(REMOTE_LETTERS.length - 1)
+            true
+        }
+        Key.DirectionRight -> {
+            focusMiddleOrResult()
+            true
+        }
+        Key.DirectionUp -> {
+            focusLetter(REMOTE_LETTERS.length - 4)
+            true
+        }
+        else -> false
     }
 
     fun digitDirection(digit: Int, key: Key): Boolean {
@@ -459,7 +476,7 @@ fun SearchScreen(
             val submittedAtClose = submitted
             delay(200)
             if (submitted == submittedAtClose) {
-                runCatching { letterFocus[REMOTE_LETTERS.length].requestFocus() }
+                runCatching { phoneInputFocus.requestFocus() }
             }
         }
     }
@@ -594,6 +611,7 @@ fun SearchScreen(
                     singleLine = true,
                     modifier = Modifier
                         .fillMaxWidth()
+                        .height(56.dp)
                         .focusRequester(inputFocus)
                         .onFocusChanged {
                             if (!it.isFocused && imeMode) {
@@ -606,7 +624,7 @@ fun SearchScreen(
                             when (event.key) {
                                 Key.DirectionUp -> true
                                 Key.DirectionDown -> {
-                                    focusLetter(0)
+                                    runCatching { phoneInputFocus.requestFocus() }
                                     true
                                 }
                                 Key.DirectionLeft -> true
@@ -640,6 +658,38 @@ fun SearchScreen(
                         focusedPlaceholderColor = TextDim,
                         unfocusedPlaceholderColor = TextDim
                     )
+                )
+                RemoteActionButton(
+                    label = "手机输入",
+                    focusRequester = phoneInputFocus,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(56.dp),
+                    fontSize = 16,
+                    horizontalPadding = 8,
+                    verticalPadding = 6,
+                    onClick = {
+                        hideIme()
+                        showPhoneInput = true
+                    },
+                    onDirection = { key ->
+                        when (key) {
+                            Key.DirectionUp -> {
+                                focusInput()
+                                true
+                            }
+                            Key.DirectionDown -> {
+                                focusLetter(0)
+                                true
+                            }
+                            Key.DirectionRight -> {
+                                focusMiddleOrResult()
+                                true
+                            }
+                            Key.DirectionLeft -> true
+                            else -> false
+                        }
+                    }
                 )
                 Row(
                     modifier = Modifier
@@ -694,9 +744,9 @@ fun SearchScreen(
                                     .weight(1f),
                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                for (col in 0 until 4) {
-                                    val index = row * 4 + col
-                                    if (index < REMOTE_LETTERS.length) {
+                                if (row < 6) {
+                                    for (col in 0 until 4) {
+                                        val index = row * 4 + col
                                         val char = REMOTE_LETTERS[index]
                                         RemoteActionButton(
                                             label = char.toString(),
@@ -715,29 +765,36 @@ fun SearchScreen(
                                             onClick = { insertText(char.lowercaseChar().toString()) },
                                             onDirection = { key -> letterDirection(index, key) }
                                         )
-                                    } else {
-                                        val isPhone = index == REMOTE_LETTERS.length
+                                    }
+                                } else {
+                                    for (col in 0 until 2) {
+                                        val index = row * 4 + col
+                                        val char = REMOTE_LETTERS[index]
                                         RemoteActionButton(
-                                            label = if (isPhone) "手机输入" else "清空",
+                                            label = char.toString(),
                                             focusRequester = letterFocus[index],
                                             modifier = Modifier
                                                 .weight(1f)
                                                 .fillMaxHeight(),
-                                            fontSize = 10,
-                                            maxLines = 2,
-                                            horizontalPadding = 1,
+                                            fontSize = 15,
+                                            horizontalPadding = 2,
                                             verticalPadding = 2,
-                                            onClick = {
-                                                if (isPhone) {
-                                                    hideIme()
-                                                    showPhoneInput = true
-                                                } else {
-                                                    clearInput()
-                                                }
-                                            },
+                                            onClick = { insertText(char.lowercaseChar().toString()) },
                                             onDirection = { key -> letterDirection(index, key) }
                                         )
                                     }
+                                    RemoteActionButton(
+                                        label = "清空",
+                                        focusRequester = letterFocus[REMOTE_LETTERS.length],
+                                        modifier = Modifier
+                                            .weight(2f)
+                                            .fillMaxHeight(),
+                                        fontSize = 16,
+                                        horizontalPadding = 6,
+                                        verticalPadding = 2,
+                                        onClick = { clearInput() },
+                                        onDirection = { key -> clearDirection(key) }
+                                    )
                                 }
                             }
                         }
