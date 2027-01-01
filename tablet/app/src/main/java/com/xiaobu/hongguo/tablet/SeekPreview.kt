@@ -23,6 +23,7 @@ import java.net.URL
 
 /** 对齐官包 FullScreenSeekPreviewView：读取 video_ref.big_thumbs 雪碧图并按网格裁切单帧。 */
 internal object SeekPreviewLoader {
+    private const val MAX_CACHE_BYTES = 100L * 1024 * 1024
     private val sheetCache = object : LruCache<String, Bitmap>(2) {}
     private val cellCache = object : LruCache<String, Bitmap>(32) {}
     private val lock = Any()
@@ -34,8 +35,30 @@ internal object SeekPreviewLoader {
     }
 
     fun prefetch(context: Context, thumbs: VideoThumbs) {
+        pruneCache(context)
         for (url in thumbs.imgUrls.take(12)) {
             runCatching { sheetFile(context, url) }
+        }
+    }
+
+    fun pruneCache(context: Context) {
+        synchronized(lock) { pruneLocked(context) }
+    }
+
+    private fun pruneLocked(context: Context, keep: File? = null) {
+        val dir = File(context.cacheDir, "seek_thumbs")
+        if (!dir.isDirectory) return
+        val files =
+            dir.listFiles()
+                ?.filter { it.isFile && (it.name.endsWith(".img") || it.name.endsWith(".tmp")) }
+                ?.sortedBy { it.lastModified() }
+                ?: return
+        var total = files.sumOf { it.length() }
+        for (file in files) {
+            if (total <= MAX_CACHE_BYTES) break
+            if (file == keep) continue
+            val size = file.length()
+            if (file.delete()) total -= size
         }
     }
 
@@ -88,6 +111,7 @@ internal object SeekPreviewLoader {
                     temp.copyTo(target, overwrite = true)
                     temp.delete()
                 }
+                pruneLocked(context, keep = target)
             } finally {
                 conn.disconnect()
             }

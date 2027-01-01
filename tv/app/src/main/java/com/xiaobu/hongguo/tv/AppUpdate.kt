@@ -250,12 +250,20 @@ object AppUpdateManager {
         }
     }
 
+    fun cleanupUpdateApks(context: Context) {
+        runCatching {
+            val dir = File(context.filesDir, "updates")
+            if (dir.isDirectory) dir.listFiles()?.forEach { it.deleteRecursively() }
+        }
+    }
+
     suspend fun downloadApk(
         context: Context,
         info: UpdateInfo,
         onProgress: suspend (Int) -> Unit
     ): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
+            cleanupUpdateApks(context)
             val dir = File(context.filesDir, "updates").apply { mkdirs() }
             val safeVersion = info.versionName.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "latest" }
             val target = File(dir, "hongguo-tv-$safeVersion.apk")

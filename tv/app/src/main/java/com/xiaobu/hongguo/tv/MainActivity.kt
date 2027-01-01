@@ -128,6 +128,7 @@ private fun AppRoot() {
                     resumePlaybackOnForeground = shouldResume
                 }
                 Lifecycle.Event.ON_RESUME -> {
+                    appScope.launch(kotlinx.coroutines.Dispatchers.IO) { runCatching { AppUpdateManager.cleanupUpdateApks(context) } }
                     if (resumePlaybackOnForeground) {
                         resumePlaybackOnForeground = false
                         runCatching {

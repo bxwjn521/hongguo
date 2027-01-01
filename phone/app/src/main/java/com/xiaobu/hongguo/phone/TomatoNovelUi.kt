@@ -39,6 +39,9 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -112,6 +115,8 @@ import androidx.compose.ui.zIndex
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.draw.clipToBounds
 import android.graphics.Typeface
 import android.graphics.Paint
 import android.text.TextPaint
@@ -770,6 +775,7 @@ private data class NovelReaderSettings(
     val theme: Int = 0,
     val brightness: Float = 1f,
     val paging: Int = 1,
+    val pageTurnAnim: Boolean = true,
 )
 
 private data class AdaptationPlayTarget(
@@ -799,6 +805,7 @@ private fun loadNovelReaderSettings(context: Context): NovelReaderSettings {
         theme = p.getInt("theme", 0).coerceIn(0, 4),
         brightness = p.getFloat("brightness", 1f).coerceIn(0.35f, 1f),
         paging = 1,
+        pageTurnAnim = p.getBoolean("pageTurnAnim", true),
     )
 }
 
@@ -813,6 +820,7 @@ private fun saveNovelReaderSettings(context: Context, s: NovelReaderSettings) {
         .putInt("theme", s.theme)
         .putFloat("brightness", s.brightness)
         .putInt("paging", s.paging)
+        .putBoolean("pageTurnAnim", s.pageTurnAnim)
         .apply()
 }
 
@@ -1014,6 +1022,60 @@ private fun ReaderParagraphItem(
             )
         },
     )
+}
+
+@Composable
+private fun ReaderPagedPageContent(
+    chunks: List<ReaderPageChunk>,
+    hasInlineChapterTitle: Boolean,
+    fontSize: Int,
+    lineFactor: Float,
+    typeface: Typeface?,
+    textColor: Color,
+    dimColor: Color,
+    paragraphGap: Int,
+    paraCounts: Map<Int, Int>,
+    onTap: (Float, Float) -> Unit,
+    onOpenComments: (Int) -> Unit,
+    onSelectionChanged: (Int, String) -> Unit,
+    onSelectionBounds: (android.graphics.RectF?) -> Unit,
+    clearSelectionTick: Int,
+    modifier: Modifier = Modifier,
+) {
+    Column(modifier = modifier) {
+        chunks.forEach { chunk ->
+            val idx = chunk.idx
+            val paragraph = chunk.text
+            if (idx == 0 && hasInlineChapterTitle && !chunk.continued) {
+                Text(
+                    paragraph,
+                    color = textColor,
+                    fontSize = 22.sp,
+                    fontWeight = FontWeight.Bold,
+                    lineHeight = 32.sp,
+                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 14.dp),
+                )
+            } else {
+                ReaderParagraphItem(
+                    index = idx,
+                    text = paragraph,
+                    alreadyIndented = true,
+                    fontSize = fontSize,
+                    lineFactor = lineFactor,
+                    typeface = typeface,
+                    textColor = textColor,
+                    dimColor = dimColor,
+                    paragraphGap = if (chunk.isLast) paragraphGap else 0,
+                    commentCount = if (chunk.isLast) paraCounts[idx] ?: 0 else 0,
+                    onTap = onTap,
+                    onOpenComments = { onOpenComments(idx) },
+                    onSelectionChanged = { selected -> onSelectionChanged(idx, selected) },
+                    onSelectionBounds = onSelectionBounds,
+                    clearSelectionTick = clearSelectionTick,
+                )
+            }
+        }
+    }
 }
 
 @Composable
@@ -1267,6 +1329,9 @@ fun NovelReaderDialog(
     var viewportW by remember { mutableIntStateOf(0) }
     var viewportH by remember { mutableIntStateOf(0) }
     var flipPage by remember { mutableIntStateOf(0) }
+    var pageTurnTarget by remember { mutableStateOf<Int?>(null) }
+    var pageTurnDir by remember { mutableIntStateOf(0) }
+    val pageTurnProgress = remember { Animatable(0f) }
     var reversedCatalog by remember { mutableStateOf(false) }
     var seekChapter by remember { mutableFloatStateOf(chapterIndex.toFloat()) }
 
@@ -1634,6 +1699,11 @@ fun NovelReaderDialog(
     }
 
     LaunchedEffect(settings.paging) { flipPage = 0 }
+    LaunchedEffect(chapterIndex, content, settings.paging, settings.pageTurnAnim) {
+        pageTurnTarget = null
+        pageTurnDir = 0
+        pageTurnProgress.snapTo(0f)
+    }
     LaunchedEffect(chapterIndex, directory?.chapters?.size) {
         seekChapter = chapterIndex.toFloat()
     }
@@ -1846,25 +1916,53 @@ fun NovelReaderDialog(
             }
         }
     }
-    val handleReaderTap: (Float, Float) -> Unit = { rawX, rawY ->
+    fun startPageTurn(targetPage: Int, direction: Int) {
+        if (pageTurnTarget != null || targetPage !in pages.indices || targetPage == currentPage) return
+        if (!settings.pageTurnAnim) {
+            flipPage = targetPage
+            return
+        }
+        pageTurnDir = direction
+        pageTurnTarget = targetPage
+        scope.launch {
+            pageTurnProgress.snapTo(0f)
+            pageTurnProgress.animateTo(1f, tween(durationMillis = 280, easing = FastOutSlowInEasing))
+            if (pageTurnTarget == targetPage) {
+                flipPage = targetPage
+                pageTurnTarget = null
+                pageTurnDir = 0
+                pageTurnProgress.snapTo(0f)
+            }
+        }
+    }
+    val handleReaderTap: (Float, Float) -> Unit = tap@{ rawX, rawY ->
+        if (pageTurnTarget != null) return@tap
         val dm = context.resources.displayMetrics
-        val w = dm.widthPixels.coerceAtLeast(1)
-        val h = dm.heightPixels.coerceAtLeast(1)
-        val third = h / 3f
+        val rootW = readerRootWidth.takeIf { it > 0 } ?: dm.widthPixels.coerceAtLeast(1)
+        val rootH = readerRootHeight.takeIf { it > 0 } ?: dm.heightPixels.coerceAtLeast(1)
+        val localX = rawX - (if (readerRootWidth > 0) readerRootWindowX else 0f)
+        val localY = rawY - (if (readerRootHeight > 0) readerRootWindowY else 0f)
+        val horizontal = settings.paging == 1
+        // 番茄原包横向翻页：左 1/3 上一页，中 1/3 菜单，右 1/3 下一页；
+        // 上下翻页模式：上 30% 上一页，30%~65% 菜单，下 35% 下一页。
+        val leftEdge = if (horizontal) rootW / 3f else rootH * 0.30f
+        val rightEdge = if (horizontal) rootW * 2f / 3f else rootH * 0.65f
+        val tapPos = if (horizontal) localX else localY
+        val inMiddle = tapPos >= leftEdge && tapPos < rightEdge
         if (menuVisible) {
             // 菜单显示时：点击菜单外任意区域都收起菜单（不翻页）。
             menuVisible = false
             showSettings = false
             showCatalog = false
             showAdaptation = false
-        } else if (rawY in third..(third * 2f)) {
-            // 唤出菜单仍仅限中间区域。
+        } else if (inMiddle) {
+            // 唤出菜单：横向模式下为整页宽度中间 1/3。
             menuVisible = true
             showSettings = false
             showCatalog = false
             showAdaptation = false
         } else if (content != null && !loadingContent) {
-            val goNext = rawX >= w / 2f
+            val goNext = tapPos >= rightEdge
             showSettings = false
             showCatalog = false
             showAdaptation = false
@@ -1875,13 +1973,13 @@ fun NovelReaderDialog(
             if (settings.paging == 1) {
                 if (pages.isNotEmpty() && pages.any { it.isNotEmpty() }) {
                     if (goNext) {
-                        if (currentPage < pages.size - 1) flipPage = currentPage + 1
+                        if (currentPage < pages.size - 1) startPageTurn(currentPage + 1, 1)
                         else if (chapterIndex < totalChapters - 1) {
                             pendingChapterEntryLast = false
                             chapterIndex++
                         }
                     } else {
-                        if (currentPage > 0) flipPage = currentPage - 1
+                        if (currentPage > 0) startPageTurn(currentPage - 1, -1)
                         else if (chapterIndex > 0) {
                             pendingChapterEntryLast = true
                             chapterIndex--
@@ -2119,75 +2217,106 @@ fun NovelReaderDialog(
                                     content != null -> {
                                         val text = content!!
                                         if (settings.paging == 1) {
-                                            Column(
-                                                modifier =
-                                                    Modifier
-                                                        .fillMaxSize()
-                                                        .padding(horizontal = 22.dp)
-                                                        .padding(top = 6.dp, bottom = 4.dp)
-                                                        .pointerInput(settings.paging, currentPage, pages.size, chapterIndex, dir.chapters.size, selectionParagraphIndex, menuVisible) {
-                                                            var dragTotal = 0f
-                                                            detectHorizontalDragGestures(
-                                                                onDragStart = { dragTotal = 0f },
-                                                                onHorizontalDrag = { change, amount ->
-                                                                    change.consume()
-                                                                    dragTotal += amount
-                                                                },
-                                                                onDragEnd = {
-                                                                    val threshold = 56.dp.toPx()
-                                                                    if (selectionParagraphIndex != null || menuVisible || content == null || loadingContent) {
+                                            val turningPage = pageTurnTarget
+                                            val baseRenderPage =
+                                                if (turningPage != null && pageTurnDir < 0) turningPage else currentPage
+                                            val overlayRenderPage =
+                                                when {
+                                                    turningPage == null -> null
+                                                    pageTurnDir > 0 -> turningPage
+                                                    else -> currentPage
+                                                }
+                                            Box(Modifier.fillMaxSize().clipToBounds()) {
+                                                ReaderPagedPageContent(
+                                                    chunks = pages.getOrNull(baseRenderPage).orEmpty(),
+                                                    hasInlineChapterTitle = hasInlineChapterTitle,
+                                                    fontSize = settings.fontSize,
+                                                    lineFactor = lineFactor,
+                                                    typeface = paragraphTypeface,
+                                                    textColor = themeText,
+                                                    dimColor = themeDim,
+                                                    paragraphGap = paragraphGap,
+                                                    paraCounts = paraCounts,
+                                                    onTap = handleReaderTap,
+                                                    onOpenComments = { idx ->
+                                                        paraCommentIndex = idx
+                                                        paraCommentText = ""
+                                                        paraCommentError = null
+                                                        menuVisible = false
+                                                    },
+                                                    onSelectionChanged = { idx, selected ->
+                                                        if (selected.isNotEmpty()) {
+                                                            selectionParagraphIndex = idx
+                                                            selectionText = selected
+                                                        } else if (selectionParagraphIndex == idx) {
+                                                            selectionParagraphIndex = null
+                                                            selectionText = ""
+                                                            selectionBounds = null
+                                                        }
+                                                    },
+                                                    onSelectionBounds = { rect -> if (rect != null) selectionBounds = rect },
+                                                    clearSelectionTick = selectionClearTick,
+                                                    modifier =
+                                                        Modifier
+                                                            .fillMaxSize()
+                                                            .padding(horizontal = 22.dp)
+                                                            .padding(top = 6.dp, bottom = 4.dp)
+                                                            .pointerInput(settings.paging, currentPage, pages.size, chapterIndex, dir.chapters.size, selectionParagraphIndex, menuVisible, pageTurnTarget) {
+                                                                var dragTotal = 0f
+                                                                detectHorizontalDragGestures(
+                                                                    onDragStart = { dragTotal = 0f },
+                                                                    onHorizontalDrag = { change, amount ->
+                                                                        change.consume()
+                                                                        dragTotal += amount
+                                                                    },
+                                                                    onDragEnd = {
+                                                                        val threshold = 56.dp.toPx()
+                                                                        if (selectionParagraphIndex != null || menuVisible || content == null || loadingContent || pageTurnTarget != null) {
+                                                                            dragTotal = 0f
+                                                                        } else if (dragTotal <= -threshold) {
+                                                                            if (currentPage < pages.size - 1) startPageTurn(currentPage + 1, 1)
+                                                                            else if (chapterIndex < dir.chapters.size - 1) {
+                                                                                pendingChapterEntryLast = false
+                                                                                chapterIndex++
+                                                                            }
+                                                                        } else if (dragTotal >= threshold) {
+                                                                            if (currentPage > 0) startPageTurn(currentPage - 1, -1)
+                                                                            else if (chapterIndex > 0) {
+                                                                                pendingChapterEntryLast = true
+                                                                                chapterIndex--
+                                                                            }
+                                                                        }
                                                                         dragTotal = 0f
-                                                                    } else if (dragTotal <= -threshold) {
-                                                                        if (currentPage < pages.size - 1) flipPage = currentPage + 1
-                                                                        else if (chapterIndex < dir.chapters.size - 1) {
-                                                                            pendingChapterEntryLast = false
-                                                                            chapterIndex++
-                                                                        }
-                                                                    } else if (dragTotal >= threshold) {
-                                                                        if (currentPage > 0) flipPage = currentPage - 1
-                                                                        else if (chapterIndex > 0) {
-                                                                            pendingChapterEntryLast = true
-                                                                            chapterIndex--
-                                                                        }
-                                                                    }
-                                                                    dragTotal = 0f
-                                                                },
-                                                                onDragCancel = { dragTotal = 0f },
-                                                            )
-                                                        },
-                                            ) {
-                                                pages.getOrNull(currentPage).orEmpty().forEach { chunk ->
-                                                    val idx = chunk.idx
-                                                    val paragraph = chunk.text
-                                                    if (idx == 0 && hasInlineChapterTitle && !chunk.continued) {
-                                                        Text(
-                                                            paragraph,
-                                                            color = themeText,
-                                                            fontSize = 22.sp,
-                                                            fontWeight = FontWeight.Bold,
-                                                            lineHeight = 32.sp,
-                                                            modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 14.dp),
-                                                        )
-                                                    } else {
-                                                    ReaderParagraphItem(
-                                                        index = idx,
-                                                        text = paragraph,
-                                                        alreadyIndented = true,
+                                                                    },
+                                                                    onDragCancel = { dragTotal = 0f },
+                                                                )
+                                                            },
+                                                )
+                                                if (overlayRenderPage != null) {
+                                                    val progress = pageTurnProgress.value
+                                                    val widthPx = viewportW.coerceAtLeast(1).toFloat()
+                                                    // 覆盖翻页：下一页从右侧滑入盖住当前页；上一页时当前页向右滑出露出上一页。
+                                                    val offsetX =
+                                                        if (pageTurnDir > 0) (1f - progress) * widthPx
+                                                        else progress * widthPx
+                                                    ReaderPagedPageContent(
+                                                        chunks = pages.getOrNull(overlayRenderPage).orEmpty(),
+                                                        hasInlineChapterTitle = hasInlineChapterTitle,
                                                         fontSize = settings.fontSize,
                                                         lineFactor = lineFactor,
                                                         typeface = paragraphTypeface,
                                                         textColor = themeText,
                                                         dimColor = themeDim,
-                                                        paragraphGap = if (chunk.isLast) paragraphGap else 0,
-                                                        commentCount = if (chunk.isLast) paraCounts[idx] ?: 0 else 0,
+                                                        paragraphGap = paragraphGap,
+                                                        paraCounts = paraCounts,
                                                         onTap = handleReaderTap,
-                                                        onOpenComments = {
+                                                        onOpenComments = { idx ->
                                                             paraCommentIndex = idx
                                                             paraCommentText = ""
                                                             paraCommentError = null
                                                             menuVisible = false
                                                         },
-                                                        onSelectionChanged = { selected ->
+                                                        onSelectionChanged = { idx, selected ->
                                                             if (selected.isNotEmpty()) {
                                                                 selectionParagraphIndex = idx
                                                                 selectionText = selected
@@ -2199,11 +2328,17 @@ fun NovelReaderDialog(
                                                         },
                                                         onSelectionBounds = { rect -> if (rect != null) selectionBounds = rect },
                                                         clearSelectionTick = selectionClearTick,
+                                                        modifier =
+                                                            Modifier
+                                                                .fillMaxSize()
+                                                                .zIndex(1f)
+                                                                .graphicsLayer { translationX = offsetX }
+                                                                .background(themeBg)
+                                                                .padding(horizontal = 22.dp)
+                                                                .padding(top = 6.dp, bottom = 4.dp),
                                                     )
-                                                    }
                                                 }
                                             }
-
                                         } else {
                                             LazyColumn(
                                                 state = listState,
@@ -2637,6 +2772,15 @@ fun NovelReaderDialog(
                         }
                         ReaderStepRow("段距", settings.paraLevel, 1..6, themeText, themeDim) {
                             updateSettings(settings.copy(paraLevel = it))
+                        }
+                        ReaderSegmentedRow(
+                            label = "翻页",
+                            options = listOf("有动画", "无动画"),
+                            selected = if (settings.pageTurnAnim) 0 else 1,
+                            textColor = themeText,
+                            dimColor = themeDim,
+                        ) { idx ->
+                            updateSettings(settings.copy(pageTurnAnim = idx == 0))
                         }
                         Row(Modifier.fillMaxWidth().padding(vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
                             Text("颜色", color = themeDim, fontSize = 13.sp, modifier = Modifier.width(46.dp))

@@ -110,6 +110,12 @@ function readPending() {
 function clearPending() {
   try { fs.unlinkSync(PENDING_FILE); } catch {}
 }
+function cleanupUpdateTemp() {
+  try { fs.rmSync(TMP_DIR, { recursive: true, force: true }); } catch {}
+}
+function cleanupUpdateBackup() {
+  try { fs.rmSync(BACKUP_DIR, { recursive: true, force: true }); } catch {}
+}
 function writePending(value) {
   writeJsonAtomic(PENDING_FILE, value);
 }
@@ -127,6 +133,8 @@ function markHealthyIfPending() {
     to_version: pending.to_version || getCurrentVersion(),
     finished_at: Date.now(),
   });
+  cleanupUpdateTemp();
+  cleanupUpdateBackup();
   return true;
 }
 function copyDirRecursive(src, dest) {
@@ -153,6 +161,8 @@ function rollbackFromPending(pending = readPending()) {
     fs.renameSync(next, target);
   }
   clearPending();
+  cleanupUpdateTemp();
+  cleanupUpdateBackup();
   return true;
 }
 function verifyEd25519(raw, signatureText, pubKeyHex = UPDATE_PUBKEY_HEX) {
@@ -446,6 +456,7 @@ function startUpdate() {
   if (readStatus().active || runningTask) throw Object.assign(new Error('已有更新任务正在进行'), { status: 409 });
   writeStatus({ state: 'checking', progress: 0, message: '正在检查更新...', error: '', from_version: getCurrentVersion(), to_version: '', started_at: Date.now(), finished_at: 0 });
   runningTask = Promise.resolve().then(runUpdate).catch(error => {
+    cleanupUpdateTemp();
     writeStatus({
       state: 'failed',
       active: false,

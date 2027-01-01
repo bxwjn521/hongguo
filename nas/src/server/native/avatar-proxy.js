@@ -12,6 +12,7 @@ const FFMPEG = process.env.HONGGUO_BVC2_FFMPEG || '/usr/bin/ffmpeg';
 const DATA_DIR = process.env.HONGGUO_DATA_DIR || path.join(__dirname, '../../../data');
 const CACHE_DIR = path.join(DATA_DIR, 'cache', 'avatars');
 const CACHE_MAX_FILES = 300;
+const CACHE_MAX_BYTES = 100 * 1024 * 1024;
 const TIMEOUT_MS = 8000;
 const inflight = new Map();
 
@@ -102,16 +103,22 @@ function pruneAvatarCache() {
       .map(name => {
         const full = path.join(CACHE_DIR, name);
         try {
-          return { full, mtime: fs.statSync(full).mtimeMs };
+          const stat = fs.statSync(full);
+          return { full, mtime: stat.mtimeMs, size: stat.size };
         } catch {
           return null;
         }
       })
       .filter(Boolean)
       .sort((a, b) => b.mtime - a.mtime);
-    for (const item of files.slice(CACHE_MAX_FILES)) {
+    let total = 0;
+    files.forEach((item, index) => {
+      if (index < CACHE_MAX_FILES && total + item.size <= CACHE_MAX_BYTES) {
+        total += item.size;
+        return;
+      }
       try { fs.unlinkSync(item.full); } catch {}
-    }
+    });
   } catch {}
 }
 

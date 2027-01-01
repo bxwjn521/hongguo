@@ -180,6 +180,7 @@ private fun PhoneApp(debugScreen: String? = null) {
                         resumeOnForeground = false
                         player.resumeFromBackground()
                     }
+                    scope.launch(Dispatchers.IO) { runCatching { AppUpdateManager.cleanupUpdateApks(context) } }
                     scope.launch {
                         kotlinx.coroutines.withTimeoutOrNull(2500L) { AccountManager.refreshCloudHistory() }
                     }
