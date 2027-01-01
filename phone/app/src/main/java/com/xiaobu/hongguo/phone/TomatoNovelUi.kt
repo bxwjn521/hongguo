@@ -1240,6 +1240,14 @@ fun NovelReaderDialog(
     val density = LocalDensity.current
     val repository = LocalContentRepository.current
     val player = LocalPhonePlayer.current
+    // 小说阅读页只允许竖屏，禁止在横屏状态下打开或旋转
+    val readerActivity = remember(context) { novelReaderActivity(context) }
+    DisposableEffect(readerActivity) {
+        runCatching {
+            readerActivity?.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        }
+        onDispose {}
+    }
 
     var settings by remember { mutableStateOf(loadNovelReaderSettings(context)) }
     val updateSettings: (NovelReaderSettings) -> Unit = { next ->
@@ -6533,3 +6541,11 @@ private data class ReaderPageChunk(
     val continued: Boolean,
     val isLast: Boolean,
 )
+
+
+private tailrec fun novelReaderActivity(context: Context?): android.app.Activity? = when (context) {
+    null -> null
+    is android.app.Activity -> context
+    is android.content.ContextWrapper -> novelReaderActivity(context.baseContext)
+    else -> null
+}

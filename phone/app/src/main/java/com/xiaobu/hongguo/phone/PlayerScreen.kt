@@ -373,6 +373,8 @@ fun PlayerScreen(
         }
     }
     fun openNovelFromPlayer() {
+        // 横屏模式下点击原著：先退回竖屏，小说详情/阅读页仅支持竖屏
+        if (rotateMode != 0) exitLandscape()
         if (TomatoAccountManager.signedIn) {
             val book = novelBook
             if (book != null) {
