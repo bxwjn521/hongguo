@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "updatedAt": "2027-01-01T05:29:04Z",
+  "updatedAt": "2027-01-01T05:29:06Z",
   "platforms": {
     "tv": {
       "label": "TV端",
@@ -26,14 +26,14 @@
     },
     "tablet": {
       "label": "平板端",
-      "version": "0.1.15",
-      "versionCode": 16,
-      "tag": "tablet-v0.1.15",
-      "apkName": "Hongguo-Tablet-v0.1.15.apk",
-      "apkUrl": "https://github.com/bxwjn521/hongguo/releases/download/tablet-v0.1.15/Hongguo-Tablet-v0.1.15.apk",
-      "sha256": "49c1177073cf03ea66d520f41eec4b2b78a4275ec32c629e3792dc0343603909",
-      "notes": "红果 平板端 v0.1.15 更新内容：\n1. 从后台返回前台时自动触发一次更新检测，发现新版本时提示更新。",
-      "publishedAt": "2027-01-01T04:18:45Z"
+      "version": "0.1.16",
+      "versionCode": 17,
+      "tag": "tablet-v0.1.16",
+      "apkName": "Hongguo-Tablet-v0.1.16.apk",
+      "apkUrl": "https://github.com/bxwjn521/hongguo/releases/download/tablet-v0.1.16/Hongguo-Tablet-v0.1.16.apk",
+      "sha256": "b5d83074123be410124ccabd122063372fb09a31dc55cfc8a923b9be11b11a6a",
+      "notes": "红果 平板端 v0.1.16 更新内容：\n1. 首页顶部新增「预约」标签，展示当前账号全部已上线预约短剧；未登录提示请先登录，无数据提示暂时没有已上线。\n2. 已上线预约剧播完最后一集后自动取消预约并移除，不弹提示；取消失败时保留条目并在后台重试。\n3. 预约列表支持展示未上线剧的预计上线日期（亮黄色）。\n4. 预约界面不再自动刷新，支持上滑刷新（列表顶部下拉同样可刷新）手动更新预约列表。\n5. 顶部标签切换时暂停当前视频并保存进度，切回继续播放，不再重新加载；启动后后台预加载各标签数据，切换更流畅。\n6. 修复预约标签无法切回推荐。",
+      "publishedAt": "2027-01-01T05:29:06Z"
     }
   }
 }
