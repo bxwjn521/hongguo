@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "updatedAt": "2027-01-01T14:20:24Z",
+  "updatedAt": "2027-01-01T14:20:26Z",
   "platforms": {
     "tv": {
       "label": "TV端",
@@ -26,14 +26,14 @@
     },
     "tablet": {
       "label": "平板端",
-      "version": "0.1.21",
-      "versionCode": 22,
-      "tag": "tablet-v0.1.21",
-      "apkName": "Hongguo-Tablet-v0.1.21.apk",
-      "apkUrl": "https://github.com/bxwjn521/hongguo/releases/download/tablet-v0.1.21/Hongguo-Tablet-v0.1.21.apk",
-      "sha256": "3b6d11d81817770feeec6b3f04c209fb2fb3b4d124d33ff01288459c8841ac19",
-      "notes": "红果 平板端 v0.1.21 更新内容：\n1. 首页无限流（真人/AI/推荐）持久化队列、当前剧、播放位置与官方续刷游标，重新打开从上次位置继续，不再从头开始；并记住上次停留的首页标签。\n2. 修复评论数量误显示：服务端 total 包含隐藏/过滤评论时，无任何可见评论按无评论处理。\n3. 无评论时文案统一显示“无评论”。\n4. 无评论时评论面板底部仍保留输入框及右侧图片、表情、发表功能，可正常发表评论。\n5. 版本号升级发布。",
-      "publishedAt": "2027-01-01T13:52:31Z"
+      "version": "0.1.22",
+      "versionCode": 23,
+      "tag": "tablet-v0.1.22",
+      "apkName": "Hongguo-Tablet-v0.1.22.apk",
+      "apkUrl": "https://github.com/bxwjn521/hongguo/releases/download/tablet-v0.1.22/Hongguo-Tablet-v0.1.22.apk",
+      "sha256": "c9bf2590f346e25cf7aa1ae4f42a47df44917dcff9ae763c3a516ebd273d053a",
+      "notes": "红果 平板端 v0.1.22 更新内容：\n1. 已看完的剧再次点进时重播最后一集，不再直接进入下一部流程；最后一集未看完仍从上次进度续播。\n2. 首页推荐流（真人/AI/推荐）播放进度记录仅保留 10 分钟，超时删除并重新加载；其他播放进度与历史逻辑不变。\n3. 版本号升级发布。",
+      "publishedAt": "2027-01-01T14:20:26Z"
     }
   }
 }
