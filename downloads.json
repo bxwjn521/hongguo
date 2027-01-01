@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "updatedAt": "2027-01-01T04:18:43Z",
+  "updatedAt": "2027-01-01T04:18:45Z",
   "platforms": {
     "tv": {
       "label": "TV端",
@@ -26,14 +26,14 @@
     },
     "tablet": {
       "label": "平板端",
-      "version": "0.1.14",
-      "versionCode": 15,
-      "tag": "tablet-v0.1.14",
-      "apkName": "Hongguo-Tablet-v0.1.14.apk",
-      "apkUrl": "https://github.com/bxwjn521/hongguo/releases/download/tablet-v0.1.14/Hongguo-Tablet-v0.1.14.apk",
-      "sha256": "40e80d30a27753e008526c15dd4b11aaad475cacd5a719db6d8814d2537f3e49",
-      "notes": "红果 平板端 v0.1.14 更新内容：\n1. 修复登录、退出或切换账号后推荐流未立即按新账号刷新的问题，三个推荐流会自动按新账号重新加载。",
-      "publishedAt": "2027-01-01T04:04:21Z"
+      "version": "0.1.15",
+      "versionCode": 16,
+      "tag": "tablet-v0.1.15",
+      "apkName": "Hongguo-Tablet-v0.1.15.apk",
+      "apkUrl": "https://github.com/bxwjn521/hongguo/releases/download/tablet-v0.1.15/Hongguo-Tablet-v0.1.15.apk",
+      "sha256": "49c1177073cf03ea66d520f41eec4b2b78a4275ec32c629e3792dc0343603909",
+      "notes": "红果 平板端 v0.1.15 更新内容：\n1. 从后台返回前台时自动触发一次更新检测，发现新版本时提示更新。",
+      "publishedAt": "2027-01-01T04:18:45Z"
     }
   }
 }
