@@ -636,6 +636,7 @@ class PhonePlayer(
             this.positionMs = targetPos
             durationMs = 0L
             active.setMediaItem(androidx.media3.common.MediaItem.fromUri(Uri.fromFile(localFile)), targetPos)
+            active.volume = 1f
             active.prepare()
             active.setPlaybackSpeed(playbackRate)
             active.playWhenReady = autoPlay
@@ -649,10 +650,15 @@ class PhonePlayer(
         ) {
             val preparedStart = standbyPosition
             val oldActive = active
-            // 旧页滑出期间保留最后一帧：暂停并解绑 surface（TextureView 保留最后一帧），
-            // 然后立即释放旧播放器，保证同时最多两个 ExoPlayer，也不会把下一部视频的尺寸事件传给旧页
-            runCatching { oldActive.pause() }
+            // 取消上一集尚未完成的异步加载，避免旧 openJob 完成后覆盖当前预准备播放器
+            generation++
+            openJob?.cancel()
+            openJob = null
+            // 旧页滑出期间保留最后一帧：先静音再暂停并解绑 surface，然后立即释放旧播放器，
+            // 保证同时最多两个 ExoPlayer，也不会出现旧播放器音频残留/双声音
+            runCatching { oldActive.volume = 0f }
             oldActive.playWhenReady = false
+            runCatching { oldActive.pause() }
             runCatching { oldActive.stop() }
             runCatching { oldActive.clearMediaItems() }
             runCatching { oldActive.clearVideoSurface() }
@@ -690,6 +696,7 @@ class PhonePlayer(
             this.positionMs = targetPos
             durationMs = 0L
             currentQuality = opened?.rendition?.quality?.let { "${it}P" } ?: currentQuality
+            active.volume = 1f
             active.setPlaybackSpeed(playbackRate)
             if (targetPos > 0L && kotlin.math.abs(targetPos - preparedStart) > 1500L) {
                 runCatching { active.seekTo(targetPos) }
@@ -755,6 +762,8 @@ class PhonePlayer(
                             .build()
                     )
                 active.setMediaSource(mediaSource, pendingPosition)
+                active.volume = 1f
+                active.playWhenReady = false
                 active.prepare()
                 active.setPlaybackSpeed(playbackRate)
                 active.playWhenReady = pendingAutoPlay
@@ -779,6 +788,9 @@ class PhonePlayer(
 
     private fun stopStandbyMedia() {
         val p = standby ?: return
+        runCatching { p.volume = 0f }
+        p.playWhenReady = false
+        runCatching { p.pause() }
         runCatching { p.stop() }
         runCatching { p.clearMediaItems() }
         standbyOpened?.close()
@@ -968,6 +980,10 @@ class PhonePlayer(
                     standby = it
                 }
                 streamAspectOf(openedStream)?.let { LastVideoAspect.put(p, it.first, it.second) }
+                // 预准备播放器只做准备，不出声：先静音并关闭自动播放，避免多个播放器同时输出音频
+                runCatching { p.volume = 0f }
+                p.playWhenReady = false
+                runCatching { p.pause() }
                 runCatching { p.stop() }
                 runCatching { p.clearMediaItems() }
                 val mediaSource = playbackSourceFactory { VideoDataSource(openedStream.video) }
@@ -980,6 +996,7 @@ class PhonePlayer(
                     )
                 p.setMediaSource(mediaSource, targetStart.coerceAtLeast(0L))
                 p.setPlaybackSpeed(playbackRate)
+                p.playWhenReady = false
                 p.prepare()
                 p.playWhenReady = false
                 standbyOpened = openedStream
