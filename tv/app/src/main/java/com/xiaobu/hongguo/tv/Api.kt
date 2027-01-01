@@ -237,6 +237,7 @@ object ApiClient {
         var lastPage: Int = 0
         var lastResult: CoreCatalogPage? = null
         var feed: RecommendationFeed? = null
+        var accountKey: String = ""
     }
     private val feedLock = Any()
     private val feedSlots = mutableMapOf<String, TvFeedSlot>()
@@ -261,6 +262,14 @@ object ApiClient {
     fun setAccountNickname(nickname: String) {
         accountNickname = nickname.trim()
     }
+
+    /** 登录、退出或切换账号后，丢弃旧的推荐流游标与账号会话。 */
+    fun resetFeeds() {
+        synchronized(feedLock) { feedSlots.clear() }
+    }
+
+    private fun currentFeedAccountKey(): String =
+        TVAccountManager.currentCredentials()?.cookie.orEmpty()
 
     fun hasAccountToken(): Boolean = TVAccountManager.signedIn
 
@@ -824,6 +833,11 @@ object ApiClient {
         val safePage = page.coerceIn(1, 100)
         val slot = synchronized(feedLock) { feedSlots.getOrPut(category) { TvFeedSlot() } }
         synchronized(slot) {
+            val accountKey = currentFeedAccountKey()
+            if (slot.accountKey != accountKey) {
+                resetFeedSlot(slot)
+                slot.accountKey = accountKey
+            }
             if (safePage <= 1) {
                 resetFeedSlot(slot)
             } else if (slot.feed != null && safePage == slot.lastPage && slot.lastResult != null) {

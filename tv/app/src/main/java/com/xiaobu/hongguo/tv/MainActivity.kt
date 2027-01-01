@@ -264,9 +264,11 @@ private fun AppRoot() {
             onPosterPlayState = { info -> pendingPosterRestore = info },
             signedInAccount = account,
             onLoginSuccess = { _, info ->
+                ApiClient.resetFeeds()
                 account = info
             },
             onLogout = {
+                ApiClient.resetFeeds()
                 account = null
             },
             onEditServer = {

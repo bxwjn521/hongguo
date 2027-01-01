@@ -1597,6 +1597,7 @@ const app = createApp({
       accountSessions.value = [];
       notify('已登录红果账号');
       preloadAccountSyncData();
+      reloadFeedForAccountChange();
       return true;
     }
     async function restoreAccount() {
@@ -1854,6 +1855,7 @@ const app = createApp({
           account.value = null;
           clearLegacyStoredAccountToken();
           accountSessions.value = [];
+          reloadFeedForAccountChange();
           return;
         }
         if (res.ok && data?.success) accountSessions.value = Array.isArray(data.sessions) ? data.sessions : [];
@@ -2047,6 +2049,7 @@ const app = createApp({
       invalidateAccountHistoryCache();
       showAccountModal.value = false;
       showDeviceModal.value = false;
+      reloadFeedForAccountChange();
       notify('已清空本机登录信息');
     }
 
@@ -2093,7 +2096,7 @@ const app = createApp({
       favoriteCount.value = 0;
       likeTouched = false;
       favoriteTouched = false;
-      if (viewMode.value === 'catalog' && ['history', 'favorites', 'reservations'].includes(currentTab.value)) loadCatalog();
+      reloadFeedForAccountChange();
       notify('已清空本机登录信息');
     }
     function accountAvatarProxy(avatar) {
@@ -3440,6 +3443,17 @@ const app = createApp({
     }
 
     // ================= 自动播放流（AI / 真人） =================
+
+    function reloadFeedForAccountChange() {
+      if (AUTO_FLOW_TABS.includes(currentTab.value)) {
+        startAutoFlow(currentTab.value, { autoPlay: true });
+        return;
+      }
+      if (viewMode.value !== 'catalog') return;
+      if (['favorites', 'history', 'reservations'].includes(currentTab.value) || !submittedKeyword) {
+        loadCatalog();
+      }
+    }
 
     function resetFlowState() {
       flowGeneration++;

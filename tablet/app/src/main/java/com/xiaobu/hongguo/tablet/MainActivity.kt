@@ -141,6 +141,19 @@ private fun PhoneApp(debugScreen: String? = null) {
             FeedTab.entries.forEach { homeState.refresh(it) }
         }
     }
+    val accountKey = if (AccountManager.signedIn) {
+        AccountManager.currentCredentials()?.cookie.orEmpty().ifBlank { "signed" }
+    } else {
+        "guest"
+    }
+    var lastAccountKey by remember { mutableStateOf(accountKey) }
+    LaunchedEffect(accountKey) {
+        if (lastAccountKey != accountKey) {
+            lastAccountKey = accountKey
+            // 登录、退出或切换账号后，丢弃旧会话游标并按新账号重新加载三个推荐流。
+            FeedTab.entries.forEach { homeState.refresh(it) }
+        }
+    }
     val player = remember {
         PhonePlayer(
             context,

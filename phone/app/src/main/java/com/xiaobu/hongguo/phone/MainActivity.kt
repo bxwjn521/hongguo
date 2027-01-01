@@ -147,6 +147,35 @@ private fun PhoneApp(debugScreen: String? = null) {
             homeState.refresh(FeedTab.RECOMMEND)
         }
     }
+    val accountKey = if (AccountManager.signedIn) {
+        AccountManager.currentCredentials()?.cookie.orEmpty().ifBlank { "signed" }
+    } else {
+        "guest"
+    }
+    var lastAccountKey by remember { mutableStateOf(accountKey) }
+    LaunchedEffect(accountKey) {
+        if (lastAccountKey != accountKey) {
+            lastAccountKey = accountKey
+            // 登录、退出或切换账号后，丢弃旧会话游标并按新账号重新加载三个推荐流。
+            FeedTab.entries.forEach { homeState.refresh(it) }
+        }
+    }
+    val tomatoAccountKey = if (AppSettings.recommendSource == RecommendSource.TOMATO) {
+        if (TomatoAccountManager.signedIn) {
+            TomatoAccountManager.currentSession()?.cookie.orEmpty().ifBlank { "signed" }
+        } else {
+            "guest"
+        }
+    } else {
+        ""
+    }
+    var lastTomatoAccountKey by remember { mutableStateOf(tomatoAccountKey) }
+    LaunchedEffect(tomatoAccountKey) {
+        if (lastTomatoAccountKey != tomatoAccountKey) {
+            lastTomatoAccountKey = tomatoAccountKey
+            homeState.refresh(FeedTab.RECOMMEND)
+        }
+    }
     val player = remember {
         PhonePlayer(
             context,

@@ -52,6 +52,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -375,23 +376,25 @@ fun HomeScreen(
             modifier = Modifier.fillMaxSize()
         )
         if (isAutoTab) {
-            AutoFlowTabContent(
-                tab = tab,
-                modifier = Modifier.fillMaxSize(),
-                focusRequester = autoFlowFocusRequester,
-                exoPlayer = exoPlayer,
-                restoreSnapshot = initialRestore,
-                onRestoreConsumed = {
-                    initialRestore = null
-                    onRestoreConsumed()
-                },
-                onCanvasFocusChanged = { canvasFocused = it },
-                onOpenDetail = onOpenDetail,
-                onPlay = onCanvasPlay,
-                onRequestTopBarFocus = { focusCurrentTab() },
-                searchOpen = showSearch,
-                paused = !canvasVisible
-            )
+            key(signedInAccount?.id ?: "") {
+                AutoFlowTabContent(
+                    tab = tab,
+                    modifier = Modifier.fillMaxSize(),
+                    focusRequester = autoFlowFocusRequester,
+                    exoPlayer = exoPlayer,
+                    restoreSnapshot = initialRestore,
+                    onRestoreConsumed = {
+                        initialRestore = null
+                        onRestoreConsumed()
+                    },
+                    onCanvasFocusChanged = { canvasFocused = it },
+                    onOpenDetail = onOpenDetail,
+                    onPlay = onCanvasPlay,
+                    onRequestTopBarFocus = { focusCurrentTab() },
+                    searchOpen = showSearch,
+                    paused = !canvasVisible
+                )
+            }
         } else {
             Column(Modifier.fillMaxSize()) {
                 Spacer(Modifier.height(86.dp))

@@ -127,6 +127,7 @@ class FeedTabState {
     var loading by mutableStateOf(false)
     var loaded by mutableStateOf(false)
     var error by mutableStateOf<String?>(null)
+    internal var generation: Int = 0
 }
 
 class HomeFeedState(private val repository: ContentRepository) {
@@ -168,7 +169,9 @@ class HomeFeedState(private val repository: ContentRepository) {
 
     suspend fun refresh(tab: FeedTab) {
         val st = state(tab)
-        if (st.loading) return
+        // 账号切换或设置变化时，作废仍在途的旧请求并立即以新身份重新拉取。
+        st.generation++
+        st.loading = false
         st.cursor = RecommendationCursor()
         st.items.clear()
         st.pending.clear()
@@ -185,6 +188,7 @@ class HomeFeedState(private val repository: ContentRepository) {
         val st = state(tab)
         if (st.loading) return
         st.loading = true
+        val generation = st.generation
         st.error = null
         try {
             var attempts = 0
@@ -205,6 +209,7 @@ class HomeFeedState(private val repository: ContentRepository) {
                         playbackSession = PlaybackDeviceSession.shared,
                     ).page(st.nextPage)
                 }
+                if (generation != st.generation) return
                 page.trialHints.forEach { (sid, hint) -> hints[sid] = hint }
                 st.nextPage += 1
                 st.hasMore = page.hasMore && page.items.isNotEmpty()
@@ -223,6 +228,7 @@ class HomeFeedState(private val repository: ContentRepository) {
                     break
                 }
             }
+            if (generation != st.generation) return
             st.loaded = true
             if (st.items.isEmpty()) st.error = "推荐加载失败，请稍后重试"
             else {
@@ -237,6 +243,7 @@ class HomeFeedState(private val repository: ContentRepository) {
             }
         } catch (e: Exception) {
             if (e is kotlinx.coroutines.CancellationException) throw e
+            if (generation != st.generation) return
             val msg = e.message.orEmpty()
             if (msg.contains("推荐已刷新") || msg.contains("重新获取")) {
                 st.cursor = RecommendationCursor()
@@ -253,7 +260,7 @@ class HomeFeedState(private val repository: ContentRepository) {
             st.error = friendlyError(e)
             st.loaded = true
         } finally {
-            st.loading = false
+            if (generation == st.generation) st.loading = false
         }
     }
 
