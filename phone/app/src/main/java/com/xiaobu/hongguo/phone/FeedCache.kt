@@ -18,11 +18,13 @@ data class CachedFeed(
     val lastEpisodeIndex: Int = 0,
     val lastPositionMs: Long = 0L,
     val hasSession: Boolean = false,
+    val updatedAt: Long = 0L,
 )
 
 /** 首页推荐队列本地缓存：二次启动直接恢复队列/游标，首部可毫秒级起播。 */
 object FeedCache {
     private const val PREFS = "hongguo_phone_feed_cache_v1"
+    const val PROGRESS_TTL_MS = 10 * 60 * 1000L
     private var prefs: SharedPreferences? = null
     private var loaded = false
 
@@ -44,6 +46,7 @@ object FeedCache {
         lastEpisodeIndex: Int = 0,
         lastPositionMs: Long = 0L,
         hasSession: Boolean = false,
+        updatedAt: Long = System.currentTimeMillis(),
     ) {
         val p = prefs ?: return
         runCatching {
@@ -65,6 +68,7 @@ object FeedCache {
                 .put("lastEpisodeIndex", lastEpisodeIndex)
                 .put("lastPositionMs", lastPositionMs)
                 .put("hasSession", hasSession)
+                .put("updatedAt", updatedAt)
                 .put("hints", hintObj)
             p.edit().putString(key, obj.toString()).apply()
         }
@@ -78,6 +82,12 @@ object FeedCache {
         val raw = prefs?.getString(key, null) ?: return null
         return runCatching {
             val obj = JSONObject(raw)
+            val updatedAt = obj.optLong("updatedAt", 0L)
+            // 首页无限流（真人/AI/推荐）播放进度记录只保留 10 分钟，超时删除
+            if (updatedAt <= 0L || System.currentTimeMillis() - updatedAt > PROGRESS_TTL_MS) {
+                prefs?.edit()?.remove(key)?.apply()
+                return null
+            }
             val arr = obj.optJSONArray("items") ?: return null
             val items = mutableListOf<Series>()
             for (i in 0 until arr.length()) {
@@ -106,6 +116,7 @@ object FeedCache {
                 lastEpisodeIndex = obj.optInt("lastEpisodeIndex", 0),
                 lastPositionMs = obj.optLong("lastPositionMs", 0L),
                 hasSession = obj.optBoolean("hasSession", false),
+                updatedAt = updatedAt,
             )
         }.getOrNull()
     }

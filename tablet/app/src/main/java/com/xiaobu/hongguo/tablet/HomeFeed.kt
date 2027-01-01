@@ -147,6 +147,7 @@ class FeedTabState {
     var lastEpisodeIndex: Int = 0
     var lastPositionMs: Long = 0L
     var hasSession: Boolean = false
+    var updatedAt: Long = 0L
 }
 
 class HomeFeedState(private val repository: ContentRepository) {
@@ -178,8 +179,35 @@ class HomeFeedState(private val repository: ContentRepository) {
         st.lastEpisodeIndex = episodeIndex
         st.lastPositionMs = positionMs.coerceAtLeast(0L)
         st.hasSession = true
+        st.updatedAt = System.currentTimeMillis()
         playerTab = tab
         if (st.items.isNotEmpty()) saveCache(tab)
+    }
+
+    /** 首页无限流播放进度记录超过 10 分钟未更新则删除并重置该标签，下次重新加载。 */
+    fun expireIfStale(tab: FeedTab): Boolean {
+        val st = state(tab)
+        val updatedAt = st.updatedAt
+        if (updatedAt <= 0L || System.currentTimeMillis() - updatedAt <= FeedCache.PROGRESS_TTL_MS) return false
+        st.generation++
+        st.loading = false
+        st.cursor = RecommendationCursor()
+        st.items.clear()
+        st.pending.clear()
+        st.seenIds.clear()
+        st.nextPage = 1
+        st.hasMore = true
+        st.loaded = false
+        st.error = null
+        st.lastPage = 0
+        st.lastSeriesId = ""
+        st.lastEpisodeIndex = 0
+        st.lastPositionMs = 0L
+        st.hasSession = false
+        st.updatedAt = 0L
+        if (playerTab == tab) playerTab = null
+        FeedCache.clear(cacheKey(tab))
+        return true
     }
 
     fun savePlaybackSession(tab: FeedTab, player: PhonePlayer) {
@@ -204,6 +232,7 @@ class HomeFeedState(private val repository: ContentRepository) {
             st.lastEpisodeIndex = cached.lastEpisodeIndex
             st.lastPositionMs = cached.lastPositionMs
             st.hasSession = cached.hasSession && cached.lastSeriesId.isNotBlank()
+            st.updatedAt = cached.updatedAt
             val cursorRestored = cached.cursor.isNotBlank() && st.cursor.restore(cached.cursor, cached.nextPage)
             if (cursorRestored) {
                 st.nextPage = cached.nextPage.coerceAtLeast(1)
@@ -230,6 +259,8 @@ class HomeFeedState(private val repository: ContentRepository) {
         val end = minOf(st.items.size, start + maxItems)
         val savedItems = st.items.subList(start, end).toList()
         val savedLastPage = (currentIndex - start).coerceIn(0, (savedItems.size - 1).coerceAtLeast(0))
+        val now = System.currentTimeMillis()
+        st.updatedAt = now
         FeedCache.save(
             key = cacheKey(tab),
             items = savedItems,
@@ -242,6 +273,7 @@ class HomeFeedState(private val repository: ContentRepository) {
             lastEpisodeIndex = st.lastEpisodeIndex,
             lastPositionMs = st.lastPositionMs,
             hasSession = st.hasSession,
+            updatedAt = now,
         )
     }
 
@@ -263,6 +295,7 @@ class HomeFeedState(private val repository: ContentRepository) {
         st.lastEpisodeIndex = 0
         st.lastPositionMs = 0L
         st.hasSession = false
+        st.updatedAt = 0L
         if (playerTab == tab) playerTab = null
         FeedCache.clear(cacheKey(tab))
         loadNext(tab)
@@ -438,7 +471,10 @@ fun HomeFeedScreen(
     val commentCounts = remember { mutableStateMapOf<String, Long>() }
     val scope = rememberCoroutineScope()
     val st = homeState.state(tab)
-    LaunchedEffect(tab) { homeState.ensureLoaded(tab) }
+    LaunchedEffect(tab) {
+        homeState.expireIfStale(tab)
+        homeState.ensureLoaded(tab)
+    }
     // 启动后在后台并行预加载其余标签，切换到真人 / AI / 推荐时直接用已有数据，不阻塞首屏
     LaunchedEffect(Unit) {
         FeedTab.entries.forEach { item ->
@@ -686,7 +722,9 @@ fun HomeFeedScreen(
                     if (cached != null) {
                         val targetIdx = if (sessionMatch) st.lastEpisodeIndex else (hist?.episodeIndex ?: 0)
                         val idx = targetIdx.coerceIn(0, (cached.episodes.size - 1).coerceAtLeast(0))
-                        val pos = when {
+                        val lastIndex = cached.episodes.lastIndex
+                        val episodePos = LocalStore.episodeProgressMs(series.id, idx)
+                        val pos = if (idx == lastIndex) episodePos else when {
                             sessionMatch -> if (st.lastPositionMs > 0L) st.lastPositionMs else if (idx == (hist?.episodeIndex ?: -1)) hist?.positionMs ?: 0L else 0L
                             idx == (hist?.episodeIndex ?: -1) -> hist?.positionMs ?: 0L
                             else -> 0L
@@ -702,7 +740,7 @@ fun HomeFeedScreen(
                         if (canHintPlay && hint != null) {
                             player.rememberHint(series, hint.episodeId)
                             val placeholder = Detail(series, listOf(hint.episodeId))
-                            val pos = if (sessionMatch) (if (st.lastPositionMs > 0L) st.lastPositionMs else hist?.positionMs ?: 0L) else hist?.positionMs ?: 0L
+                            val pos = LocalStore.episodeProgressMs(series.id, 0)
                             homeState.updateSession(tab, series.id, 0, pos)
                             player.play(series, placeholder, 0, pos, autoPlay = true)
                             scope.launch {
@@ -716,7 +754,9 @@ fun HomeFeedScreen(
                             player.rememberDetail(series, detail)
                             val targetIdx = if (sessionMatch) st.lastEpisodeIndex else (hist?.episodeIndex ?: 0)
                             val idx = targetIdx.coerceIn(0, (detail.episodes.size - 1).coerceAtLeast(0))
-                            val pos = when {
+                            val lastIndex = detail.episodes.lastIndex
+                            val episodePos = LocalStore.episodeProgressMs(series.id, idx)
+                            val pos = if (idx == lastIndex) episodePos else when {
                                 sessionMatch -> if (st.lastPositionMs > 0L) st.lastPositionMs else if (idx == (hist?.episodeIndex ?: -1)) hist?.positionMs ?: 0L else 0L
                                 idx == (hist?.episodeIndex ?: -1) -> hist?.positionMs ?: 0L
                                 else -> 0L

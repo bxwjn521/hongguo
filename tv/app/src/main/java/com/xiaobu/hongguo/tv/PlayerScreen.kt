@@ -361,9 +361,18 @@ fun PlayerScreen(
         val ep = currentDetail.episodes.firstOrNull { it.index == currentEpisodeIndex } ?: return@LaunchedEffect
         val nextWatched = watchedIndexesState.value + currentEpisodeIndex
         watchedIndexesState.value = nextWatched
-        val savedPos = TvLocalStore.episodeProgressSec(currentDetail.seriesId, ep.index)
-            .takeIf { it > 0.0 }
-            ?: if (currentDetail.savedEpisodeIndex == ep.index) currentDetail.savedPositionSec else 0.0
+        val lastEpisodeIndex = currentDetail.episodes.maxOfOrNull { it.index } ?: 0
+        val epProgressSec = TvLocalStore.episodeProgressSec(currentDetail.seriesId, ep.index)
+        val savedPos = if (epProgressSec > 0.0) {
+            epProgressSec
+        } else if (ep.index == lastEpisodeIndex) {
+            // 最后一集已播完：按集进度已清除，从 0 重播最后一集
+            0.0
+        } else if (currentDetail.savedEpisodeIndex == ep.index) {
+            currentDetail.savedPositionSec
+        } else {
+            0.0
+        }
         // 进入播放页/切换剧集：立即记录并上报一次历史（与手机端 recordOpenedHistory 一致）
         runCatching {
             ApiClient.recordOpenedHistory(
@@ -411,8 +420,12 @@ fun PlayerScreen(
                 -1L
             } else {
                 val episodeMs = episodeResumeMs(detail.seriesId, initialEpisodeIndex)
+                val lastIndex = detail.episodes.maxOfOrNull { it.index } ?: 0
                 if (episodeMs > 0L) {
                     episodeMs
+                } else if (initialEpisodeIndex == lastIndex) {
+                    // 已看完的最后一集：从 0 重播最后一集，避免刚进入就触发下一部
+                    -1L
                 } else if (detail.savedEpisodeIndex == initialEpisodeIndex && detail.savedPositionSec > 0.0) {
                     (detail.savedPositionSec * 1000.0).toLong()
                 } else {

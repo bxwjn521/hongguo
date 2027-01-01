@@ -601,7 +601,12 @@ class PhonePlayer(
             error = "该剧暂无可播放剧集"
             return
         }
-        val targetPos = positionMs.coerceAtLeast(0L)
+        // 点进已看完的剧：最后一集按集进度已清除时从 0 重播最后一集，不直接进入下一部流程
+        val sameEpisode = currentSeries?.id == series.id && currentEpisodeIndex == index && currentVid.isNotBlank()
+        var targetPos = positionMs.coerceAtLeast(0L)
+        if (!sameEpisode && index == detail.episodes.lastIndex) {
+            targetPos = LocalStore.episodeProgressMs(series.id, index).coerceAtLeast(0L)
+        }
         // 播放页内切换剧集、选集或从相关推荐打开新短剧时也立即上报历史；
         // 首页信息流自动起播（playContext == HOME）不在这里记，避免刷过即写历史。
         if (playContext == PlayContext.PLAYER) {

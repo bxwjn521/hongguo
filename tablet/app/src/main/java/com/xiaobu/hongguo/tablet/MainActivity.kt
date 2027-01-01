@@ -828,7 +828,17 @@ private fun PlayerEntry(
         val hist = LocalStore.historyFor(screen.series.id)
         val idx = screen.episodeIndex.coerceIn(0, (screen.detail.episodes.size - 1).coerceAtLeast(0))
         val episodePos = LocalStore.episodeProgressMs(screen.series.id, idx)
-        val pos = if (episodePos > 0L) episodePos else if (hist?.episodeIndex == idx) hist.positionMs else 0L
+        val lastIndex = screen.detail.episodes.lastIndex
+        // 最后一集已播完（按集进度已清除）时从 0 重播，避免刚进去就触发下一部
+        val pos = if (idx == lastIndex) {
+            episodePos
+        } else if (episodePos > 0L) {
+            episodePos
+        } else if (hist?.episodeIndex == idx) {
+            hist.positionMs
+        } else {
+            0L
+        }
         player.recordOpenedHistory(screen.series, screen.detail, idx, pos)
         if (player.currentSeries?.id != screen.series.id || player.currentVid != screen.detail.episodes.getOrNull(screen.episodeIndex)) {
             player.play(screen.series, screen.detail, idx, pos, autoPlay = true)

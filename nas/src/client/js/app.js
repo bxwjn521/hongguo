@@ -3629,6 +3629,7 @@ const app = createApp({
 
     // ===== 无限流本地状态持久化：重新打开从上次的队列/当前剧/游标继续 =====
     const FLOW_STATE_KEY_PREFIX = 'hongguo_web_flow_state_v1';
+    const FLOW_PROGRESS_TTL_MS = 10 * 60 * 1000;
     const LAST_FLOW_TAB_KEY = 'hongguo_web_last_flow_tab_v1';
     function currentFlowScope() {
       const id = account.value ? String(account.value.id || account.value.nickname || '') : '';
@@ -3670,7 +3671,13 @@ const app = createApp({
         const raw = localStorage.getItem(flowStateStorageKey(tab));
         if (!raw) return null;
         const parsed = JSON.parse(raw);
-        if (!parsed || parsed.tab !== tab || !Array.isArray(parsed.history)) return null;
+        const savedAt = Number(parsed?.savedAt) || 0;
+        // 首页无限流（真人/AI/推荐）播放进度记录只保留 10 分钟，超时删除
+        if (!savedAt || Date.now() - savedAt > FLOW_PROGRESS_TTL_MS) {
+          localStorage.removeItem(flowStateStorageKey(tab));
+          return null;
+        }
+        if (parsed.tab !== tab || !Array.isArray(parsed.history)) return null;
         const history = parsed.history.filter(item => item && item.series_id);
         if (!history.length) return null;
         let index = Number(parsed.historyIndex);
@@ -6138,7 +6145,11 @@ const app = createApp({
           targetIndex = fallbackIndex;
           resumeSec = 0;
         }
-        if (!(resumeSec > 0)) {
+        if (targetIndex === lastEpisodeIndex) {
+          // 最后一集已播完（按集进度已清除）时从 0 重播最后一集，避免打开即进入下一部
+          const episodeResume = episodeResumeSecFor(drama?.series_id, targetIndex);
+          resumeSec = episodeResume > 0 ? episodeResume : 0;
+        } else if (!(resumeSec > 0)) {
           resumeSec = episodeResumeSecFor(drama?.series_id, targetIndex);
         }
         activeEpisodes.value = presetEpisodes;
@@ -6258,7 +6269,11 @@ const app = createApp({
           targetIndex = fallbackIndex;
           resumeSec = 0;
         }
-        if (!(resumeSec > 0)) {
+        if (targetIndex === lastEpisodeIndex) {
+          // 最后一集已播完（按集进度已清除）时从 0 重播最后一集，避免打开即进入下一部
+          const episodeResume = episodeResumeSecFor(detail.series_id || activeSeries.value?.series_id, targetIndex);
+          resumeSec = episodeResume > 0 ? episodeResume : 0;
+        } else if (!(resumeSec > 0)) {
           resumeSec = episodeResumeSecFor(detail.series_id || activeSeries.value?.series_id, targetIndex);
         }
         activeEpisodeIndex.value = targetIndex;

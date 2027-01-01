@@ -118,7 +118,8 @@ private class SwipedSeriesStore(context: Context) {
 
 private data class CanvasProgress(
     val episodeIndex: Int,
-    val positionMs: Long
+    val positionMs: Long,
+    val updatedAt: Long = System.currentTimeMillis()
 )
 
 private class ArrowHoldState {
@@ -247,6 +248,14 @@ fun AutoFlowTabContent(
             }
         }
     }
+    fun canvasProgressFor(seriesId: String): CanvasProgress? {
+        val item = canvasProgress[seriesId] ?: return null
+        if (System.currentTimeMillis() - item.updatedAt > TvFlowStore.PROGRESS_TTL_MS) {
+            canvasProgress.remove(seriesId)
+            return null
+        }
+        return item
+    }
     val detailCache = remember(category) { mutableMapOf<String, SeriesDetail>() }
     var initialized by remember(category) { mutableStateOf(false) }
     var savedPositionMs by remember(category) {
@@ -258,8 +267,10 @@ fun AutoFlowTabContent(
     }
     var restoreToken by remember(category) { mutableIntStateOf(0) }
     var restoreJob by remember(category) { mutableStateOf<Job?>(null) }
+    var flowUpdatedAt by remember(category) { mutableStateOf(System.currentTimeMillis()) }
 
     fun persistFlowState() {
+        flowUpdatedAt = System.currentTimeMillis()
         if (flowHistory.isEmpty()) return
         val idx = flowHistoryIndex.coerceIn(0, flowHistory.lastIndex)
         val currentSeriesId = currentDetail?.seriesId?.takeIf { it.isNotBlank() }
@@ -344,7 +355,7 @@ fun AutoFlowTabContent(
 
     fun preferredEpisodeVidOf(detail: SeriesDetail?): String {
         val d = detail ?: return ""
-        val localIdx = canvasProgress[d.seriesId]?.episodeIndex
+        val localIdx = canvasProgressFor(d.seriesId)?.episodeIndex
         val savedIdx = d.savedEpisodeIndex.takeIf { it > 0 }
         val targetIdx = localIdx ?: savedIdx ?: d.episodes.firstOrNull()?.index
         return d.episodes.firstOrNull { it.index == targetIdx }?.vid
@@ -470,14 +481,17 @@ fun AutoFlowTabContent(
             currentDrama = drama
             currentDetail = detail
             initialized = true
-            val local = canvasProgress[drama.seriesId]
+            val local = canvasProgressFor(drama.seriesId)
             val localEpisode = local?.let { lp -> detail.episodes.firstOrNull { it.index == lp.episodeIndex } }
             val savedEpisode = detail.savedEpisodeIndex.takeIf { it > 0 }
                 ?.let { idx -> detail.episodes.firstOrNull { it.index == idx } }
             val targetEpisode = localEpisode ?: savedEpisode ?: detail.episodes.firstOrNull()
+            val lastEpisodeIndex = detail.episodes.maxOfOrNull { it.index } ?: 0
+            val epStoredSec = targetEpisode?.let { TvLocalStore.episodeProgressSec(detail.seriesId, it.index) } ?: 0.0
             val startPositionMs = when {
                 targetEpisode == null -> 0L
                 localEpisode != null -> local?.positionMs ?: 0L
+                targetEpisode.index == lastEpisodeIndex -> (epStoredSec * 1000.0).toLong()
                 savedEpisode != null -> (detail.savedPositionSec * 1000.0).toLong()
                 else -> 0L
             }.coerceAtLeast(0L)
@@ -620,6 +634,7 @@ fun AutoFlowTabContent(
             if (posMs <= 0L) continue
             if (activeState.value) savedPositionMs = posMs
             canvasProgress[d.seriesId] = CanvasProgress(epIdx, posMs)
+            flowUpdatedAt = System.currentTimeMillis()
             flowStore.saveProgress(category, flowScope, d.seriesId, epIdx, posMs)
             val durMs = exoPlayer.duration.takeIf { it > 0L } ?: 0L
             runCatching {
@@ -750,6 +765,27 @@ fun AutoFlowTabContent(
         restoreJob?.cancel()
         restoreToken++
         if (!ownsPlayer) return@LaunchedEffect
+        // 首页无限流（真人/AI/推荐）播放进度记录超过 10 分钟未更新：删除并按新流重新加载
+        if (initialized && flowUpdatedAt > 0L &&
+            System.currentTimeMillis() - flowUpdatedAt > TvFlowStore.PROGRESS_TTL_MS
+        ) {
+            flowStore.clear(category, flowScope)
+            flowHistory.clear()
+            flowHistoryIndex = -1
+            flowPending.clear()
+            flowPendingVersion++
+            flowSeenIds.clear()
+            flowNextPage = 1
+            flowHasMore = true
+            flowAllowSwiped = false
+            currentDrama = null
+            currentDetail = null
+            loading = true
+            error = null
+            restoredSession = false
+            canvasProgress.clear()
+            initialized = false
+        }
         if (initialized) {
             restoreCurrentForOwner()
             return@LaunchedEffect
@@ -836,12 +872,15 @@ fun AutoFlowTabContent(
     LaunchedEffect(endedTick) {
         if (endedTick == 0 || !ownsPlayer) return@LaunchedEffect
         val detail = currentDetail ?: return@LaunchedEffect
+        // 本集自然播完：清除该集续播进度；若是最后一集则让下次点进来重播最后一集
+        TvLocalStore.clearEpisodeProgress(detail.seriesId, currentEpisodeIndex)
         val nextEpisode = detail.episodes.firstOrNull { it.index > currentEpisodeIndex }
         if (nextEpisode != null) {
             // 自动播放页放完一集：自动进入播放页，从下一集继续播放
             playInPlayerFromFlow(detail, nextEpisode.index)
             return@LaunchedEffect
         }
+        canvasProgress.remove(detail.seriesId)
         // 当前季最后一集播完：已上线预约剧后台取消预约（失败保留并待重试）
         scope.launch { runCatching { ReservationCenter.cancelOnline(detail.seriesId) } }
         loadingDetail = true

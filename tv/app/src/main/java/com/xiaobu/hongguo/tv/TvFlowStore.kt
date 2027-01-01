@@ -19,14 +19,34 @@ data class SavedFlowState(
 
 /** TV 首页无限流（真人/AI/推荐）的本地持久化：队列、当前剧、游标页码与当前集进度。 */
 class TvFlowStore(context: Context) {
+    companion object {
+        const val PROGRESS_TTL_MS = 10 * 60 * 1000L
+    }
+
     private val prefs = context.applicationContext.getSharedPreferences("hongguo_tv_flow_state_v1", Context.MODE_PRIVATE)
 
     private fun flowKey(category: String, scope: String) = "flow_${category}_${scope}"
     private fun progressKey(category: String, scope: String) = "progress_${category}_${scope}"
 
+    fun clear(category: String, scope: String) {
+        prefs.edit().remove(flowKey(category, scope)).remove(progressKey(category, scope)).apply()
+    }
+
+    private fun progressTimestamp(category: String, scope: String): Long = runCatching {
+        val raw = prefs.getString(progressKey(category, scope), null) ?: return 0L
+        JSONObject(raw).optLong("updatedAt", 0L)
+    }.getOrDefault(0L)
+
     fun loadFlow(category: String, scope: String): SavedFlowState? = runCatching {
         val raw = prefs.getString(flowKey(category, scope), null) ?: return null
         val o = JSONObject(raw)
+        val flowUpdatedAt = o.optLong("updatedAt", 0L)
+        val latest = maxOf(flowUpdatedAt, progressTimestamp(category, scope))
+        // 首页无限流（真人/AI/推荐）播放进度记录只保留 10 分钟，超时删除
+        if (latest <= 0L || System.currentTimeMillis() - latest > PROGRESS_TTL_MS) {
+            clear(category, scope)
+            return null
+        }
         val history = parseDramas(o.optJSONArray("history"))
         if (history.isEmpty()) return null
         val idx = o.optInt("historyIndex", 0).coerceIn(0, history.lastIndex)
@@ -76,6 +96,7 @@ class TvFlowStore(context: Context) {
                 .put("currentSeriesId", state.currentSeriesId)
                 .put("currentEpisodeIndex", state.currentEpisodeIndex.coerceAtLeast(1))
                 .put("currentPositionMs", state.currentPositionMs.coerceAtLeast(0L))
+                .put("updatedAt", System.currentTimeMillis())
             prefs.edit().putString(flowKey(category, scope), obj.toString()).apply()
         }
     }
@@ -83,6 +104,11 @@ class TvFlowStore(context: Context) {
     fun loadProgress(category: String, scope: String, seriesId: String): Pair<Int, Long>? = runCatching {
         val raw = prefs.getString(progressKey(category, scope), null) ?: return null
         val o = JSONObject(raw)
+        val updatedAt = o.optLong("updatedAt", 0L)
+        if (updatedAt <= 0L || System.currentTimeMillis() - updatedAt > PROGRESS_TTL_MS) {
+            prefs.edit().remove(progressKey(category, scope)).apply()
+            return null
+        }
         if (o.optString("seriesId") != seriesId) return null
         val episode = o.optInt("episodeIndex", 1).coerceAtLeast(1)
         val position = o.optLong("positionMs", 0L).coerceAtLeast(0L)
@@ -96,6 +122,7 @@ class TvFlowStore(context: Context) {
                 .put("seriesId", seriesId)
                 .put("episodeIndex", episodeIndex.coerceAtLeast(1))
                 .put("positionMs", positionMs.coerceAtLeast(0L))
+                .put("updatedAt", System.currentTimeMillis())
             prefs.edit().putString(progressKey(category, scope), obj.toString()).apply()
         }
     }
