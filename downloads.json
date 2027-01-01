@@ -1,17 +1,17 @@
 {
   "schema": 1,
-  "updatedAt": "2027-01-01T04:04:21Z",
+  "updatedAt": "2027-01-01T04:18:41Z",
   "platforms": {
     "tv": {
       "label": "TV端",
-      "version": "0.3.13",
-      "versionCode": 16,
-      "tag": "tv-v0.3.13",
-      "apkName": "Hongguo-TV-v0.3.13.apk",
-      "apkUrl": "https://github.com/bxwjn521/hongguo/releases/download/tv-v0.3.13/Hongguo-TV-v0.3.13.apk",
-      "sha256": "f7f21c3c3d88af65d0a53387ffeabf015046a66c5bec82883fb7270a30ec8ea1",
-      "notes": "红果 TV端 v0.3.13 更新内容：\n1. 修复登录、退出或切换账号后推荐流未立即按新账号刷新的问题，登录后自动重新加载个性化推荐流。\n2. 同步修复推荐流缓存与账号会话未重置的问题。",
-      "publishedAt": "2027-01-01T04:04:16Z"
+      "version": "0.3.14",
+      "versionCode": 17,
+      "tag": "tv-v0.3.14",
+      "apkName": "Hongguo-TV-v0.3.14.apk",
+      "apkUrl": "https://github.com/bxwjn521/hongguo/releases/download/tv-v0.3.14/Hongguo-TV-v0.3.14.apk",
+      "sha256": "9ace5438076917c6ec9f8117d420f35e44bf72dba28dd52a667dbbd6367aa60d",
+      "notes": "红果 TV端 v0.3.14 更新内容：\n1. 启动阶段直接显示开屏图，修复冷启动长时间黑屏问题。\n2. 启动时及从后台返回时自动检测更新并提示新版本。\n3. 连按返回键改为切到后台并暂停播放，不再直接退出应用。",
+      "publishedAt": "2027-01-01T04:18:41Z"
     },
     "phone": {
       "label": "手机端",
