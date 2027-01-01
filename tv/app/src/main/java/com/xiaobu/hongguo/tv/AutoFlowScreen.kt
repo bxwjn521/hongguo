@@ -597,6 +597,13 @@ fun AutoFlowTabContent(
         }
     }
 
+    // 当前剧集稳定展示 300ms 后上报官方曝光过滤统计；预取但未展示的卡片不计曝光。
+    LaunchedEffect(category, currentDetail?.seriesId) {
+        val sid = currentDetail?.seriesId?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
+        delay(300)
+        ApiClient.reportFlowImpression(category, sid)
+    }
+
     LaunchedEffect(category, currentDetail?.seriesId, currentEpisodeIndex, ownsPlayer) {
         if (!ownsPlayer) return@LaunchedEffect
         val d = currentDetail ?: return@LaunchedEffect
@@ -635,6 +642,9 @@ fun AutoFlowTabContent(
             if (activeState.value) savedPositionMs = posMs
             canvasProgress[d.seriesId] = CanvasProgress(epIdx, posMs)
             flowUpdatedAt = System.currentTimeMillis()
+            if (exoPlayer.isPlaying) {
+                runCatching { com.hongguotv.core.AppLogReporter.onVideoPlay(d.seriesId, ep.vid, ep.index, "home") }
+            }
             flowStore.saveProgress(category, flowScope, d.seriesId, epIdx, posMs)
             val durMs = exoPlayer.duration.takeIf { it > 0L } ?: 0L
             runCatching {

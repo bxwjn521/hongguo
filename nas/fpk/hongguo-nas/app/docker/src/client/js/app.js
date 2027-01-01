@@ -6020,6 +6020,19 @@ const app = createApp({
       autoFlowActive.value = !!options.autoFlow;
       introExpanded.value = false;
       const request = ++theaterRequest;
+      const feedImpression = drama && typeof drama === 'object' && drama._feed_impression && drama._feed_impression.group_id
+        ? drama._feed_impression : null;
+      if (feedImpression) {
+        const impressionCategory = AUTO_FLOW_TABS.includes(String(flowTab || '')) ? String(flowTab) : String(currentTab.value || 'recommend');
+        setTimeout(() => {
+          if (request !== theaterRequest) return;
+          fetch('/api/catalog/impression', {
+            method: 'POST',
+            headers: accountAuthHeaders({ 'Content-Type': 'application/json' }),
+            body: JSON.stringify({ category: impressionCategory, impression: feedImpression }),
+          }).catch(() => {});
+        }, 300);
+      }
       unlockControls();
       if (isFullscreen.value) {
         // 全屏下跨部切换下一部时同样保持控件隐藏

@@ -215,6 +215,7 @@ private fun PhoneApp(debugScreen: String? = null) {
                 }
                 Lifecycle.Event.ON_RESUME -> {
                     appInForeground = true
+                    player.syncStateFromActive()
                     if (resumeOnForeground) {
                         resumeOnForeground = false
                         player.resumeFromBackground()
@@ -259,6 +260,7 @@ private fun PhoneApp(debugScreen: String? = null) {
 
     LaunchedEffect(Unit) {
         WatchSyncManager.scheduleSync()
+        com.hongguotv.core.AppLogReporter.onAppLaunch()
     }
 
     var screen by remember { mutableStateOf<PhoneScreen>(if (debugScreen == "rank") PhoneScreen.Rank else PhoneScreen.Home) }

@@ -74,8 +74,21 @@ object SwipedSeriesStore {
         save()
     }
 
+    fun recentIds(limit: Int = 300): List<String> {
+        val now = System.currentTimeMillis()
+        return synchronized(map) {
+            map.entries
+                .asSequence()
+                .filter { it.value > now }
+                .sortedByDescending { it.value }
+                .map { it.key }
+                .take(limit.coerceAtLeast(1))
+                .toList()
+        }
+    }
+
     fun clear() {
-        map.clear()
+        synchronized(map) { map.clear() }
         save()
     }
 }

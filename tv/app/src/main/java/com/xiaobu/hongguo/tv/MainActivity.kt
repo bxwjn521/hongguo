@@ -199,6 +199,9 @@ private fun AppRoot() {
         val info = AppUpdateManager.checkForUpdate(context).getOrNull()
         if (info != null) startupUpdate = info
     }
+    LaunchedEffect(Unit) {
+        com.hongguotv.core.AppLogReporter.onAppLaunch()
+    }
     LaunchedEffect(TVAccountManager.signedIn) {
         if (TVAccountManager.signedIn) runCatching { ReservationCenter.refresh(force = true) }
     }

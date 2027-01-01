@@ -1249,6 +1249,16 @@ fun PlayerScreen(
         interactionTick++
     }
 
+    LaunchedEffect(currentDetail.seriesId, currentEpisodeIndex, isPlaying) {
+        if (!isPlaying) return@LaunchedEffect
+        val ep = currentDetail.episodes.firstOrNull { it.index == currentEpisodeIndex } ?: return@LaunchedEffect
+        runCatching {
+            com.hongguotv.core.AppLogReporter.onVideoPlay(
+                currentDetail.seriesId, ep.vid, ep.index, "episode",
+            )
+        }
+    }
+
     BackHandler { handleBack() }
 
     DisposableEffect(exoPlayer) {

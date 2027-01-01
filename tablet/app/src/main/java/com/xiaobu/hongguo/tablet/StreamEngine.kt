@@ -424,14 +424,30 @@ class PhonePlayer(
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 if (player !== active) return
                 playing = isPlaying
-                if (!isPlaying) saveProgress()
+                if (isPlaying) {
+                    // 已经有声音/画面在播放时不应停留在加载转圈状态
+                    loading = false
+                    error = null
+                    val cur = currentSeries
+                    if (cur != null && currentVid.isNotBlank()) {
+                        com.hongguotv.core.AppLogReporter.onVideoPlay(
+                            cur.id,
+                            currentVid,
+                            currentEpisodeIndex + 1,
+                            if (playContext == PlayContext.HOME) "home" else "episode",
+                        )
+                    }
+                } else {
+                    saveProgress()
+                }
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (player !== active) return
                 buffering = playbackState == Player.STATE_BUFFERING
-                if (playbackState == Player.STATE_READY && loading) {
+                if (playbackState == Player.STATE_READY) {
                     loading = false
+                    error = null
                 }
                 if (playbackState == Player.STATE_ENDED) {
                     if (loopCurrentEpisode) {
@@ -1020,6 +1036,24 @@ class PhonePlayer(
         active.playWhenReady = false
     }
 
+    /** 返回首页/切回前台时按播放器实际状态同步 Compose 状态，避免 loading 卡住。 */
+    fun syncStateFromActive() {
+        val p = active
+        val actuallyPlaying = runCatching { p.isPlaying }.getOrDefault(false)
+        val state = runCatching { p.playbackState }.getOrDefault(Player.STATE_IDLE)
+        playing = actuallyPlaying
+        buffering = state == Player.STATE_BUFFERING
+        if (actuallyPlaying || state == Player.STATE_READY) {
+            loading = false
+            error = null
+        }
+    }
+
+    /** 重新绑定当前活跃播放器到已挂载的视频视图，避免返回首页后无画面。 */
+    fun rebindActiveVideoSurface() {
+        VideoSurfaceStack.rebind(exo)
+    }
+
     /** 返回暂停前所在标签时继续播放（仅在播放器仍保留该片源时生效）。 */
     fun resumePlaybackIfPaused(): Boolean {
         if (currentSeries == null || currentVid.isBlank()) return false
@@ -1379,10 +1413,18 @@ internal object VideoSurfaceStack {
     fun detach(exo: ExoPlayer, view: TextureView) {
         val stack = stacks[exo] ?: return
         stack.remove(view)
+        while (stack.isNotEmpty() && !stack.last().isAttachedToWindow) stack.removeLast()
         val top = stack.lastOrNull()
-        if (top != null && top.isAttachedToWindow) {
+        if (top != null) {
             runCatching { exo.setVideoTextureView(top) }
         }
+    }
+
+    fun rebind(exo: ExoPlayer) {
+        val stack = stacks[exo] ?: return
+        while (stack.isNotEmpty() && !stack.last().isAttachedToWindow) stack.removeLast()
+        val top = stack.lastOrNull() ?: return
+        runCatching { exo.setVideoTextureView(top) }
     }
 }
 

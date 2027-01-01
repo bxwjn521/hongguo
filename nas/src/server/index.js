@@ -1056,6 +1056,23 @@ app.get('/api/catalog', async (req, res) => {
 });
 
 /**
+ * 1.0.1 首页推荐流曝光过滤统计上报（尽力而为，不等待上游响应）
+ */
+app.post('/api/catalog/impression', async (req, res) => {
+  try {
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const category = String(body.category || 'recommend');
+    const impression = body.impression && typeof body.impression === 'object' ? body.impression : body;
+    res.json({ success: true });
+    if (impression && impression.group_id) {
+      dramaService.reportCatalogImpression({ category, impression, accountToken: accountToken(req) }).catch(() => {});
+    }
+  } catch {
+    res.json({ success: true });
+  }
+});
+
+/**
  * 1.1 官方筛选页（筛选条件 + 海报列表）
  */
 app.get('/api/filters/list', async (req, res) => {

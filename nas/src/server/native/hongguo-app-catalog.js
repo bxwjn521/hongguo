@@ -1,5 +1,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
+const { randomUUID } = require('node:crypto');
 const { signedMetadataRequest, signedAccountRequest, parseSearchInteger, requestJson } = require('./app-source');
 const playbackDevice = require('./playback-device');
 const { cleanTitle, appCover } = require('./hongguo-app-search');
@@ -21,6 +22,10 @@ const FEED_CATEGORIES = {
   'recommend': { tabType: '16', contentType: null },
 };
 const FEED_PAGE_SIZE = 6;
+const FEED_STAT_PATH = '/reading/distribution/recommend_stat/report/v1/';
+const FEED_RECENT_IMPR_LIMIT = 30;
+const FEED_FILTER_LIMIT = 540;
+const FEED_REC_FILTER_LIMIT = 20;
 const FEED_CACHE_MS = 7 * 24 * 60 * 60 * 1000;
 const FEED_HOSTS = [
   'api5-normal-sinfonlinea.fqnovel.com',
@@ -74,6 +79,7 @@ function cards(rows, contentTypes) {
       ...(badge ? { official_badge: badge.text, official_badge_color: badge.color } : {}),
       ...(upcoming ? { upcoming: true } : {}),
       ...(episodes?.length ? { episodes } : {}),
+      ...(video._feed_impression ? { _feed_impression: video._feed_impression } : {}),
       source: 'hongguo', url: `${SITE}/detail?series_id=${id}` }];
   });
 }
@@ -239,20 +245,107 @@ function normalizeFeedRow(video) {
   };
 }
 
-function feedRowsFromCell(cell) {
+function feedNumericId(value, strict = true) {
+  const text = String(value ?? '').trim();
+  const pattern = strict ? /^[1-9]\d{0,29}$/ : /^\d{1,30}$/;
+  return pattern.test(text) ? text : '';
+}
+
+function feedFilterRecord(node) {
+  if (!node || typeof node !== 'object') return null;
+  const direct = node.rec_filter_info;
+  if (direct && typeof direct === 'object' && !Array.isArray(direct)) return direct;
+  const extra = node.cell_extra_data && typeof node.cell_extra_data === 'object' ? node.cell_extra_data.rec_filter_info : null;
+  return extra && typeof extra === 'object' && !Array.isArray(extra) ? extra : null;
+}
+
+function feedImpressionFor(card, video, cellShowType, isRecommend) {
+  const detail = video?.video_detail && typeof video.video_detail === 'object' ? video.video_detail : {};
+  const row = Object.keys(detail).length ? detail : video;
+  const id = feedNumericId(row.series_id ?? video?.series_id ?? row.book_id ?? video?.book_id, false);
+  if (!id) return null;
+  const recFilter = feedFilterRecord(video) || feedFilterRecord(detail) || feedFilterRecord(card);
+  const groupId = feedNumericId(video?.recommend_group_id)
+    || feedNumericId(detail.recommend_group_id)
+    || feedNumericId(recFilter?.rec_group_id)
+    || (isRecommend ? id : '');
+  if (!groupId) return null;
+  const contentType = Number(row.content_type ?? video?.content_type ?? 1);
+  const showType = Number(card?.show_type || video?.show_type || cellShowType) || 407;
+  return {
+    series_id: id,
+    group_id: groupId,
+    recommend_info: String(video?.recommend_info || detail.recommend_info || card?.recommend_info || ''),
+    content_type: Number.isFinite(contentType) && contentType > 0 ? contentType : 1,
+    show_type: showType,
+  };
+}
+
+function feedRowsFromCell(cell, isRecommend = false) {
   const rows = [];
-  for (const card of Array.isArray(cell?.cell_data) ? cell.cell_data : []) {
+  const cellShowType = Number(cell?.show_type) || 0;
+  const cardList = Array.isArray(cell?.cell_data)
+    ? cell.cell_data
+    : (Array.isArray(cell?.video_data) ? [cell] : []);
+  for (const card of cardList) {
     for (const video of Array.isArray(card?.video_data) ? card.video_data : []) {
-      rows.push(normalizeFeedRow(video));
+      const row = normalizeFeedRow(video);
+      const impression = feedImpressionFor(card, video, cellShowType, isRecommend);
+      if (impression) row._feed_impression = impression;
+      rows.push(row);
     }
   }
   return rows;
 }
 
-function feedRowsFromTab(tab) {
+function feedRowsFromTab(tab, isRecommend = false) {
   const rows = [];
-  for (const cell of Array.isArray(tab?.cell_data) ? tab.cell_data : []) rows.push(...feedRowsFromCell(cell));
+  for (const cell of Array.isArray(tab?.cell_data) ? tab.cell_data : []) rows.push(...feedRowsFromCell(cell, isRecommend));
   return rows;
+}
+
+function feedRecFilterInfo(payload, cell, tabType) {
+  const data = payload?.data && typeof payload.data === 'object' ? payload.data : null;
+  if (!data) return [];
+  let section = null;
+  if (cell) section = data.cell_view && typeof data.cell_view === 'object' ? data.cell_view : null;
+  else section = (Array.isArray(data.tab_item) ? data.tab_item : []).find(item => String(item?.tab_type) === String(tabType)) || null;
+  const out = new Set();
+  const queue = section ? [section] : [];
+  while (queue.length) {
+    const node = queue.shift();
+    if (!node || typeof node !== 'object') continue;
+    const record = feedFilterRecord(node);
+    if (record) out.add(JSON.stringify(record));
+    for (const key of ['cell_data', 'video_data']) {
+      if (Array.isArray(node[key])) for (const child of node[key]) if (child && typeof child === 'object') queue.push(child);
+    }
+    if (node.video_detail && typeof node.video_detail === 'object') queue.push(node.video_detail);
+  }
+  return [...out];
+}
+
+function feedSelectFilterIds(ids) {
+  const cleaned = [...new Set((Array.isArray(ids) ? ids : []).map(v => feedNumericId(v)).filter(Boolean))];
+  if (cleaned.length <= FEED_FILTER_LIMIT) return cleaned;
+  const head = Math.floor(FEED_FILTER_LIMIT / 2);
+  return [...cleaned.slice(0, head), ...cleaned.slice(-(FEED_FILTER_LIMIT - head))];
+}
+
+function boundedFeedRecFilters(records) {
+  let remaining = 4 * 1024 - 6;
+  const out = [];
+  const list = Array.isArray(records) ? records : [];
+  for (let i = list.length - 1; i >= 0; i -= 1) {
+    const record = String(list[i] || '').trim();
+    if (!record || out.includes(record)) continue;
+    const bytes = Buffer.byteLength(record, 'utf8') * 3;
+    if (bytes > remaining) continue;
+    out.unshift(record);
+    remaining -= bytes + 3;
+    if (out.length >= FEED_REC_FILTER_LIMIT) break;
+  }
+  return out;
 }
 
 function feedFlowFromTab(tab) {
@@ -301,28 +394,40 @@ async function fetchFeedBatch(state, category, deadline, signal, allowRestart = 
   const config = FEED_CATEGORIES[category];
   let rows;
   const loginFlag = state.feedAuth ? '1' : '0';
-  if (!state.flow) {
-    const payload = await requestFeed('/reading/bookapi/bookmall/tab/v1/', {
+  const cellRequest = !!state.flow;
+  const isRecommend = category === 'recommend';
+  const filterIds = feedSelectFilterIds(state.seenGroups?.length ? state.seenGroups : state.seenIds);
+  const records = boundedFeedRecFilters(state.pendingRecFilters);
+  const feedback = {
+    ...(state.sessionUuid ? { session_uuid: state.sessionUuid } : {}),
+    ...(filterIds.length ? { filter_ids: filterIds.join(',') } : {}),
+    ...(state.recentImprGids?.length ? { recent_impr_gid: state.recentImprGids.slice(-FEED_RECENT_IMPR_LIMIT).join(',') } : {}),
+    ...(records.length ? { rec_filter_info_list: '[' + records.join(',') + ']' } : {}),
+  };
+  let payload;
+  if (!cellRequest) {
+    payload = await requestFeed('/reading/bookapi/bookmall/tab/v1/', {
       ...FEED_BASE, tab_type: config.tabType, offset: '0', client_req_type: '1', user_is_login: loginFlag,
+      ...(isRecommend ? { client_template: '7' } : {}), ...feedback,
     }, state, deadline, signal);
     const tab = (Array.isArray(payload?.data?.tab_item) ? payload.data.tab_item : [])
       .find(item => String(item?.tab_type) === config.tabType);
     if (!tab) throw appError('App 推荐数据缺失');
     state.flow = feedFlowFromTab(tab);
     state.session = state.flow.session;
-    rows = feedRowsFromTab(tab);
+    rows = feedRowsFromTab(tab, isRecommend);
     state.offset = 0;
   } else {
     try {
-      const payload = await requestFeed('/reading/bookapi/bookmall/cell/change/v1/', {
+      payload = await requestFeed('/reading/bookapi/bookmall/cell/change/v1/', {
         ...FEED_BASE, tab_type: config.tabType, cell_id: state.flow.cellId, plan_id: state.flow.planId,
         version_tag: state.flow.versionTag, client_template: '7', change_type: '0', client_req_type: '2',
         offset: String(state.offset), session_id: state.session, user_is_login: loginFlag,
-        filter_ids: state.seenIds.slice(-300).join(','),
+        ...feedback,
       }, state, deadline, signal);
       const data = payload?.data || {};
       if (!data.cell_view) throw appError('App 推荐续刷数据结构异常');
-      rows = feedRowsFromCell(data.cell_view);
+      rows = feedRowsFromCell(data.cell_view, isRecommend);
       state.session = String(data.session_id || state.session || '');
       const next = parseSearchInteger(data.next_offset);
       if (next === null || next <= state.offset || next > 1_000_000) throw appError('App 推荐续刷游标无效', 'APP_CURSOR');
@@ -342,9 +447,26 @@ async function fetchFeedBatch(state, category, deadline, signal, allowRestart = 
       throw error;
     }
   }
+  // 曝光过滤环回：记录最近一批服务端下发的 rec_filter_info，以及用于 filter_ids 的 group id。
+  const receivedRecords = feedRecFilterInfo(payload, cellRequest, config.tabType);
+  if (records.length || receivedRecords.length) {
+    state.pendingRecFilters = rows.length
+      ? boundedFeedRecFilters(receivedRecords)
+      : boundedFeedRecFilters([...(state.pendingRecFilters || []), ...receivedRecords]);
+  }
   for (const row of rows) {
     const id = String(row?.series_id || '').trim();
     if (!/^\d{1,30}$/.test(id) || state.seenSet.has(id)) continue;
+    const impression = row?._feed_impression || null;
+    if (impression && impression.group_id) {
+      state.seenGroups = state.seenGroups || [];
+      if (!state.seenGroups.includes(impression.group_id)) state.seenGroups.push(impression.group_id);
+      if (state.seenGroups.length > 1200) state.seenGroups.splice(0, state.seenGroups.length - 600);
+      state.recentImprGids = state.recentImprGids || [];
+      state.recentImprGids = state.recentImprGids.filter(gid => gid !== impression.group_id);
+      state.recentImprGids.push(impression.group_id);
+      if (state.recentImprGids.length > FEED_RECENT_IMPR_LIMIT) state.recentImprGids.splice(0, state.recentImprGids.length - FEED_RECENT_IMPR_LIMIT);
+    }
     state.seenSet.add(id);
     state.seenIds.push(id);
     if (config.contentType !== null && Number(row.content_type) !== config.contentType) continue;
@@ -368,6 +490,10 @@ function serializeFeedState(state) {
     session: state.session,
     offset: state.offset,
     seenIds: state.seenIds,
+    seenGroups: state.seenGroups || [],
+    recentImprGids: state.recentImprGids || [],
+    pendingRecFilters: state.pendingRecFilters || [],
+    sessionUuid: state.sessionUuid || '',
     buffer: state.buffer,
     emptyBatches: state.emptyBatches,
     pages: [...state.pages.entries()],
@@ -424,6 +550,10 @@ function restorePersistedFeedSessions() {
         offset: Number.isInteger(raw.offset) ? raw.offset : 0,
         seenIds,
         seenSet: new Set(seenIds),
+        seenGroups: Array.isArray(raw.seenGroups) ? raw.seenGroups.map(v => feedNumericId(v)).filter(Boolean) : [],
+        recentImprGids: Array.isArray(raw.recentImprGids) ? raw.recentImprGids.map(v => feedNumericId(v)).filter(Boolean).slice(-FEED_RECENT_IMPR_LIMIT) : [],
+        pendingRecFilters: Array.isArray(raw.pendingRecFilters) ? boundedFeedRecFilters(raw.pendingRecFilters) : [],
+        sessionUuid: typeof raw.sessionUuid === 'string' && raw.sessionUuid ? raw.sessionUuid : randomUUID().toLowerCase(),
         buffer: Array.isArray(raw.buffer) ? raw.buffer : [],
         emptyBatches: Number(raw.emptyBatches) || 0,
         pages,
@@ -455,7 +585,9 @@ async function browseFeed(category, page, sourceUrl, feedAuth = null) {
     if (page !== 1) return fail(appError('App 推荐分页记录已失效，请重新加载第 1 页', 'APP_CURSOR'), sourceUrl);
     state = {
       expires: Date.now() + FEED_CACHE_MS, flow: null, session: '', offset: 0,
-      seenIds: [], seenSet: new Set(), buffer: [], emptyBatches: 0,
+      seenIds: [], seenSet: new Set(), seenGroups: [], recentImprGids: [], pendingRecFilters: [],
+      sessionUuid: randomUUID().toLowerCase(),
+      buffer: [], emptyBatches: 0,
       pages: new Map(), pending: new Map(), maxBuilt: 0, hostIndex: 0,
       lock: Promise.resolve(), prefillRunning: false,
       feedAuth: feedAuth || null,
@@ -1141,4 +1273,41 @@ async function browseRanking(options = {}) {
   return promise;
 }
 
-module.exports = { browseList, catalogCover, fetchRelatedWorks, fetchUpcomingSchedule, fetchRankingMeta, browseRanking, normalizeSelectorRows };
+async function reportFeedImpressions({ category = 'recommend', impressions = [], feedAuth = null } = {}) {
+  const list = Array.isArray(impressions) ? impressions : [impressions];
+  const statData = [];
+  for (const item of list) {
+    if (!item || typeof item !== 'object') continue;
+    const groupId = feedNumericId(item.group_id);
+    if (!groupId) continue;
+    const contentType = Number(item.content_type) || 1;
+    const showType = Number(item.show_type) || 407;
+    statData.push({
+      recommend_info: String(item.recommend_info || ''),
+      group_id: groupId,
+      candidate_data_type: 9,
+      content_type: contentType,
+      show_type: showType,
+      stat_item_type: 1,
+      client_time: Date.now(),
+    });
+  }
+  if (!statData.length) return { success: true, reported: false };
+  const host = FEED_HOSTS[0];
+  const payload = { scene: 1, stat_data: statData.slice(0, 30) };
+  let signed = null;
+  if (feedAuth && typeof feedAuth.report === 'function') {
+    try { signed = await feedAuth.report(payload, host); } catch {}
+  }
+  if (!signed) signed = signedMetadataRequest(FEED_STAT_PATH, {}, payload, { host, versionCode: '74332', versionName: '7.4.3.32' });
+  try {
+    const reply = await requestJson(signed.url, {
+      method: 'POST', headers: signed.headers, data: signed.body, maxContentLength: 256 * 1024,
+    }, Date.now() + 10000);
+    return { success: Number(reply?.code) === 0, reported: true };
+  } catch {
+    return { success: false, reported: true };
+  }
+}
+
+module.exports = { browseList, catalogCover, fetchRelatedWorks, fetchUpcomingSchedule, fetchRankingMeta, browseRanking, normalizeSelectorRows, reportFeedImpressions };

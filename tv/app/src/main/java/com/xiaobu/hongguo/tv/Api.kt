@@ -879,6 +879,25 @@ object ApiClient {
         )
     }
 
+    /** 首页自动流卡片稳定展示后上报曝光过滤统计（真实云端行为反馈，失败静默）。 */
+    fun reportFlowImpression(category: String, seriesId: String) {
+        val safeCategory = when (category) {
+            "real-drama", "ai-drama", "recommend" -> category
+            else -> return
+        }
+        val id = seriesId.trim()
+        if (!id.matches(Regex("[0-9]{1,24}"))) return
+        val slot = synchronized(feedLock) { feedSlots[safeCategory] } ?: return
+        val feed: RecommendationFeed
+        val impression = synchronized(slot) {
+            val taken = slot.cursor.takeImpression(id) ?: return
+            if (slot.feed == null) ensureFeedSlot(slot, safeCategory)
+            feed = slot.feed ?: return
+            taken
+        }
+        prefetchScope.launch { runCatching { feed.reportImpressions(listOf(impression)) } }
+    }
+
     /** 取指定页（页码为 1 起步）。游标失效或页码回退时重置并从第 1 页补齐，任何情况下不把分页异常抛给界面。 */
     suspend fun getCatalog(category: String, page: Int): CatalogPage = runBlockingIo {
         val safePage = page.coerceIn(1, 100)

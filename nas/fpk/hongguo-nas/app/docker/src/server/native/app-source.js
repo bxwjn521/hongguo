@@ -484,6 +484,7 @@ const metadataDevice = { ...DEVICE, version_code: '73532', version_name: '7.3.5.
 function signedMetadataRequest(apiPath, values = {}, payload = null, options = {}) {
     const supportedPath = ['/reading/distribution/category/landpage/v/', '/reading/bookapi/bookmall/cell/change/v',
         '/reading/bookapi/bookmall/tab/v1/', '/reading/bookapi/bookmall/cell/change/v1/',
+        '/reading/distribution/recommend_stat/report/v1/',
         '/novel/player/album_detail/v1/', '/reading/bookapi/plan/v',
         '/reading/user/celebrity/homepage/v1/', '/reading/user/celebrity/works/v1/'].includes(apiPath)
         || /^\/novel\/commentapi\/user\/profile\/\d{5,30}\/v1\/$/.test(apiPath);

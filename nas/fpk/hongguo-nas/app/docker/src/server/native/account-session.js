@@ -2578,6 +2578,22 @@ function createAccountService({
         csrfToken: csrfMatch?.[1] || '',
       });
     },
+    async appFeedReport(payload, host = 'api5-normal-sinfonlinea.fqnovel.com') {
+      await ensureRestored();
+      const current = credentials;
+      if (!current || !profile) return null;
+      const identity = await accountIdentity(current);
+      const csrfMatch = /(?:^|;\s*)passport_csrf_token=([^;\s]+)/.exec(String(current.cookie || ''));
+      return signedMetadataRequest('/reading/distribution/recommend_stat/report/v1/', {}, payload, {
+        host,
+        versionCode: '74332',
+        versionName: '7.4.3.32',
+        identity,
+        cookie: current.cookie || '',
+        token: current.token || '',
+        csrfToken: csrfMatch?.[1] || '',
+      });
+    },
 
     row(seriesId) {
       return fullHistory.find(row => row.series_id === String(seriesId)) || null;

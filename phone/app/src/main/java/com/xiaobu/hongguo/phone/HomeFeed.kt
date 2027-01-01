@@ -107,6 +107,7 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.hongguotv.core.AppCommentPages
+import com.hongguotv.core.RecommendationImpression
 import com.hongguotv.core.TimedComments
 import com.hongguotv.core.ContentRepository
 import com.hongguotv.core.Detail
@@ -124,6 +125,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import org.json.JSONArray
+import java.util.concurrent.Executors
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -162,8 +164,36 @@ class HomeFeedState(private val repository: ContentRepository) {
     )
     private val details = mutableMapOf<String, Detail>()
     private val hints = mutableMapOf<String, TrialHint>()
+    private val reportExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "home-feed-report").apply { isDaemon = true }
+    }
 
     fun state(tab: FeedTab) = tabs.getValue(tab)
+
+    private fun recommendationFeed(tab: FeedTab, st: FeedTabState): RecommendationFeed {
+        val useTomatoSource =
+            tab == FeedTab.RECOMMEND && AppSettings.recommendSource == RecommendSource.TOMATO
+        val tomatoSession =
+            if (useTomatoSource && AppSettings.personalizedFeed) TomatoAccountManager.currentSession() else null
+        val tomatoFeed = tomatoSession != null && tomatoSession.cookie.isNotBlank()
+        return RecommendationFeed(
+            repository.http,
+            if (AppSettings.personalizedFeed && !tomatoFeed) AccountManager.currentCredentials() else null,
+            st.cursor,
+            tab.category,
+            playbackSession = if (tomatoFeed) null else PlaybackDeviceSession.shared,
+            tomatoCookie = if (tomatoFeed) tomatoSession?.cookie else null,
+            tomatoDevice = if (tomatoFeed) tomatoSession?.device else null,
+        )
+    }
+
+    /** 卡片稳定展示后上报官方曝光过滤统计，并更新 recent_impr_gid 供后续翻页回传。 */
+    fun reportVisibleCard(tab: FeedTab, seriesId: String) {
+        val st = state(tab)
+        val impression: RecommendationImpression = st.cursor.takeImpression(seriesId) ?: return
+        val feed = recommendationFeed(tab, st)
+        reportExecutor.execute { runCatching { feed.reportImpressions(listOf(impression)) } }
+    }
 
     /** 推荐标签的红果/番茄来源与登录账号使用独立缓存，避免切换来源/账号后串用分页快照。 */
     private fun cacheKey(tab: FeedTab): String {
@@ -316,7 +346,8 @@ class HomeFeedState(private val repository: ContentRepository) {
         st.error = null
         try {
             var attempts = 0
-            val maxAttempts = if (startupOnly) 1 else 3
+            // 过期重置/续页时都可能拿到旧推荐，多翻几页过滤已刷过/已看过的剧，避免重复
+            val maxAttempts = 8
             while (attempts < maxAttempts) {
                 attempts++
                 if (!st.hasMore || st.nextPage > 100) {
@@ -324,38 +355,20 @@ class HomeFeedState(private val repository: ContentRepository) {
                     st.nextPage = 1
                     st.hasMore = true
                 }
+                // 新会话先从本地已划过集合预热 filter_ids，避免官方首批重复返回旧剧导致连续翻页很慢
+                st.cursor.seedSeenIfEmpty(SwipedSeriesStore.recentIds(300))
                 val page = withContext(Dispatchers.IO) {
-                    val useTomatoSource =
-                        tab == FeedTab.RECOMMEND && AppSettings.recommendSource == RecommendSource.TOMATO
-                    val tomatoSession =
-                        if (useTomatoSource && AppSettings.personalizedFeed) TomatoAccountManager.currentSession() else null
-                    val tomatoFeed = tomatoSession != null && tomatoSession.cookie.isNotBlank()
-                    RecommendationFeed(
-                        repository.http,
-                        if (AppSettings.personalizedFeed && !tomatoFeed) AccountManager.currentCredentials() else null,
-                        st.cursor,
-                        tab.category,
-                        playbackSession = if (tomatoFeed) null else PlaybackDeviceSession.shared,
-                        tomatoCookie = if (tomatoFeed) tomatoSession?.cookie else null,
-                        tomatoDevice = if (tomatoFeed) tomatoSession?.device else null,
-                    ).page(st.nextPage)
+                    recommendationFeed(tab, st).page(st.nextPage)
                 }
                 if (generation != st.generation) return
                 page.trialHints.forEach { (sid, hint) -> hints[sid] = hint }
                 st.nextPage += 1
                 st.hasMore = page.hasMore && page.items.isNotEmpty()
                 val existing = st.items.map { it.id }.toSet()
-                val notExisting = page.items.filter { it.id !in existing }
-                if (startupOnly) {
-                    // 首次打开只分析第一页：有未播放就展示，全部播放过则回退第一项
-                    val fresh = notExisting.filter { !SwipedSeriesStore.isSwiped(it.id) }
-                    val add = if (fresh.isNotEmpty()) fresh else page.items.take(1)
-                    if (add.isNotEmpty()) st.items.addAll(add)
-                    break
-                }
-                // 后续下滑加载直接追加本页新条目，立刻扩充可滑动列表，不再为过滤已刷而连续阻塞多页
-                if (notExisting.isNotEmpty()) {
-                    st.items.addAll(notExisting)
+                // 首页推荐流（真人/AI/推荐）所有加载路径统一过滤已划过/已看过的剧，过期重置后也不重复推荐
+                val fresh = page.items.filter { it.id !in existing && !SwipedSeriesStore.isSwiped(it.id) }
+                if (fresh.isNotEmpty()) {
+                    st.items.addAll(fresh)
                     break
                 }
             }
@@ -486,6 +499,13 @@ fun HomeFeedScreen(
     val commentCounts = remember { mutableStateMapOf<String, Long>() }
     val scope = rememberCoroutineScope()
     val st = homeState.state(tab)
+    LaunchedEffect(Unit) {
+        // 从播放页/后台回到首页时同步一次播放器真实状态并重绑视频画面
+        player.syncStateFromActive()
+        kotlinx.coroutines.delay(80)
+        player.syncStateFromActive()
+        player.rebindActiveVideoSurface()
+    }
     LaunchedEffect(tab) {
         homeState.expireIfStale(tab)
         homeState.ensureLoaded(tab)
@@ -618,6 +638,15 @@ fun HomeFeedScreen(
                 }
             }
             val pagerState = rememberPagerState(initialPage = initialPage, pageCount = { st.items.size })
+            // 卡片稳定展示 300ms 后上报曝光；预取但未展示的卡片不计曝光。
+            LaunchedEffect(tab, pagerState) {
+                snapshotFlow { pagerState.currentPage to pagerState.isScrollInProgress }
+                    .collectLatest { (page, scrolling) ->
+                        if (scrolling) return@collectLatest
+                        delay(300)
+                        homeState.state(tab).items.getOrNull(page)?.let { homeState.reportVisibleCard(tab, it.id) }
+                    }
+            }
             // 对齐 TV 自动播放流：当前季最后一集播完且无下一季时，自动滑到首页下一部作品
             LaunchedEffect(tab, pagerState, st.items.size) {
                 player.onHomeRequestNextSeries = {
@@ -653,7 +682,7 @@ fun HomeFeedScreen(
                 while (isActive) {
                     val now = homeState.state(tab)
                     if (now.items.isNotEmpty() && !now.loading &&
-                        now.items.size <= pagerState.currentPage + 10) {
+                        now.items.size <= pagerState.currentPage + 20) {
                         homeState.loadNext(tab)
                         delay(if (now.error != null) 800 else 100)
                     } else {
@@ -1057,7 +1086,8 @@ private fun PageVideoSurface(series: Series, player: PhonePlayer, portraitShiftF
     // 预准备引擎升级为 active 后仍是同一个 ExoPlayer，不会触发 setVideoTextureView 重绑造成闪帧。
     val holder = remember(series.id) { arrayOfNulls<androidx.media3.exoplayer.ExoPlayer>(1) }
     val desired = when {
-        player.currentSeries?.id == series.id && !player.loading -> player.exo
+        // 加载/缓冲期间也保持绑定当前播放器画面，避免只有声音没有画面
+        player.currentSeries?.id == series.id -> player.exo
         player.standbySeriesIdState == series.id -> player.standbyExo
         else -> null
     }
@@ -1065,7 +1095,9 @@ private fun PageVideoSurface(series: Series, player: PhonePlayer, portraitShiftF
     // 滑走的旧页拿不到直播放器时保留最后绑定的画面，并冻结尺寸不再跟随播放器变化。
     if (desired != null) holder[0] = desired
     holder[0]?.let { exo ->
-        VideoSurface(exo, Modifier.fillMaxSize(), live = desired != null, portraitShiftFraction = portraitShiftFraction)
+        androidx.compose.runtime.key(exo) {
+            VideoSurface(exo, Modifier.fillMaxSize(), live = desired != null, portraitShiftFraction = portraitShiftFraction)
+        }
     }
 }
 
@@ -1357,7 +1389,7 @@ private fun FeedPageOverlay(
             )
         }
         if (isCurrent && showOverlay) {
-            if (player.loading) {
+            if (player.loading && !player.playing) {
                 CircularProgressIndicator(modifier = Modifier.align(Alignment.Center), color = Accent)
             } else if (player.error != null) {
                 Column(

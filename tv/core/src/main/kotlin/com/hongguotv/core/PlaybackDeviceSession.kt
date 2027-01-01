@@ -35,6 +35,8 @@ class PlaybackDeviceSession(
         val values: Map<String, String>,
         val cookie: String,
         val routes: PlaybackRoutes = PlaybackRoutes(),
+        val openudid: String = "",
+        val deviceToken: String = "",
     ) {
         private var playbackSigner: Signer? = null
         private var recommendationSigner: Signer? = null
@@ -84,6 +86,7 @@ class PlaybackDeviceSession(
     }
 
     private var cdid = UUID.randomUUID().toString()
+    private val openudid = UUID.randomUUID().toString().replace("-", "").take(16)
     @Volatile private var ready: Profile? = null
     private var emptyModelRecoveryAt: Long? = null
 
@@ -189,6 +192,8 @@ class PlaybackDeviceSession(
                 }
                 .entries
                 .joinToString("; ") { (name, value) -> "$name=$value" },
+            openudid = openudid,
+            deviceToken = device.deviceToken,
         )
 }
 

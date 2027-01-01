@@ -78,7 +78,11 @@ class DramaService {
           const accountService = require('./accountService');
           const service = accountService.getAccountService(accountToken);
           const scope = require('node:crypto').createHash('sha256').update(accountToken).digest('hex').slice(0, 16);
-          feedAuth = { scope, request: (apiPath, values, host) => service.appFeedRequest(apiPath, values, host) };
+          feedAuth = {
+            scope,
+            request: (apiPath, values, host) => service.appFeedRequest(apiPath, values, host),
+            report: (payload, host) => service.appFeedReport(payload, host),
+          };
         } catch {}
       }
       const res = await hgCatalog.browseList({ page, category, genre, feedAuth });
@@ -111,6 +115,27 @@ class DramaService {
     }
 
     return { results: [], page, total: 0, hasMore: false };
+  }
+
+  /** 首页推荐流卡片曝光过滤统计上报（尽力而为，不阻塞页面）。 */
+  async reportCatalogImpression(options = {}) {
+    const category = String(options.category || 'recommend');
+    if (!hgCatalog.reportFeedImpressions) return { success: true };
+    let feedAuth = null;
+    const accountToken = typeof options.accountToken === 'string' ? options.accountToken : '';
+    if (accountToken) {
+      try {
+        const accountService = require('./accountService');
+        const service = accountService.getAccountService(accountToken);
+        const scope = require('node:crypto').createHash('sha256').update(accountToken).digest('hex').slice(0, 16);
+        feedAuth = {
+          scope,
+          request: (apiPath, values, host) => service.appFeedRequest(apiPath, values, host),
+          report: (payload, host) => service.appFeedReport(payload, host),
+        };
+      } catch {}
+    }
+    return hgCatalog.reportFeedImpressions({ category, impressions: options.impression ? [options.impression] : [], feedAuth });
   }
 
   /**
