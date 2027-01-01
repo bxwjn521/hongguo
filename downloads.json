@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "updatedAt": "2027-01-01T02:33:17Z",
+  "updatedAt": "2027-01-01T02:33:19Z",
   "platforms": {
     "tv": {
       "label": "TV端",
@@ -26,14 +26,14 @@
     },
     "tablet": {
       "label": "平板端",
-      "version": "0.1.12",
-      "versionCode": 13,
-      "tag": "tablet-v0.1.12",
-      "apkName": "Hongguo-Tablet-v0.1.12.apk",
-      "apkUrl": "https://github.com/bxwjn521/hongguo/releases/download/tablet-v0.1.12/Hongguo-Tablet-v0.1.12.apk",
-      "sha256": "723dde480ab9f1c78318e625976e1b1b71fdb13cb368309a2e7caedb32642c59",
-      "notes": "红果 平板端 v0.1.12 更新内容：\n1. 历史页新增长按进入多选模式，支持全选、取消、删除选中记录。\n2. 删除历史改为真实删除红果官方云端历史并回读确认，失败保留本机并提示；跨端刷新同步移除。\n3. 历史页支持滑到顶部继续滑动刷新云端历史。\n4. 首页自动播放画布不可见时自动暂停，返回后继续播放。",
-      "publishedAt": "2026-12-31T17:12:40Z"
+      "version": "0.1.13",
+      "versionCode": 14,
+      "tag": "tablet-v0.1.13",
+      "apkName": "Hongguo-Tablet-v0.1.13.apk",
+      "apkUrl": "https://github.com/bxwjn521/hongguo/releases/download/tablet-v0.1.13/Hongguo-Tablet-v0.1.13.apk",
+      "sha256": "cb60d140f35d61ea5a2dc5bb6a533b332b0e99fe62f6c1271f4e4f91d9debc81",
+      "notes": "红果 平板端 v0.1.13 更新内容：\n1. 进度条缩略图缓存和图片缓存上限统一设为 100MB，超限自动清理。\n2. 更新安装包下载前清空旧包，启动及返回前台时自动清理，不再保留旧版本。",
+      "publishedAt": "2027-01-01T02:33:19Z"
     }
   }
 }
