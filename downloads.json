@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "updatedAt": "2027-01-01T04:04:19Z",
+  "updatedAt": "2027-01-01T04:04:21Z",
   "platforms": {
     "tv": {
       "label": "TV端",
@@ -26,14 +26,14 @@
     },
     "tablet": {
       "label": "平板端",
-      "version": "0.1.13",
-      "versionCode": 14,
-      "tag": "tablet-v0.1.13",
-      "apkName": "Hongguo-Tablet-v0.1.13.apk",
-      "apkUrl": "https://github.com/bxwjn521/hongguo/releases/download/tablet-v0.1.13/Hongguo-Tablet-v0.1.13.apk",
-      "sha256": "cb60d140f35d61ea5a2dc5bb6a533b332b0e99fe62f6c1271f4e4f91d9debc81",
-      "notes": "红果 平板端 v0.1.13 更新内容：\n1. 进度条缩略图缓存和图片缓存上限统一设为 100MB，超限自动清理。\n2. 更新安装包下载前清空旧包，启动及返回前台时自动清理，不再保留旧版本。",
-      "publishedAt": "2027-01-01T02:33:19Z"
+      "version": "0.1.14",
+      "versionCode": 15,
+      "tag": "tablet-v0.1.14",
+      "apkName": "Hongguo-Tablet-v0.1.14.apk",
+      "apkUrl": "https://github.com/bxwjn521/hongguo/releases/download/tablet-v0.1.14/Hongguo-Tablet-v0.1.14.apk",
+      "sha256": "40e80d30a27753e008526c15dd4b11aaad475cacd5a719db6d8814d2537f3e49",
+      "notes": "红果 平板端 v0.1.14 更新内容：\n1. 修复登录、退出或切换账号后推荐流未立即按新账号刷新的问题，三个推荐流会自动按新账号重新加载。",
+      "publishedAt": "2027-01-01T04:04:21Z"
     }
   }
 }
