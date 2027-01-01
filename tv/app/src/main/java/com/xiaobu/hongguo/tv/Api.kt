@@ -276,6 +276,7 @@ object ApiClient {
     /** 登录、退出或切换账号后，丢弃旧的推荐流游标与账号会话。 */
     fun resetFeeds() {
         synchronized(feedLock) { feedSlots.clear() }
+        TvLocalStore.clearAllFeedSlots()
     }
 
     private fun currentFeedAccountKey(): String =
@@ -839,6 +840,28 @@ object ApiClient {
         slot.feed = null
     }
 
+    private fun feedSlotScope(accountKey: String): String =
+        if (accountKey.isBlank()) "guest" else Integer.toHexString(accountKey.hashCode())
+
+    private fun restoreFeedSlot(slot: TvFeedSlot, category: String, accountKey: String) {
+        val saved = TvLocalStore.loadFeedSlot(category, feedSlotScope(accountKey)) ?: return
+        val cursor = RecommendationCursor()
+        if (cursor.restore(saved.first, saved.second)) {
+            slot.cursor = cursor
+            slot.nextPage = saved.second.coerceAtLeast(1)
+            slot.lastPage = 0
+            slot.lastResult = null
+            slot.feed = null
+            ensureFeedSlot(slot, category)
+        }
+    }
+
+    private fun persistFeedSlot(slot: TvFeedSlot, category: String, accountKey: String) {
+        runCatching {
+            TvLocalStore.saveFeedSlot(category, feedSlotScope(accountKey), slot.cursor.snapshot(), slot.nextPage)
+        }
+    }
+
     private fun ensureFeedSlot(slot: TvFeedSlot, category: String) {
         if (slot.feed != null) return
         val categoryType = when (category) {
@@ -866,6 +889,10 @@ object ApiClient {
                 resetFeedSlot(slot)
                 slot.accountKey = accountKey
             }
+            // 进程重启后恢复上次持久化的推荐游标，从上次页码继续而不是重新开新会话
+            if (slot.feed == null && safePage > 1) {
+                restoreFeedSlot(slot, category, accountKey)
+            }
             if (safePage <= 1) {
                 resetFeedSlot(slot)
             } else if (slot.feed != null && safePage == slot.lastPage && slot.lastResult != null) {
@@ -888,6 +915,7 @@ object ApiClient {
                         slot.lastResult = result
                         cursorPage++
                     }
+                    persistFeedSlot(slot, category, accountKey)
                     return@runBlockingIo coreCatalogToTv(result!!)
                 } catch (e: Exception) {
                     val msg = e.message.orEmpty()

@@ -1,3 +1,5 @@
+const fs = require('node:fs');
+const path = require('node:path');
 const { signedMetadataRequest, signedAccountRequest, parseSearchInteger, requestJson } = require('./app-source');
 const playbackDevice = require('./playback-device');
 const { cleanTitle, appCover } = require('./hongguo-app-search');
@@ -19,7 +21,7 @@ const FEED_CATEGORIES = {
   'recommend': { tabType: '16', contentType: null },
 };
 const FEED_PAGE_SIZE = 6;
-const FEED_CACHE_MS = 12 * 60 * 60 * 1000;
+const FEED_CACHE_MS = 7 * 24 * 60 * 60 * 1000;
 const FEED_HOSTS = [
   'api5-normal-sinfonlinea.fqnovel.com',
   'api5-normal-hl.fqnovel.com',
@@ -33,6 +35,8 @@ const FEED_BASE = {
 };
 const FEED_PRESERVE_FIELDS = ['series_id', 'bookstore_id', 'cell_id', 'plan_id', 'video_id', 'vid', 'recommend_group_id'];
 const feedSessions = new Map();
+const FEED_STORE_FILE = path.join(process.env.HONGGUO_DATA_DIR || path.join(__dirname, '../../../data'), 'feed_sessions.json');
+let feedPersistTimer = null;
 const appError = (message, code = 'APP_SCHEMA') => Object.assign(new Error(message), { code });
 const fail = (error, sourceUrl) => ({ success: false, error: `${error.message}，可重试或切换官网`, code: error.code || 'APP_NETWORK', sourceUrl });
 
@@ -209,6 +213,7 @@ function parsePage(payload, category, genre, page, cursor, state, sourceUrl) {
 function discardFeed(key, state) {
   for (const request of state.pending.values()) request.controller.abort();
   feedSessions.delete(key);
+  scheduleFeedPersist();
 }
 
 function normalizeFeedRow(video) {
@@ -292,7 +297,7 @@ async function requestFeed(path, values, state, deadline, signal) {
   throw lastError || appError('App 推荐网络请求失败', 'APP_NETWORK');
 }
 
-async function fetchFeedBatch(state, category, deadline, signal) {
+async function fetchFeedBatch(state, category, deadline, signal, allowRestart = true) {
   const config = FEED_CATEGORIES[category];
   let rows;
   const loginFlag = state.feedAuth ? '1' : '0';
@@ -308,19 +313,34 @@ async function fetchFeedBatch(state, category, deadline, signal) {
     rows = feedRowsFromTab(tab);
     state.offset = 0;
   } else {
-    const payload = await requestFeed('/reading/bookapi/bookmall/cell/change/v1/', {
-      ...FEED_BASE, tab_type: config.tabType, cell_id: state.flow.cellId, plan_id: state.flow.planId,
-      version_tag: state.flow.versionTag, client_template: '7', change_type: '0', client_req_type: '2',
-      offset: String(state.offset), session_id: state.session, user_is_login: loginFlag,
-      filter_ids: state.seenIds.slice(-300).join(','),
-    }, state, deadline, signal);
-    const data = payload?.data || {};
-    if (!data.cell_view) throw appError('App 推荐续刷数据结构异常');
-    rows = feedRowsFromCell(data.cell_view);
-    state.session = String(data.session_id || state.session || '');
-    const next = parseSearchInteger(data.next_offset);
-    if (next === null || next <= state.offset || next > 1_000_000) throw appError('App 推荐续刷游标无效', 'APP_CURSOR');
-    state.offset = next;
+    try {
+      const payload = await requestFeed('/reading/bookapi/bookmall/cell/change/v1/', {
+        ...FEED_BASE, tab_type: config.tabType, cell_id: state.flow.cellId, plan_id: state.flow.planId,
+        version_tag: state.flow.versionTag, client_template: '7', change_type: '0', client_req_type: '2',
+        offset: String(state.offset), session_id: state.session, user_is_login: loginFlag,
+        filter_ids: state.seenIds.slice(-300).join(','),
+      }, state, deadline, signal);
+      const data = payload?.data || {};
+      if (!data.cell_view) throw appError('App 推荐续刷数据结构异常');
+      rows = feedRowsFromCell(data.cell_view);
+      state.session = String(data.session_id || state.session || '');
+      const next = parseSearchInteger(data.next_offset);
+      if (next === null || next <= state.offset || next > 1_000_000) throw appError('App 推荐续刷游标无效', 'APP_CURSOR');
+      state.offset = next;
+    } catch (error) {
+      // 旧会话失效（过期/上游拒绝）时重读入口建立新会话，保留已展示集合做去重
+      if (allowRestart && ['APP_BUSINESS', 'APP_CURSOR'].includes(error?.code)) {
+        state.flow = null;
+        state.session = '';
+        state.offset = 0;
+        state.pages.clear();
+        state.maxBuilt = 0;
+        state.buffer = [];
+        state.emptyBatches = 0;
+        return fetchFeedBatch(state, category, deadline, signal, false);
+      }
+      throw error;
+    }
   }
   for (const row of rows) {
     const id = String(row?.series_id || '').trim();
@@ -331,6 +351,7 @@ async function fetchFeedBatch(state, category, deadline, signal) {
     state.buffer.push(row);
   }
   if (state.seenIds.length > 1200) state.seenIds.splice(0, state.seenIds.length - 600);
+  scheduleFeedPersist();
   return rows.length;
 }
 
@@ -340,12 +361,96 @@ function feedExclusive(state, task) {
   return next;
 }
 
+function serializeFeedState(state) {
+  return {
+    expires: state.expires,
+    flow: state.flow,
+    session: state.session,
+    offset: state.offset,
+    seenIds: state.seenIds,
+    buffer: state.buffer,
+    emptyBatches: state.emptyBatches,
+    pages: [...state.pages.entries()],
+    maxBuilt: state.maxBuilt,
+    hostIndex: state.hostIndex,
+  };
+}
+
+function persistFeedSessionsNow() {
+  try {
+    const sessionsMap = {};
+    for (const [key, state] of feedSessions) sessionsMap[key] = serializeFeedState(state);
+    fs.mkdirSync(path.dirname(FEED_STORE_FILE), { recursive: true });
+    const tmp = `${FEED_STORE_FILE}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify({ version: 1, sessions: sessionsMap }));
+    fs.renameSync(tmp, FEED_STORE_FILE);
+  } catch {}
+}
+
+function scheduleFeedPersist() {
+  if (feedPersistTimer) return;
+  feedPersistTimer = setTimeout(() => {
+    feedPersistTimer = null;
+    persistFeedSessionsNow();
+  }, 120);
+  if (feedPersistTimer.unref) feedPersistTimer.unref();
+}
+
+function restorePersistedFeedSessions() {
+  try {
+    if (!fs.existsSync(FEED_STORE_FILE)) return;
+    const parsed = JSON.parse(fs.readFileSync(FEED_STORE_FILE, 'utf8'));
+    const sessionsMap = parsed && typeof parsed.sessions === 'object' && parsed.sessions ? parsed.sessions : {};
+    const entries = Object.entries(sessionsMap)
+      .filter(([key, raw]) => key.startsWith('feed\0') && raw && typeof raw === 'object' &&
+        Number(raw.expires) > Date.now() && Array.isArray(raw.seenIds) && Array.isArray(raw.pages))
+      .sort((a, b) => Number(b[1].expires) - Number(a[1].expires))
+      .slice(0, 16);
+    for (const [key, raw] of entries) {
+      const seenIds = raw.seenIds.map(value => String(value || '').trim()).filter(Boolean);
+      const pages = new Map();
+      for (const entry of raw.pages) {
+        if (Array.isArray(entry) && Number.isInteger(entry[0]) && entry[1] && typeof entry[1] === 'object') {
+          pages.set(entry[0], entry[1]);
+        }
+      }
+      const flow = raw.flow && typeof raw.flow === 'object' &&
+        typeof raw.flow.cellId === 'string' && typeof raw.flow.planId === 'string' &&
+        typeof raw.flow.versionTag === 'string' ? raw.flow : null;
+      feedSessions.set(key, {
+        expires: Number(raw.expires),
+        flow,
+        session: typeof raw.session === 'string' ? raw.session : '',
+        offset: Number.isInteger(raw.offset) ? raw.offset : 0,
+        seenIds,
+        seenSet: new Set(seenIds),
+        buffer: Array.isArray(raw.buffer) ? raw.buffer : [],
+        emptyBatches: Number(raw.emptyBatches) || 0,
+        pages,
+        pending: new Map(),
+        maxBuilt: Number(raw.maxBuilt) || 0,
+        hostIndex: Number(raw.hostIndex) || 0,
+        lock: Promise.resolve(),
+        prefillRunning: false,
+        feedAuth: null,
+      });
+    }
+  } catch {}
+}
+
+restorePersistedFeedSessions();
+
 async function browseFeed(category, page, sourceUrl, feedAuth = null) {
   const config = FEED_CATEGORIES[category];
   const scope = feedAuth?.scope ? String(feedAuth.scope) : '';
   const key = `feed\0${category}\0${scope}`;
   let state = feedSessions.get(key);
   if (state && state.expires <= Date.now()) { discardFeed(key, state); state = null; }
+  if (state) {
+    // 持久化恢复后的会话绑定当前请求的账号签名器
+    if (feedAuth && typeof feedAuth.request === 'function') state.feedAuth = feedAuth;
+    else if (!scope) state.feedAuth = null;
+  }
   if (!state) {
     if (page !== 1) return fail(appError('App 推荐分页记录已失效，请重新加载第 1 页', 'APP_CURSOR'), sourceUrl);
     state = {
@@ -360,6 +465,7 @@ async function browseFeed(category, page, sourceUrl, feedAuth = null) {
       const oldest = feedSessions.keys().next().value;
       discardFeed(oldest, feedSessions.get(oldest));
     }
+    scheduleFeedPersist();
   }
   state.expires = Date.now() + FEED_CACHE_MS;
   if (state.pending.has(page)) return state.pending.get(page).promise;
@@ -398,6 +504,7 @@ async function browseFeed(category, page, sourceUrl, feedAuth = null) {
         if (oldestPage === undefined) break;
         state.pages.delete(oldestPage);
       }
+      scheduleFeedPersist();
     }
     return response;
   }));

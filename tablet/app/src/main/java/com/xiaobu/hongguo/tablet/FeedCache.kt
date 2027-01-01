@@ -13,6 +13,11 @@ data class CachedFeed(
     val nextPage: Int,
     val hasMore: Boolean,
     val hints: Map<String, TrialHint>,
+    val lastPage: Int = 0,
+    val lastSeriesId: String = "",
+    val lastEpisodeIndex: Int = 0,
+    val lastPositionMs: Long = 0L,
+    val hasSession: Boolean = false,
 )
 
 /** 首页推荐队列本地缓存：二次启动直接恢复队列/游标，首部可毫秒级起播。 */
@@ -27,7 +32,19 @@ object FeedCache {
         prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
     }
 
-    fun save(key: String, items: List<Series>, cursor: String, nextPage: Int, hasMore: Boolean, hints: Map<String, TrialHint>) {
+    fun save(
+        key: String,
+        items: List<Series>,
+        cursor: String,
+        nextPage: Int,
+        hasMore: Boolean,
+        hints: Map<String, TrialHint>,
+        lastPage: Int = 0,
+        lastSeriesId: String = "",
+        lastEpisodeIndex: Int = 0,
+        lastPositionMs: Long = 0L,
+        hasSession: Boolean = false,
+    ) {
         val p = prefs ?: return
         runCatching {
             val arr = JSONArray()
@@ -43,9 +60,18 @@ object FeedCache {
                 .put("cursor", cursor)
                 .put("nextPage", nextPage)
                 .put("hasMore", hasMore)
+                .put("lastPage", lastPage)
+                .put("lastSeriesId", lastSeriesId)
+                .put("lastEpisodeIndex", lastEpisodeIndex)
+                .put("lastPositionMs", lastPositionMs)
+                .put("hasSession", hasSession)
                 .put("hints", hintObj)
             p.edit().putString(key, obj.toString()).apply()
         }
+    }
+
+    fun clear(key: String) {
+        prefs?.edit()?.remove(key)?.apply()
     }
 
     fun load(key: String): CachedFeed? {
@@ -75,6 +101,11 @@ object FeedCache {
                 nextPage = obj.optInt("nextPage", 1),
                 hasMore = obj.optBoolean("hasMore", true),
                 hints = hints,
+                lastPage = obj.optInt("lastPage", 0),
+                lastSeriesId = obj.optString("lastSeriesId"),
+                lastEpisodeIndex = obj.optInt("lastEpisodeIndex", 0),
+                lastPositionMs = obj.optLong("lastPositionMs", 0L),
+                hasSession = obj.optBoolean("hasSession", false),
             )
         }.getOrNull()
     }

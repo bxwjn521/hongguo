@@ -72,6 +72,7 @@ constructor(
             })
             .put("session", session)
             .put("offset", offset)
+            .put("expectedPage", expectedPage)
             .put("seen", JSONArray(seenIds().toList()))
             .toString()
 
@@ -85,8 +86,8 @@ constructor(
     val hasProgress: Boolean
         get() = session.isNotEmpty() || offset > 0
 
-    /** 恢复 [snapshot]；格式不合法或数值越界时返回 false，调用方按新会话处理。 */
-    fun restore(value: String): Boolean {
+    /** 恢复 [snapshot]；resumePage 用于兼容旧快照缺少 expectedPage 的情况。 */
+    fun restore(value: String, resumePage: Int = 0): Boolean {
         val saved = runCatching { JSONObject(value) }.getOrNull() ?: return false
         val savedSession = saved.optString("session")
         val savedOffset = saved.optInt("offset", 0)
@@ -107,6 +108,11 @@ constructor(
         cellFlow = flow
         signedProfile = null
         unsignedFallback = saved.optBoolean("unsignedFallback", false)
+        val savedExpectedPage = saved.optInt("expectedPage", 0).takeIf { it in 1..1_000_000 }
+        val fallbackPage = resumePage.takeIf { it in 1..1_000_000 } ?: 1
+        expectedPage = savedExpectedPage ?: fallbackPage
+        lastPage = 0
+        lastResult = null
         // 旧快照没有单列续刷信息，重新读取入口元数据但保留去重，不能一直沿用错误分页。
         needsBootstrap = saved.optInt("schema", 1) < 2 && hasProgress
         synchronized(seen) {

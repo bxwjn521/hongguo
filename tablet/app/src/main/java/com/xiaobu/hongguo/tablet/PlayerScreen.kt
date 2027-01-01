@@ -1477,7 +1477,7 @@ fun PlayerScreen(
                     ) { LockActionIcon(locked) }
                 }
                 FeedActionButton(
-                    if (commentTotal > 0) formatCount(commentTotal) else "评论",
+                    if (commentTotal > 0) formatCount(commentTotal) else "无评论",
                     onClick = { panel = PlayerPanel.COMMENTS }
                 ) { CommentActionIcon() }
                 FeedActionButton(
@@ -1748,7 +1748,7 @@ fun PlayerScreen(
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        if (commentTotal > 0) "${formatCount(commentTotal)}条评论" else "评论",
+                        if (commentTotal > 0) "${formatCount(commentTotal)}条评论" else "无评论",
                         color = Color.White,
                         fontSize = 17.sp,
                         fontWeight = FontWeight.Bold,
@@ -2530,7 +2530,7 @@ private fun PanelContent(
                         PlayerPanel.QUALITY -> "清晰度"
                         PlayerPanel.RELATED -> "相关剧集"
                         PlayerPanel.DANMAKU -> "弹幕"
-                        PlayerPanel.COMMENTS -> if (commentTotal > 0) "${formatCount(commentTotal)}条评论" else "评论"
+                        PlayerPanel.COMMENTS -> if (commentTotal > 0) "${formatCount(commentTotal)}条评论" else "无评论"
                         else -> ""
                     },
                     color = Color.White,
@@ -3585,7 +3585,7 @@ private fun LandscapeCommentsSidebar(
     modifier: Modifier = Modifier
 ) {
     Column(modifier = modifier.landscapeSidebar(end = true)) {
-        LandscapeSidebarHeader(if (commentTotal > 0) "${formatCount(commentTotal)}条评论" else "评论")
+        LandscapeSidebarHeader(if (commentTotal > 0) "${formatCount(commentTotal)}条评论" else "无评论")
         CommentPanel(
             player = player,
             modifier = Modifier

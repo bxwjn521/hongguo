@@ -420,6 +420,7 @@ fun HomeScreen(
                         onOpenDetail = onOpenDetail,
                         onPlay = onCanvasPlay,
                         signedIn = signedInAccount != null,
+                        accountScope = signedInAccount?.id ?: "anon",
                         onRequestTopBarFocus = { focusCurrentTab() },
                         searchOpen = showSearch,
                         paused = !canvasVisible || !tabActive,

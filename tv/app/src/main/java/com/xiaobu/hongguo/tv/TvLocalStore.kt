@@ -141,6 +141,40 @@ object TvLocalStore {
     @Synchronized
     fun historyList(): List<LocalHistory> = history.sortedByDescending { it.updatedAt }
 
+    /** 持久化官方推荐流分页游标（每个分类+账号隔离），供重启后继续上次分页。 */
+    @Synchronized
+    fun saveFeedSlot(category: String, scope: String, snapshot: String, nextPage: Int) {
+        if (snapshot.isBlank()) return
+        val obj = JSONObject()
+            .put("snapshot", snapshot)
+            .put("nextPage", nextPage.coerceAtLeast(1))
+        prefs?.edit()?.putString("feed_slot_${category}_${scope}", obj.toString())?.apply()
+    }
+
+    @Synchronized
+    fun loadFeedSlot(category: String, scope: String): Pair<String, Int>? = runCatching {
+        val raw = prefs?.getString("feed_slot_${category}_${scope}", null) ?: return null
+        val obj = JSONObject(raw)
+        val snapshot = obj.optString("snapshot")
+        if (snapshot.isBlank()) return null
+        snapshot to obj.optInt("nextPage", 1).coerceAtLeast(1)
+    }.getOrNull()
+
+    @Synchronized
+    fun clearFeedSlot(category: String, scope: String) {
+        prefs?.edit()?.remove("feed_slot_${category}_${scope}")?.apply()
+    }
+
+    @Synchronized
+    fun clearAllFeedSlots() {
+        val p = prefs ?: return
+        val keys = p.all.keys.filter { it.startsWith("feed_slot_") }
+        if (keys.isEmpty()) return
+        val editor = p.edit()
+        keys.forEach { editor.remove(it) }
+        editor.apply()
+    }
+
     @Synchronized
     fun removeHistory(seriesIds: Collection<String>) {
         val targets = seriesIds.map { it.trim() }.filter { it.isNotEmpty() }.toSet()

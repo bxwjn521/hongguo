@@ -2403,7 +2403,9 @@ const app = createApp({
         if (!res.ok || data?.success === false) throw new Error(data?.error || '评论加载失败');
         const items = Array.isArray(data.items) ? data.items : [];
         comments.value = append ? [...comments.value, ...items] : items;
-        commentsTotal.value = Number(data.total) || comments.value.length;
+        commentsTotal.value = (comments.value.length === 0 && !data.hasMore)
+          ? 0
+          : (Number(data.total) || comments.value.length);
         commentsCursor.value = data.nextCursor || '';
         commentsHasMore.value = Boolean(data.hasMore && data.nextCursor);
         commentsLoaded.value = true;
@@ -3590,7 +3592,7 @@ const app = createApp({
     function reloadFeedForAccountChange() {
       reservationListCache.clear();
       if (AUTO_FLOW_TABS.includes(currentTab.value)) {
-        startAutoFlow(currentTab.value, { autoPlay: true });
+        startAutoFlow(currentTab.value, { autoPlay: true, fresh: true });
         return;
       }
       if (viewMode.value !== 'catalog') return;
@@ -3623,6 +3625,73 @@ const app = createApp({
       homeUpcomingFirstVids = [];
       homeBlobStartedKey = '';
       while (flowStepQueue.length) flowStepQueue.shift().resolve();
+    }
+
+    // ===== 无限流本地状态持久化：重新打开从上次的队列/当前剧/游标继续 =====
+    const FLOW_STATE_KEY_PREFIX = 'hongguo_web_flow_state_v1';
+    const LAST_FLOW_TAB_KEY = 'hongguo_web_last_flow_tab_v1';
+    function currentFlowScope() {
+      const id = account.value ? String(account.value.id || account.value.nickname || '') : '';
+      return id.trim() || 'guest';
+    }
+    function flowStateStorageKey(tab, scope = currentFlowScope()) {
+      return `${FLOW_STATE_KEY_PREFIX}:${scope}:${tab}`;
+    }
+    function persistFlowState() {
+      if (!flowTab || !AUTO_FLOW_TABS.includes(flowTab) || !flowHistory.length) return;
+      try {
+        let history = flowHistory.slice();
+        let index = flowHistoryIndex;
+        const maxHistory = 80;
+        if (history.length > maxHistory) {
+          const start = Math.max(0, Math.min(index - 20, history.length - maxHistory));
+          history = history.slice(start, start + maxHistory);
+          index -= start;
+        }
+        if (!Number.isInteger(index) || index < 0) index = 0;
+        if (index >= history.length) index = history.length - 1;
+        const payload = {
+          version: 1,
+          savedAt: Date.now(),
+          tab: flowTab,
+          history,
+          historyIndex: index,
+          pending: flowPending.slice(0, 120),
+          seenIds: [...flowSeenIds].slice(-1000),
+          nextPage: flowNextPage,
+          hasMore: flowHasMore,
+          allowSwiped: flowAllowSwiped,
+        };
+        localStorage.setItem(flowStateStorageKey(flowTab), JSON.stringify(payload));
+      } catch (_) {}
+    }
+    function restoreFlowState(tab) {
+      try {
+        const raw = localStorage.getItem(flowStateStorageKey(tab));
+        if (!raw) return null;
+        const parsed = JSON.parse(raw);
+        if (!parsed || parsed.tab !== tab || !Array.isArray(parsed.history)) return null;
+        const history = parsed.history.filter(item => item && item.series_id);
+        if (!history.length) return null;
+        let index = Number(parsed.historyIndex);
+        if (!Number.isFinite(index)) index = 0;
+        index = Math.max(0, Math.min(Math.floor(index), history.length - 1));
+        const pending = Array.isArray(parsed.pending)
+          ? parsed.pending.filter(item => item && item.series_id)
+          : [];
+        return {
+          history,
+          historyIndex: index,
+          pending,
+          seenIds: Array.isArray(parsed.seenIds) ? parsed.seenIds.map(String).filter(Boolean) : [],
+          nextPage: Math.max(1, Number(parsed.nextPage) || 1),
+          hasMore: parsed.hasMore !== false,
+          allowSwiped: parsed.allowSwiped === true,
+        };
+      } catch (_) { return null; }
+    }
+    function clearFlowState(tab, scope = currentFlowScope()) {
+      try { localStorage.removeItem(flowStateStorageKey(tab, scope)); } catch (_) {}
     }
 
     function enterFlowDetail(options = {}) {
@@ -3828,12 +3897,29 @@ const app = createApp({
 
     async function appendFlowPage(gen, allowSwiped = false) {
       if (!flowHasMore || !flowTab) return false;
-      const page = flowNextPage;
-      const response = await fetch(`/api/catalog?category=${encodeURIComponent(flowTab)}&page=${page}`, { headers: accountAuthHeaders() });
-      if (!response.ok) throw new Error(`加载失败 (${response.status})`);
-      const data = await response.json();
+      const requestPage = async (page) => {
+        const response = await fetch(`/api/catalog?category=${encodeURIComponent(flowTab)}&page=${page}`, { headers: accountAuthHeaders() });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok || data?.error || data?.success === false) {
+          throw new Error(data?.error || `加载失败 (${response.status})`);
+        }
+        return data;
+      };
+      let page = flowNextPage;
+      let data;
+      try {
+        data = await requestPage(page);
+      } catch (err) {
+        const msg = String(err?.message || '');
+        // 服务端会话过期/重启/游标丢失：从第 1 页重建会话，已展示集合继续用于去重
+        if (page > 1 && /分页记录已失效|重新加载第 1 页|推荐已刷新|重新获取|游标|尚未翻到该页|请从当前页继续/.test(msg)) {
+          page = 1;
+          data = await requestPage(1);
+        } else {
+          throw err;
+        }
+      }
       if (gen !== flowGeneration) return false;
-      if (data?.error || data?.success === false) throw new Error(data?.error || '加载失败');
       flowNextPage = page + 1;
       flowHasMore = !!data?.hasMore;
       const results = Array.isArray(data?.results) ? data.results : [];
@@ -3845,6 +3931,7 @@ const app = createApp({
         flowSeenIds.add(id);
         flowPending.push(item);
       }
+      persistFlowState();
       return flowPending.length > 0;
     }
 
@@ -3858,6 +3945,7 @@ const app = createApp({
         if (!prev) return false;
         flowHistoryIndex -= 1;
         flowSwitching.value = true;
+        persistFlowState();
         // 不等待加载完成；上一部若无播放记录则停在最后一集，有记录则恢复记录集数
         openTheater(prev, { autoFlow: true, autoPlay: true, fallbackTarget: 'last' });
         return true;
@@ -3880,6 +3968,7 @@ const app = createApp({
         flowHistoryIndex = flowHistory.length - 1;
       }
       flowSwitching.value = true;
+      persistFlowState();
       // 下一部若没有播放记录则停在第 1 集；有记录则恢复记录集数；不等待视频加载
       openTheater(next, { autoFlow: true, autoPlay: true });
       return true;
@@ -4096,7 +4185,7 @@ const app = createApp({
       startHomeBlobPrefetch();
     }
 
-    async function startAutoFlow(tab = currentTab.value, { autoPlay = false } = {}) {
+    async function startAutoFlow(tab = currentTab.value, { autoPlay = false, fresh = false } = {}) {
       if (!AUTO_FLOW_TABS.includes(tab)) return;
       resetFlowState();
       const gen = flowGeneration;
@@ -4108,6 +4197,24 @@ const app = createApp({
       currentDramas.value = [];
       catalogScrollTop = 0;
       try {
+        if (fresh) clearFlowState(tab);
+        const saved = fresh ? null : restoreFlowState(tab);
+        if (saved) {
+          flowHistory = saved.history;
+          flowHistoryIndex = saved.historyIndex;
+          flowPending = saved.pending;
+          flowSeenIds = new Set(saved.seenIds);
+          flowNextPage = saved.nextPage;
+          flowHasMore = saved.hasMore;
+          flowAllowSwiped = saved.allowSwiped;
+          const current = flowHistory[flowHistoryIndex];
+          flowBootLoading.value = false;
+          if (current) {
+            persistFlowState();
+            await openTheater(current, { autoFlow: true, autoPlay: !!autoPlay });
+            return;
+          }
+        }
         const next = await takeNextFlowCandidate(gen);
         if (gen !== flowGeneration) return;
         if (!next) {
@@ -4118,6 +4225,7 @@ const app = createApp({
         flowHistory.push(next);
         flowHistoryIndex = 0;
         flowBootLoading.value = false;
+        persistFlowState();
         // 初始打开/刷新默认先停在播放按钮；由用户点击切换标签/重试进入首页时直接自动播放
         await openTheater(next, { autoFlow: true, autoPlay: !!autoPlay });
       } catch (err) {
@@ -4155,6 +4263,7 @@ const app = createApp({
         if (!target) return { stop: true };
         flowHistoryIndex -= 1;
         flowSwitching.value = true;
+        persistFlowState();
         // 不等待详情/视频加载完成，连续滑动/按键可以继续切换；旧请求由 theaterRequest 自动作废
         openTheater(target, {
           autoFlow: true,
@@ -4185,6 +4294,7 @@ const app = createApp({
         flowHistoryIndex = flowHistory.length - 1;
       }
       flowSwitching.value = true;
+      persistFlowState();
       // 不等待详情/视频加载完成，连续滑动/按键可以继续切换；旧请求由 theaterRequest 自动作废
       openTheater(next, {
         autoFlow: true,
@@ -4388,6 +4498,7 @@ const app = createApp({
       showSearchHistory.value = false;
       closeSearchInput();
       updateSearchHistory('add', submittedKeyword);
+      if (flowTab && AUTO_FLOW_TABS.includes(flowTab)) persistFlowState();
       currentTab.value = 'search';
       currentPage.value = 1;
       catalogError.value = null;
@@ -4417,7 +4528,11 @@ const app = createApp({
       if (!options?.keepMouseForward) mouseForwardStack.length = 0;
       characterSearchReturn = null;
       searchReturnState = null;
+      if (flowTab && AUTO_FLOW_TABS.includes(flowTab)) persistFlowState();
       currentTab.value = tab;
+      if (AUTO_FLOW_TABS.includes(tab)) {
+        try { localStorage.setItem(LAST_FLOW_TAB_KEY, tab); } catch (_) {}
+      }
       catalogError.value = null;
       showBackToTop.value = false;
       leaveTheater();
@@ -7645,16 +7760,25 @@ const app = createApp({
       applyPlaybackPauseState('overlay', active);
     }, { immediate: true });
 
-    onMounted(() => {
+    onMounted(async () => {
       fetchDeviceInfo();
-      restoreAccount();
+      await restoreAccount();
       loadAppConfig();
       // 启动时静默检查一次更新；结果供菜单红点与手工检查入口复用。
       checkForUpdate();
       loadPreferences();
       loadSearchHistory();
-      if (AUTO_FLOW_TABS.includes(currentTab.value)) startAutoFlow(currentTab.value);
-      else loadCatalog();
+      let initialTab = currentTab.value;
+      try {
+        const savedTab = localStorage.getItem(LAST_FLOW_TAB_KEY);
+        if (savedTab && AUTO_FLOW_TABS.includes(savedTab)) initialTab = savedTab;
+      } catch (_) {}
+      if (AUTO_FLOW_TABS.includes(initialTab)) {
+        currentTab.value = initialTab;
+        startAutoFlow(initialTab);
+      } else {
+        loadCatalog();
+      }
       window.addEventListener('keydown', handleKeyDown);
       window.addEventListener('pointerup', stopDanmakuHold, true);
       window.addEventListener('pointercancel', stopDanmakuHold, true);
@@ -7674,6 +7798,7 @@ const app = createApp({
       document.addEventListener?.('focusin', handleGlobalFocusIn);
       document.addEventListener?.('visibilitychange', handleVisibilityChange);
       window.addEventListener('pagehide', saveProgressNow);
+      window.addEventListener('pagehide', persistFlowState);
       document.addEventListener?.('fullscreenchange', fullscreenChanged);
       if (navigator.mediaSession) {
         const actions = { play: () => videoEl.value?.play(), pause: () => videoEl.value?.pause(), previoustrack: playPrevEpisode, nexttrack: playNextEpisode };
@@ -7755,6 +7880,7 @@ const app = createApp({
       document.removeEventListener?.('focusin', handleGlobalFocusIn);
       document.removeEventListener?.('visibilitychange', handleVisibilityChange);
       window.removeEventListener('pagehide', saveProgressNow);
+      window.removeEventListener('pagehide', persistFlowState);
       document.removeEventListener?.('fullscreenchange', fullscreenChanged);
       clearDetailChromeTimer();
       clearFlowHomeChromeTimer();
@@ -7947,7 +8073,7 @@ const app = createApp({
       loadAccountSessions, revokeAccountSession, copyDeviceId, clearClientLocalDataAndReload,
       editingSessionId, editingSessionName, sessionRenameBusy, trafficResetBusyId, startEditSessionName, cancelEditSessionName, saveSessionName, formatTrafficSpeed, formatTrafficVolume, resetSessionTraffic,
       randomMode, randomLoading, playRandomSeries, toggleRandomMode, prefetchNext,
-      openSidebarTab, comments, commentsTotal, commentsHasMore, commentsLoading, commentsError,
+      openSidebarTab, comments, commentsTotal, commentsLoaded, commentsHasMore, commentsLoading, commentsError,
       commentText, commentSending, replyTarget, commentReplyState, loadComments, loadMoreComments,
       loadReplies, toggleReplies, startReply, cancelReply, submitComment, likeComment, likeReply,
       deleteComment, deleteReply, formatCommentTime, parseCommentRichText, replyCommentText, commentPreviewReplies, commentImagePreview, openCommentImage, onCommentImageError, onCommentEmojiError, danmakuInput, danmakuSending, sendDanmaku

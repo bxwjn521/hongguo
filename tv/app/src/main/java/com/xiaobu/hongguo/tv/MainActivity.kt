@@ -71,6 +71,7 @@ private const val KEY_SCHEME = "scheme"
 private const val KEY_BASE_URL = "base_url"
 private const val KEY_DEVICE_ID = "device_id"
 private const val KEY_ACCOUNT_TOKEN = "account_token"
+private const val KEY_HOME_TAB = "home_tab"
 private val DEVICE_ID_RE = Regex("^[A-Za-z0-9_-]{8,64}$")
 
 @Composable
@@ -170,7 +171,9 @@ private fun AppRoot() {
         exoPlayer.addListener(listener)
         onDispose { exoPlayer.removeListener(listener) }
     }
-    var homeTab by remember { mutableStateOf(HomeTab.RECOMMEND) }
+    var homeTab by remember {
+        mutableStateOf(runCatching { HomeTab.valueOf(prefs.getString(KEY_HOME_TAB, "").orEmpty()) }.getOrDefault(HomeTab.RECOMMEND))
+    }
     var playerBackTarget by remember { mutableStateOf<AppScreen>(AppScreen.Home) }
     var pendingRestore by remember { mutableStateOf<PlaybackSnapshot?>(null) }
     var pendingSearchRestore by remember { mutableStateOf<SearchSession?>(null) }
@@ -265,7 +268,7 @@ private fun AppRoot() {
         )
         AppScreen.Home -> HomeScreen(
             initialTab = homeTab,
-            onTabChanged = { homeTab = it },
+            onTabChanged = { homeTab = it; prefs.edit().putString(KEY_HOME_TAB, it.name).apply() },
             onOpenDetail = { drama -> screen = AppScreen.Detail(drama) },
             onPlay = { detail, episodeIndex ->
                 playerBackTarget = AppScreen.Home

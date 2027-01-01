@@ -1165,12 +1165,12 @@ fun CommentPanel(
             .onSizeChanged { panelAvailPx = it.height }
     ) {
         if (rows.isEmpty() && loading) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator(Modifier.size(26.dp), color = Accent)
             }
         } else if (rows.isEmpty()) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text(error ?: "暂无评论", color = TextSub, fontSize = 15.sp)
+            Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                Text(error ?: "无评论", color = TextSub, fontSize = 15.sp)
             }
         } else {
             LazyColumn(state = listState, modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) {

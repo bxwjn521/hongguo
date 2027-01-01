@@ -15,8 +15,13 @@ object AppSettings {
     private const val KEY_NAS_URL = "nas_url"
     private const val KEY_NAS_RESOLVED_URL = "nas_resolved_url"
     private const val KEY_NAS_DEVICE_ID = "nas_device_id"
+    private const val KEY_HOME_TAB = "home_tab"
     private var prefs: SharedPreferences? = null
     private var loaded = false
+
+    /** 上次停留的首页标签，重新打开回到同一个无限流。 */
+    var homeTab by mutableStateOf("RECOMMEND")
+        private set
 
     /** 是否允许使用移动数据下载；关闭后仅在 WiFi 下下载，连上 WiFi 自动继续。 */
     var allowMobileDownload by mutableStateOf(true)
@@ -61,12 +66,20 @@ object AppSettings {
             .distinct()
             .joinToString(" ")
             .ifBlank { "Android 平板" }
+        homeTab = p.getString(KEY_HOME_TAB, "RECOMMEND").orEmpty().ifBlank { "RECOMMEND" }
     }
 
     fun updateAllowMobileDownload(enabled: Boolean) {
         if (allowMobileDownload == enabled) return
         allowMobileDownload = enabled
         prefs?.edit()?.putBoolean(KEY_DOWNLOAD_MOBILE, enabled)?.apply()
+    }
+
+    fun updateHomeTab(tab: String) {
+        val clean = tab.trim().ifBlank { "RECOMMEND" }
+        if (homeTab == clean) return
+        homeTab = clean
+        prefs?.edit()?.putString(KEY_HOME_TAB, clean)?.apply()
     }
 
     fun updatePersonalizedFeed(enabled: Boolean) {

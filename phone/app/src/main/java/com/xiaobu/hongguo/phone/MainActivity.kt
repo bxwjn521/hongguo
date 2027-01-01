@@ -266,7 +266,7 @@ private fun PhoneApp(debugScreen: String? = null) {
 
     var screen by remember { mutableStateOf<PhoneScreen>(if (debugScreen == "rank") PhoneScreen.Catalog else PhoneScreen.Home) }
     var returnScreen by remember { mutableStateOf<PhoneScreen>(PhoneScreen.Home) }
-    var homeTab by remember { mutableStateOf(FeedTab.RECOMMEND) }
+    var homeTab by remember { mutableStateOf(runCatching { FeedTab.valueOf(AppSettings.homeTab) }.getOrDefault(FeedTab.RECOMMEND)) }
     var homeReservationSelected by remember { mutableStateOf(false) }
     var homeAutoPlayEnabled by remember { mutableStateOf(true) }
     var showSearch by remember { mutableStateOf(false) }
@@ -559,7 +559,7 @@ private fun PhoneApp(debugScreen: String? = null) {
                     homeState = homeState,
                     player = player,
                     tab = homeTab,
-                    onTabChanged = { homeTab = it },
+                    onTabChanged = { homeTab = it; AppSettings.updateHomeTab(it.name) },
                     onOpenSearch = { showSearch = true },
                     onPlay = { series, detail, index -> openPlayerAnimated(series, detail, index) },
                     reservationSelected = homeReservationSelected,
@@ -622,7 +622,7 @@ private fun PhoneApp(debugScreen: String? = null) {
                 homeState = homeState,
                 player = player,
                 tab = homeTab,
-                onTabChanged = { homeTab = it },
+                onTabChanged = { homeTab = it; AppSettings.updateHomeTab(it.name) },
                 onOpenSearch = { showSearch = true },
                 onPlay = { series, detail, index -> openPlayerAnimated(series, detail, index) },
                 reservationSelected = homeReservationSelected,

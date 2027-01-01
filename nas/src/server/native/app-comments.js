@@ -180,11 +180,15 @@ function parseListPayload(payload, parser) {
   let hasMore = info.has_more;
   if (hasMore === undefined) hasMore = data.has_more;
   if (typeof hasMore === 'string') hasMore = ['1', 'true', 'yes'].includes(hasMore.toLowerCase());
+  const effectiveHasMore = hasMore !== false && Boolean(nextCursor);
+  const rawTotal = nonNegative(info.total) ?? items.length;
+  // 服务端 total 可能包含被隐藏/过滤的评论：本页无任何可见评论且无更多时按无评论处理
+  const effectiveTotal = !items.length && !effectiveHasMore ? 0 : rawTotal;
   return {
     items,
     nextCursor: nextCursor || '',
-    hasMore: hasMore !== false && Boolean(nextCursor),
-    total: nonNegative(info.total) ?? items.length,
+    hasMore: effectiveHasMore,
+    total: effectiveTotal,
   };
 }
 

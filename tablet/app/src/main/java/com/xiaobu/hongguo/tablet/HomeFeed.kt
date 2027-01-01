@@ -17,6 +17,9 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.activity.compose.BackHandler
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.animation.core.animateFloatAsState
 import android.graphics.Bitmap
 import androidx.compose.foundation.Canvas
@@ -157,6 +160,13 @@ class HomeFeedState(private val repository: ContentRepository) {
 
     fun state(tab: FeedTab) = tabs.getValue(tab)
 
+    /** 每个首页标签按当前登录账号隔离缓存，避免切换账号后串用分页快照。 */
+    private fun cacheKey(tab: FeedTab): String {
+        val cookie = AccountManager.currentCredentials()?.cookie.orEmpty()
+        val scope = if (cookie.isBlank()) "guest" else Integer.toHexString(cookie.hashCode())
+        return "${tab.name}:$scope"
+    }
+
     fun hintFor(seriesId: String): TrialHint? = hints[seriesId]
 
     /** 当前播放器里装着哪个首页标签的视频；切到其他标签时保持该标签的播放器会话。 */
@@ -169,6 +179,7 @@ class HomeFeedState(private val repository: ContentRepository) {
         st.lastPositionMs = positionMs.coerceAtLeast(0L)
         st.hasSession = true
         playerTab = tab
+        if (st.items.isNotEmpty()) saveCache(tab)
     }
 
     fun savePlaybackSession(tab: FeedTab, player: PhonePlayer) {
@@ -182,16 +193,29 @@ class HomeFeedState(private val repository: ContentRepository) {
     suspend fun ensureLoaded(tab: FeedTab) {
         val st = state(tab)
         if (st.loaded || st.loading || st.items.isNotEmpty()) return
-        // 启动时不再重复展示上次缓存的首部剧集：把缓存里的已看过的剧标记为已刷，
-        // 尽量续接上次游标，然后直接请求新的一批账号推荐。
-        val cached = FeedCache.load(tab.name)
-        if (cached != null) {
-            cached.items.forEach { SwipedSeriesStore.markSwiped(it.id) }
+        // 恢复上次未刷完的队列与停留位置：不再把缓存剧集标记为已刷后跳到新一批，
+        // 而是从上次的队列位置继续，后续翻页沿用游标快照。
+        val cached = FeedCache.load(cacheKey(tab))
+        if (cached != null && cached.items.isNotEmpty()) {
             cached.hints.forEach { (id, hint) -> hints[id] = hint }
-            if (cached.cursor.isNotBlank() && st.cursor.restore(cached.cursor)) {
+            st.items.addAll(cached.items)
+            st.lastPage = cached.lastPage.coerceIn(0, (cached.items.size - 1).coerceAtLeast(0))
+            st.lastSeriesId = cached.lastSeriesId
+            st.lastEpisodeIndex = cached.lastEpisodeIndex
+            st.lastPositionMs = cached.lastPositionMs
+            st.hasSession = cached.hasSession && cached.lastSeriesId.isNotBlank()
+            val cursorRestored = cached.cursor.isNotBlank() && st.cursor.restore(cached.cursor, cached.nextPage)
+            if (cursorRestored) {
                 st.nextPage = cached.nextPage.coerceAtLeast(1)
                 st.hasMore = cached.hasMore
+            } else {
+                st.cursor = RecommendationCursor()
+                st.nextPage = 1
+                st.hasMore = true
             }
+            st.loaded = true
+            st.loading = false
+            return
         }
         loadNext(tab, startupOnly = true)
     }
@@ -199,8 +223,26 @@ class HomeFeedState(private val repository: ContentRepository) {
     private fun saveCache(tab: FeedTab) {
         val st = state(tab)
         if (st.items.isEmpty()) return
-        val tail = st.items.takeLast(30)
-        FeedCache.save(tab.name, tail, st.cursor.snapshot(), st.nextPage, st.hasMore, hints)
+        val currentSeriesIndex = st.items.indexOfFirst { it.id == st.lastSeriesId }
+        val currentIndex = if (currentSeriesIndex >= 0) currentSeriesIndex else st.lastPage.coerceIn(0, (st.items.size - 1).coerceAtLeast(0))
+        val maxItems = 120
+        val start = if (st.items.size <= maxItems) 0 else (currentIndex - 20).coerceIn(0, st.items.size - maxItems)
+        val end = minOf(st.items.size, start + maxItems)
+        val savedItems = st.items.subList(start, end).toList()
+        val savedLastPage = (currentIndex - start).coerceIn(0, (savedItems.size - 1).coerceAtLeast(0))
+        FeedCache.save(
+            key = cacheKey(tab),
+            items = savedItems,
+            cursor = st.cursor.snapshot(),
+            nextPage = st.nextPage,
+            hasMore = st.hasMore,
+            hints = hints,
+            lastPage = savedLastPage,
+            lastSeriesId = st.lastSeriesId,
+            lastEpisodeIndex = st.lastEpisodeIndex,
+            lastPositionMs = st.lastPositionMs,
+            hasSession = st.hasSession,
+        )
     }
 
     suspend fun refresh(tab: FeedTab) {
@@ -222,6 +264,7 @@ class HomeFeedState(private val repository: ContentRepository) {
         st.lastPositionMs = 0L
         st.hasSession = false
         if (playerTab == tab) playerTab = null
+        FeedCache.clear(cacheKey(tab))
         loadNext(tab)
     }
 
@@ -273,16 +316,7 @@ class HomeFeedState(private val repository: ContentRepository) {
             if (generation != st.generation) return
             st.loaded = true
             if (st.items.isEmpty()) st.error = "推荐加载失败，请稍后重试"
-            else {
-                val cacheItems = st.items.takeLast(30)
-                val cacheCursor = st.cursor.snapshot()
-                val cacheNextPage = st.nextPage
-                val cacheHasMore = st.hasMore
-                val cacheHints = hints.toMap()
-                withContext(Dispatchers.IO) {
-                    FeedCache.save(tab.name, cacheItems, cacheCursor, cacheNextPage, cacheHasMore, cacheHints)
-                }
-            }
+            else saveCache(tab)
         } catch (e: Exception) {
             if (e is kotlinx.coroutines.CancellationException) throw e
             if (generation != st.generation) return
@@ -414,6 +448,17 @@ fun HomeFeedScreen(
     // 离开当前标签（切标签/进入预约页/离开首页）前保存播放会话，回来时继续播放
     androidx.compose.runtime.DisposableEffect(tab) {
         onDispose { homeState.savePlaybackSession(tab, player) }
+    }
+    // 切到后台/退到桌面时也保存当前位置，下次打开从该剧该进度继续
+    val lifecycleOwner = LocalLifecycleOwner.current
+    androidx.compose.runtime.DisposableEffect(lifecycleOwner, tab) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+                if (homeState.playerTab == tab) homeState.savePlaybackSession(tab, player)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
     LaunchedEffect(commentsFor != null, landscapePane) {
         if (!landscapePane) {
@@ -642,7 +687,7 @@ fun HomeFeedScreen(
                         val targetIdx = if (sessionMatch) st.lastEpisodeIndex else (hist?.episodeIndex ?: 0)
                         val idx = targetIdx.coerceIn(0, (cached.episodes.size - 1).coerceAtLeast(0))
                         val pos = when {
-                            sessionMatch -> st.lastPositionMs
+                            sessionMatch -> if (st.lastPositionMs > 0L) st.lastPositionMs else if (idx == (hist?.episodeIndex ?: -1)) hist?.positionMs ?: 0L else 0L
                             idx == (hist?.episodeIndex ?: -1) -> hist?.positionMs ?: 0L
                             else -> 0L
                         }
@@ -657,7 +702,7 @@ fun HomeFeedScreen(
                         if (canHintPlay && hint != null) {
                             player.rememberHint(series, hint.episodeId)
                             val placeholder = Detail(series, listOf(hint.episodeId))
-                            val pos = if (sessionMatch) st.lastPositionMs else hist?.positionMs ?: 0L
+                            val pos = if (sessionMatch) (if (st.lastPositionMs > 0L) st.lastPositionMs else hist?.positionMs ?: 0L) else hist?.positionMs ?: 0L
                             homeState.updateSession(tab, series.id, 0, pos)
                             player.play(series, placeholder, 0, pos, autoPlay = true)
                             scope.launch {
@@ -672,7 +717,7 @@ fun HomeFeedScreen(
                             val targetIdx = if (sessionMatch) st.lastEpisodeIndex else (hist?.episodeIndex ?: 0)
                             val idx = targetIdx.coerceIn(0, (detail.episodes.size - 1).coerceAtLeast(0))
                             val pos = when {
-                                sessionMatch -> st.lastPositionMs
+                                sessionMatch -> if (st.lastPositionMs > 0L) st.lastPositionMs else if (idx == (hist?.episodeIndex ?: -1)) hist?.positionMs ?: 0L else 0L
                                 idx == (hist?.episodeIndex ?: -1) -> hist?.positionMs ?: 0L
                                 else -> 0L
                             }
@@ -903,7 +948,7 @@ fun HomeFeedScreen(
                         }
                     }
                     Text(
-                        if (commentTotal > 0) "${formatCount(commentTotal)}条评论" else "评论",
+                        if (commentTotal > 0) "${formatCount(commentTotal)}条评论" else "无评论",
                         color = Color.White,
                         fontSize = 16.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -1284,7 +1329,7 @@ private fun FeedPageOverlay(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     FeedActionButton("播放", onClick = onOpenPlay) { PlayActionIcon() }
-                    FeedActionButton(if (commentCount > 0) formatCount(commentCount) else "评论", onClick = onOpenComments) { CommentActionIcon() }
+                    FeedActionButton(if (commentCount > 0) formatCount(commentCount) else "无评论", onClick = onOpenComments) { CommentActionIcon() }
                     FeedActionButton(if (favoriteCount > 0) formatCount(favoriteCount) else "收藏", onClick = {
                         if (!AccountManager.signedIn) {
                             Toast.makeText(context, "请先登录", Toast.LENGTH_SHORT).show()

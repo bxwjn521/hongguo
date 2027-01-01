@@ -1563,6 +1563,7 @@ fun PlayerScreen(
         val page = runCatching { ApiClient.getComments(seriesId, vid, "", 30) }.getOrNull()
         if (currentDetail.seriesId == seriesId && episode?.vid == vid) {
             hotComments = page?.items.orEmpty()
+            commentsTotal = page?.total ?: 0
         }
     }
 
@@ -1584,7 +1585,7 @@ fun PlayerScreen(
         commentError = null
         replyStates.clear()
         if (seriesId.isBlank() || vid.isBlank()) {
-            commentError = "暂无评论"
+            commentError = "无评论"
             return@LaunchedEffect
         }
         commentsLoading = true
@@ -2175,7 +2176,7 @@ fun PlayerScreen(
                         )
                         Spacer(Modifier.width(controlGap))
                         PlayerControlButton(
-                            label = "评论",
+                            label = if (commentsTotal > 0) "评论" else "无评论",
                             modifier = Modifier
                                 .focusRequester(commentsFocus)
                                 .onFocusChanged { if (it.isFocused) focusedControlIndex = 10 },
@@ -3804,7 +3805,7 @@ private fun PlayerCommentsSidebar(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = if (total > 0) "评论 (${formatCount(total.toLong())})" else "评论",
+                text = if (total > 0) "评论 (${formatCount(total.toLong())})" else "无评论",
                 color = Color.White,
                 fontSize = 24.sp,
                 fontWeight = FontWeight.Bold
@@ -3823,7 +3824,7 @@ private fun PlayerCommentsSidebar(
             }
             comments.isEmpty() -> {
                 Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
-                    Text("暂无评论", color = TextSub, fontSize = 19.sp)
+                    Text("无评论", color = TextSub, fontSize = 19.sp)
                 }
             }
             else -> {

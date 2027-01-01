@@ -178,7 +178,7 @@ private fun LandscapeHomeCommentsPanel(
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
             Text(
-                if (total > 0) "${formatCount(total)}条评论" else "评论",
+                if (total > 0) "${formatCount(total)}条评论" else "无评论",
                 color = TextMain,
                 fontSize = 18.sp,
                 fontWeight = FontWeight.Bold,
@@ -360,7 +360,7 @@ private fun LandscapeHomeInfoPanel(
                             .padding(horizontal = 16.dp, vertical = 9.dp)
                     ) {
                         Text(
-                            if (commentTotal > 0) "评论 ${formatCount(commentTotal)}" else "评论",
+                            if (commentTotal > 0) "评论 ${formatCount(commentTotal)}" else "无评论",
                             color = TextMain,
                             fontSize = 13.sp
                         )

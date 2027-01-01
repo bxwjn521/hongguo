@@ -141,6 +141,7 @@ fun AutoFlowTabContent(
     onOpenDetail: (Drama) -> Unit,
     onPlay: (SeriesDetail, Int) -> Unit,
     signedIn: Boolean = false,
+    accountScope: String = "anon",
     onRequestTopBarFocus: () -> Unit,
     searchOpen: Boolean = false,
     paused: Boolean = false,
@@ -160,7 +161,10 @@ fun AutoFlowTabContent(
     val pausedState = rememberUpdatedState(paused)
     var canvasFocused by remember { mutableStateOf(false) }
 
-    val restoredDrama = restoreSnapshot?.detail?.let { d ->
+    val flowScope = accountScope.trim().ifBlank { "anon" }
+    val flowStore = remember { TvFlowStore(context) }
+    val savedFlow = remember(category, flowScope) { flowStore.loadFlow(category, flowScope) }
+    val snapshotDrama = restoreSnapshot?.detail?.let { d ->
         Drama(
             seriesId = d.seriesId,
             title = d.title,
@@ -172,25 +176,61 @@ fun AutoFlowTabContent(
             badgeColor = d.badgeColor
         )
     }
-    val flowPending = remember(category) { mutableListOf<Drama>() }
-    // 从播放页返回时把当前剧放回历史，向下滑后再向上滑可返回该剧
+    val snapshotSeriesId = snapshotDrama?.seriesId.orEmpty()
+    val savedMatchesSnapshot = savedFlow != null && snapshotSeriesId.isNotBlank() &&
+        savedFlow.history.any { it.seriesId == snapshotSeriesId }
+    val useSavedQueue = savedFlow != null && (snapshotDrama == null || savedMatchesSnapshot)
+    val savedCurrent = savedFlow?.takeIf { it.history.isNotEmpty() }?.let { sf ->
+        sf.history.getOrNull(sf.historyIndex.coerceIn(0, sf.history.lastIndex))
+    }
+    val restoredDrama = snapshotDrama ?: savedCurrent
+    val initialHistory = when {
+        useSavedQueue -> savedFlow!!.history
+        snapshotDrama != null -> listOf(snapshotDrama)
+        else -> emptyList()
+    }
+    val initialHistoryIndex = when {
+        useSavedQueue -> {
+            if (savedMatchesSnapshot) {
+                savedFlow!!.history.indexOfFirst { it.seriesId == snapshotSeriesId }.coerceAtLeast(0)
+            } else {
+                savedFlow!!.historyIndex.coerceIn(0, savedFlow.history.lastIndex)
+            }
+        }
+        snapshotDrama != null -> 0
+        else -> -1
+    }
+    val flowPending = remember(category) {
+        mutableListOf<Drama>().apply { if (useSavedQueue) addAll(savedFlow!!.pending) }
+    }
+    // 从播放页返回/冷启动恢复时把当前剧放回历史，向下滑后再向上滑可返回之前的剧
     val flowHistory = remember(category) {
-        mutableListOf<Drama>().apply {
-            if (restoredDrama != null) add(restoredDrama)
+        mutableListOf<Drama>().apply { addAll(initialHistory) }
+    }
+    val flowSeenIds = remember(category) {
+        mutableSetOf<String>().apply {
+            if (useSavedQueue) addAll(savedFlow!!.seenIds)
+            if (snapshotSeriesId.isNotBlank()) add(snapshotSeriesId)
+            restoredDrama?.seriesId?.takeIf { it.isNotBlank() }?.let { add(it) }
         }
     }
-    val flowSeenIds = remember(category) { mutableSetOf<String>() }
     val flowMutex = remember(category) { Mutex() }
     val flowPageMutex = remember(category) { Mutex() }
-    var flowHistoryIndex by remember(category) { mutableStateOf(if (restoredDrama != null) 0 else -1) }
-    var flowNextPage by remember(category) { mutableStateOf(1) }
-    var flowHasMore by remember(category) { mutableStateOf(true) }
+    var flowHistoryIndex by remember(category) { mutableStateOf(initialHistoryIndex) }
+    var flowNextPage by remember(category) { mutableStateOf(if (useSavedQueue) savedFlow!!.nextPage else 1) }
+    var flowHasMore by remember(category) { mutableStateOf(if (useSavedQueue) savedFlow!!.hasMore else true) }
     var flowPendingVersion by remember(category) { mutableIntStateOf(0) }
-    var flowAllowSwiped by remember(category) { mutableStateOf(false) }
+    var flowAllowSwiped by remember(category) { mutableStateOf(if (useSavedQueue) savedFlow!!.allowSwiped else false) }
     var currentDrama by remember(category) { mutableStateOf<Drama?>(restoredDrama) }
     var loading by remember(category) { mutableStateOf(true) }
     var error by remember(category) { mutableStateOf<String?>(null) }
-    var currentEpisodeIndex by remember(category) { mutableStateOf(restoreSnapshot?.episodeIndex ?: 1) }
+    var currentEpisodeIndex by remember(category) {
+        mutableStateOf(
+            restoreSnapshot?.episodeIndex
+                ?: savedFlow?.takeIf { it.currentSeriesId == restoredDrama?.seriesId }?.currentEpisodeIndex
+                ?: 1
+        )
+    }
     var currentDetail by remember(category) { mutableStateOf(restoreSnapshot?.detail) }
     var loadingDetail by remember(category) { mutableStateOf(false) }
     var endedTick by remember(category) { mutableIntStateOf(0) }
@@ -198,12 +238,54 @@ fun AutoFlowTabContent(
 
     val arrowHold = remember(category) { ArrowHoldState() }
     val searchOpenState = rememberUpdatedState(searchOpen || paused || !active || !ownsPlayer)
-    val canvasProgress = remember(category) { mutableMapOf<String, CanvasProgress>() }
+    val canvasProgress = remember(category) {
+        mutableMapOf<String, CanvasProgress>().apply {
+            if (snapshotDrama == null && useSavedQueue && restoredDrama != null &&
+                savedFlow!!.currentSeriesId == restoredDrama.seriesId && savedFlow.currentEpisodeIndex > 0
+            ) {
+                put(restoredDrama.seriesId, CanvasProgress(savedFlow.currentEpisodeIndex, savedFlow.currentPositionMs))
+            }
+        }
+    }
     val detailCache = remember(category) { mutableMapOf<String, SeriesDetail>() }
     var initialized by remember(category) { mutableStateOf(false) }
-    var savedPositionMs by remember(category) { mutableStateOf(0L) }
+    var savedPositionMs by remember(category) {
+        mutableStateOf(
+            if (snapshotDrama == null && useSavedQueue && savedFlow!!.currentSeriesId == restoredDrama?.seriesId) {
+                savedFlow.currentPositionMs.coerceAtLeast(0L)
+            } else 0L
+        )
+    }
     var restoreToken by remember(category) { mutableIntStateOf(0) }
     var restoreJob by remember(category) { mutableStateOf<Job?>(null) }
+
+    fun persistFlowState() {
+        if (flowHistory.isEmpty()) return
+        val idx = flowHistoryIndex.coerceIn(0, flowHistory.lastIndex)
+        val currentSeriesId = currentDetail?.seriesId?.takeIf { it.isNotBlank() }
+            ?: currentDrama?.seriesId
+            ?: flowHistory.getOrNull(idx)?.seriesId
+            ?: return
+        val episodeIndex = currentEpisodeIndex.coerceAtLeast(1)
+        val positionMs = savedPositionMs.coerceAtLeast(0L)
+        flowStore.saveFlow(
+            category,
+            flowScope,
+            SavedFlowState(
+                history = flowHistory.toList(),
+                historyIndex = idx,
+                pending = flowPending.toList(),
+                seenIds = flowSeenIds.toList(),
+                nextPage = flowNextPage.coerceAtLeast(1),
+                hasMore = flowHasMore,
+                allowSwiped = flowAllowSwiped,
+                currentSeriesId = currentSeriesId,
+                currentEpisodeIndex = episodeIndex,
+                currentPositionMs = positionMs,
+            )
+        )
+        flowStore.saveProgress(category, flowScope, currentSeriesId, episodeIndex, positionMs)
+    }
 
     fun captureCurrentPosition() {
         val d = currentDetail ?: return
@@ -538,6 +620,7 @@ fun AutoFlowTabContent(
             if (posMs <= 0L) continue
             if (activeState.value) savedPositionMs = posMs
             canvasProgress[d.seriesId] = CanvasProgress(epIdx, posMs)
+            flowStore.saveProgress(category, flowScope, d.seriesId, epIdx, posMs)
             val durMs = exoPlayer.duration.takeIf { it > 0L } ?: 0L
             runCatching {
                 ApiClient.saveProgress(
@@ -652,6 +735,15 @@ fun AutoFlowTabContent(
         }
     }
 
+    // 队列/当前剧/页码变化时持久化无限流状态，重新打开从当前位置继续
+    LaunchedEffect(
+        category, flowScope, flowHistoryIndex, flowPendingVersion, flowNextPage, flowHasMore,
+        flowAllowSwiped, flowHistory.size, flowPending.size, currentDrama?.seriesId, currentDetail?.seriesId,
+        currentEpisodeIndex
+    ) {
+        if (flowHistory.isNotEmpty()) persistFlowState()
+    }
+
     // 只有当前持有播放器的自动播放标签才进行首次加载或恢复自己的播放会话；
     // 切到其他标签时这里不会销毁，切回来只需恢复进度继续播放，不重新拉取列表。
     LaunchedEffect(ownsPlayer) {
@@ -674,6 +766,22 @@ fun AutoFlowTabContent(
                     exoPlayer.play()
                 }
             }
+            persistFlowState()
+            return@LaunchedEffect
+        }
+        // 冷启动恢复了上次无限流的当前剧：直接从上次剧集/进度继续，不重新从第 1 部拉取
+        val restoredDramaNow = currentDrama
+        if (restoredDramaNow != null && currentDetail == null) {
+            loading = true
+            error = null
+            try {
+                playDramaFromFlow(restoredDramaNow)
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                error = e.message ?: "加载失败"
+            } finally {
+                loading = false
+            }
             return@LaunchedEffect
         }
         runCatching { exoPlayer.stop() }
@@ -684,6 +792,7 @@ fun AutoFlowTabContent(
             if (first != null) {
                 flowHistory.add(first)
                 flowHistoryIndex = flowHistory.lastIndex
+                persistFlowState()
                 playDramaFromFlow(first)
             } else {
                 error = "推荐加载失败，请稍后重试"
@@ -701,6 +810,7 @@ fun AutoFlowTabContent(
         onDispose {
             if (ownsPlayer) {
                 captureCurrentPosition()
+                persistFlowState()
                 restoreToken++
                 restoreJob?.cancel()
                 restoreJob = null

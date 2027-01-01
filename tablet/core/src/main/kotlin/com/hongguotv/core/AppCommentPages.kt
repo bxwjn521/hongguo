@@ -423,11 +423,15 @@ class AppCommentPages {
                 if (id.isBlank() || !seen.add(id)) continue
                 items.put(item)
             }
+            val effectiveMore = more && next.isNotBlank()
+            val rawTotal = info?.optLong("total", items.length().toLong()) ?: items.length().toLong()
+            // 服务端 total 可能包含被隐藏/过滤的评论：本页无任何可见回复且无更多时按无回复处理
+            val effectiveTotal = if (items.length() == 0 && !effectiveMore) 0L else rawTotal
             return JSONObject()
                 .put("items", items)
-                .put("hasMore", more && next.isNotBlank())
+                .put("hasMore", effectiveMore)
                 .put("nextCursor", if (more) next else "")
-                .put("total", info?.optLong("total", items.length().toLong()) ?: items.length().toLong())
+                .put("total", effectiveTotal)
                 .put("hiddenCount", hiddenCount)
         }
 
@@ -467,10 +471,13 @@ class AppCommentPages {
             if (own != null) {
                 userComment = parseCommentRow(own, series, episode, seriesLevel, false)
             }
+            val rawTotal = info.optLong("total", 0).coerceAtLeast(0L)
+            // 服务端 total 可能包含被隐藏/过滤的评论：无任何可见评论且无更多时按无评论（total=0）处理
+            val effectiveTotal = if (items.length() == 0 && !more && userComment == null) 0L else rawTotal
             return JSONObject()
                 .put("seriesID", series)
                 .put("episodeID", episode)
-                .put("total", info.optLong("total", 0).coerceAtLeast(0))
+                .put("total", effectiveTotal)
                 .put("items", items)
                 .put("nextCursor", if (more) next else "")
                 .put("hasMore", more)

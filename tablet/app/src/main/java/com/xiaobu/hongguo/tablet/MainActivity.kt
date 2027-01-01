@@ -247,7 +247,7 @@ private fun PhoneApp(debugScreen: String? = null) {
 
     var screen by remember { mutableStateOf<PhoneScreen>(if (debugScreen == "rank") PhoneScreen.Rank else PhoneScreen.Home) }
     var returnScreen by remember { mutableStateOf<PhoneScreen>(PhoneScreen.Home) }
-    var homeTab by remember { mutableStateOf(FeedTab.RECOMMEND) }
+    var homeTab by remember { mutableStateOf(runCatching { FeedTab.valueOf(AppSettings.homeTab) }.getOrDefault(FeedTab.RECOMMEND)) }
     var homeReservationSelected by remember { mutableStateOf(false) }
     var showSearch by remember { mutableStateOf(false) }
     // 首页自动播放画布不可见时（打开搜索、切换其他标签/页面）暂停视频，返回首页后继续播放
@@ -553,7 +553,7 @@ private fun PhoneApp(debugScreen: String? = null) {
                     homeState = homeState,
                     player = player,
                     tab = homeTab,
-                    onTabChanged = { homeTab = it },
+                    onTabChanged = { homeTab = it; AppSettings.updateHomeTab(it.name) },
                     onOpenSearch = { showSearch = true },
                     onPlay = { series, detail, index -> openPlayerAnimated(series, detail, index) },
                     reservationSelected = homeReservationSelected,
@@ -611,7 +611,7 @@ private fun PhoneApp(debugScreen: String? = null) {
                     homeState = homeState,
                     player = player,
                     tab = homeTab,
-                    onTabChanged = { homeTab = it },
+                    onTabChanged = { homeTab = it; AppSettings.updateHomeTab(it.name) },
                     onOpenSearch = { homeCommentsFor = null; showSearch = true },
                     onPlay = { series, detail, index -> openPlayerAnimated(series, detail, index) },
                     reservationSelected = homeReservationSelected,
@@ -629,7 +629,7 @@ private fun PhoneApp(debugScreen: String? = null) {
                     homeState = homeState,
                     player = player,
                     tab = homeTab,
-                    onTabChanged = { homeTab = it },
+                    onTabChanged = { homeTab = it; AppSettings.updateHomeTab(it.name) },
                     onOpenSearch = { showSearch = true },
                     onPlay = { series, detail, index -> openPlayerAnimated(series, detail, index) },
                     reservationSelected = homeReservationSelected,

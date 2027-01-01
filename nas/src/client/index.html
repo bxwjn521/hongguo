@@ -846,7 +846,7 @@
               :class="{ active: sidebarTab === 'comments' }"
               @click="openSidebarTab('comments')"
             >
-              <span>评论{{ commentsTotal ? ` (${formatCount(commentsTotal)})` : '' }}</span>
+              <span>{{ commentsLoaded ? (commentsTotal > 0 ? `评论 (${formatCount(commentsTotal)})` : '无评论') : '评论' }}</span>
             </button>
             <button 
               v-if="relatedSeasons.length > 1"
@@ -929,7 +929,7 @@
           <!-- 模式三: 本集评论面板 -->
           <div v-show="sidebarTab === 'comments'" class="sidebar-comments-panel">
             <div class="comments-panel-header">
-              <span class="panel-header-title">本集评论{{ commentsTotal ? ` (${formatCount(commentsTotal)})` : '' }}</span>
+              <span class="panel-header-title">{{ commentsTotal > 0 ? `本集评论 (${formatCount(commentsTotal)})` : '无评论' }}</span>
               <button type="button" class="panel-expand-btn" @click="loadComments(true)" :disabled="commentsLoading">{{ commentsLoading ? '加载中...' : '刷新' }}</button>
             </div>
             <div v-if="commentsError" class="comments-error">{{ commentsError }} <button type="button" @click="loadComments(true)">重试</button></div>
@@ -938,7 +938,7 @@
               <button type="button" class="comments-login-btn" @click="openAccountModal">去登录</button>
             </div>
             <div v-if="commentsLoading && comments.length === 0" class="comments-loading"><span class="spinner-small"></span><span>正在加载评论...</span></div>
-            <div v-else-if="comments.length === 0 && !commentsError" class="comments-empty">本集暂无评论</div>
+            <div v-else-if="comments.length === 0 && !commentsError" class="comments-empty">无评论</div>
             <div v-else class="comments-list">
               <div v-for="c in comments" :key="c.comment_id || (c.user_id + c.created_at + c.content)" class="comment-item">
                 <div class="comment-main">
@@ -1044,7 +1044,7 @@
               </div>
               <button v-if="commentsHasMore" type="button" class="comment-more-btn" @click="loadMoreComments" :disabled="commentsLoading">加载更多评论</button>
             </div>
-            <div v-if="comments.length > 0" class="comment-composer">
+            <div v-if="!commentsLoading || comments.length > 0" class="comment-composer">
               <input class="comment-input" v-model="commentText" maxlength="500" :placeholder="replyTarget ? ('回复 ' + replyTarget.author + '...') : '说点什么...'" @keydown.enter.prevent="submitComment">
               <button type="button" class="comment-submit-btn" :disabled="commentSending || !commentText.trim()" @click="submitComment">{{ commentSending ? '发送中...' : '发送' }}</button>
             </div>
