@@ -6766,6 +6766,8 @@ const app = createApp({
         applyPlaybackPauseState('background', true);
       } else {
         applyPlaybackPauseState('background', false);
+        // 浏览器从后台切回前台时重新触发一次更新检测，刷新菜单红点状态。
+        checkForUpdate();
       }
     }
 

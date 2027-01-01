@@ -250,6 +250,29 @@ object AppUpdateManager {
         }
     }
 
+    /** 后台静默检查更新：只有存在新版本才返回 UpdateInfo，失败不打扰。 */
+    suspend fun checkForUpdate(context: Context): Result<UpdateInfo?> = withContext(Dispatchers.IO) {
+        fetchLatest().map { info ->
+            val (localCode, localName) = localVersion(context)
+            val newer =
+                if (info.versionCode > 0) info.versionCode > localCode
+                else versionGreater(info.versionName, localName)
+            if (newer) info else null
+        }
+    }
+
+    private fun versionGreater(remote: String, local: String): Boolean {
+        fun parts(v: String) = Regex("\\d+").findAll(v).map { it.value.toIntOrNull() ?: 0 }.toList()
+        val a = parts(remote)
+        val b = parts(local)
+        for (i in 0 until maxOf(a.size, b.size)) {
+            val x = a.getOrElse(i) { 0 }
+            val y = b.getOrElse(i) { 0 }
+            if (x != y) return x > y
+        }
+        return false
+    }
+
     fun cleanupUpdateApks(context: Context) {
         runCatching {
             val dir = File(context.filesDir, "updates")
@@ -381,27 +404,28 @@ private sealed interface UpdateUiState {
 }
 
 @Composable
-fun AppUpdateDialog(onDismiss: () -> Unit) {
+fun AppUpdateDialog(initialUpdate: UpdateInfo? = null, onDismiss: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val (localCode, localName) = remember { AppUpdateManager.localVersion(context) }
-    var state by remember { mutableStateOf<UpdateUiState>(UpdateUiState.Checking) }
+    var state by remember {
+        mutableStateOf<UpdateUiState>(
+            if (initialUpdate != null) UpdateUiState.Available(initialUpdate) else UpdateUiState.Checking
+        )
+    }
     var actionTick by remember { mutableIntStateOf(0) }
     val primaryFocus = remember { FocusRequester() }
 
     fun checkForUpdate() {
         scope.launch {
             state = UpdateUiState.Checking
-            val result = AppUpdateManager.fetchLatest()
-            result.onSuccess { info ->
-                state = if (info.versionCode > 0 && info.versionCode > localCode) {
-                    UpdateUiState.Available(info)
-                } else {
-                    UpdateUiState.Latest
+            AppUpdateManager.checkForUpdate(context)
+                .onSuccess { info ->
+                    state = if (info != null) UpdateUiState.Available(info) else UpdateUiState.Latest
                 }
-            }.onFailure { err ->
-                state = UpdateUiState.Error(err.message ?: "检查更新失败")
-            }
+                .onFailure { err ->
+                    state = UpdateUiState.Error(err.message ?: "检查更新失败")
+                }
         }
     }
 
@@ -434,7 +458,9 @@ fun AppUpdateDialog(onDismiss: () -> Unit) {
         }
     }
 
-    LaunchedEffect(Unit) { checkForUpdate() }
+    LaunchedEffect(Unit) {
+        if (initialUpdate == null) checkForUpdate()
+    }
     LaunchedEffect(state, actionTick) {
         if (state is UpdateUiState.Available || state is UpdateUiState.Latest || state is UpdateUiState.Error) {
             delay(100)

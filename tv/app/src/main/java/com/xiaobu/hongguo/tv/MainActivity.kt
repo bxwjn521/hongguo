@@ -115,10 +115,13 @@ private fun AppRoot() {
     }
     val lifecycleOwner = LocalLifecycleOwner.current
     var resumePlaybackOnForeground by remember { mutableStateOf(false) }
+    var startupUpdate by remember { mutableStateOf<UpdateInfo?>(null) }
+    var wasBackgrounded by remember { mutableStateOf(false) }
     DisposableEffect(lifecycleOwner, exoPlayer) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_PAUSE -> {
+                    wasBackgrounded = true
                     // 切到后台立即暂停播放，并记住切走前是否处于播放状态
                     val shouldResume = exoPlayer.playWhenReady || exoPlayer.isPlaying
                     if (shouldResume) {
@@ -129,6 +132,13 @@ private fun AppRoot() {
                 }
                 Lifecycle.Event.ON_RESUME -> {
                     appScope.launch(kotlinx.coroutines.Dispatchers.IO) { runCatching { AppUpdateManager.cleanupUpdateApks(context) } }
+                    if (wasBackgrounded) {
+                        wasBackgrounded = false
+                        appScope.launch {
+                            val info = AppUpdateManager.checkForUpdate(context).getOrNull()
+                            if (info != null) startupUpdate = info
+                        }
+                    }
                     if (resumePlaybackOnForeground) {
                         resumePlaybackOnForeground = false
                         runCatching {
@@ -177,6 +187,10 @@ private fun AppRoot() {
     }
     var initialError by remember { mutableStateOf("") }
     var checkingSaved by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        val info = AppUpdateManager.checkForUpdate(context).getOrNull()
+        if (info != null) startupUpdate = info
+    }
 
     LaunchedEffect(Unit) {
         // TV 直连红果官方接口，NAS 连接仅用于已看集合同步与在线设备上报，不再阻塞启动。
@@ -334,6 +348,11 @@ private fun AppRoot() {
             contentScale = ContentScale.Crop,
             modifier = Modifier.fillMaxSize()
         )
+    }
+    startupUpdate?.let { info ->
+        if (!splashVisible) {
+            AppUpdateDialog(initialUpdate = info, onDismiss = { startupUpdate = null })
+        }
     }
     }
 }

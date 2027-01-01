@@ -202,11 +202,14 @@ private fun PhoneApp(debugScreen: String? = null) {
     val lifecycleOwner = LocalLifecycleOwner.current
     var resumeOnForeground by remember { mutableStateOf(false) }
     var appInForeground by remember { mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) }
+    var startupUpdate by remember { mutableStateOf<UpdateInfo?>(null) }
+    var wasBackgrounded by remember { mutableStateOf(false) }
     DisposableEffect(lifecycleOwner, player) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_PAUSE -> {
                     appInForeground = false
+                    wasBackgrounded = true
                     resumeOnForeground = player.pauseForBackground()
                 }
                 Lifecycle.Event.ON_RESUME -> {
@@ -216,6 +219,13 @@ private fun PhoneApp(debugScreen: String? = null) {
                         player.resumeFromBackground()
                     }
                     scope.launch(Dispatchers.IO) { runCatching { AppUpdateManager.cleanupUpdateApks(context) } }
+                    if (wasBackgrounded) {
+                        wasBackgrounded = false
+                        scope.launch {
+                            val info = AppUpdateManager.checkForUpdate(context).getOrNull()
+                            if (info != null) startupUpdate = info
+                        }
+                    }
                     scope.launch {
                         kotlinx.coroutines.withTimeoutOrNull(2500L) { AccountManager.refreshCloudHistory() }
                     }
@@ -279,7 +289,6 @@ private fun PhoneApp(debugScreen: String? = null) {
     var splashVisible by remember { mutableStateOf(debugScreen == null) }
     var bottomNavHeight by remember { mutableStateOf(0.dp) }
     // 每次启动后台静默检查更新：只有检查成功且发现新版本才提示，失败不打扰且不阻塞其他功能
-    var startupUpdate by remember { mutableStateOf<UpdateInfo?>(null) }
     LaunchedEffect(Unit) {
         val info = AppUpdateManager.checkForUpdate(context).getOrNull()
         if (info != null) startupUpdate = info

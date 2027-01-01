@@ -278,7 +278,8 @@ fun HomeScreen(
         val now = System.currentTimeMillis()
         if (now - lastRootBackAt <= 2000L) {
             exitHintVisible = false
-            (context as? Activity)?.finishAndRemoveTask()
+            // 连按返回键切到后台而不退出；Activity 进入后台时由生命周期统一暂停播放，回前台按需恢复。
+            (context as? Activity)?.moveTaskToBack(true)
         } else {
             lastRootBackAt = now
             exitHintVisible = true
@@ -537,7 +538,7 @@ fun HomeScreen(
                     .border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(999.dp))
                     .padding(horizontal = 26.dp, vertical = 12.dp)
             ) {
-                Text("再按一次返回桌面", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+                Text("再按一次切到后台", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Medium)
             }
         }
     }
