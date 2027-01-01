@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "updatedAt": "2027-01-01T15:50:58Z",
+  "updatedAt": "2027-01-01T15:51:01Z",
   "platforms": {
     "tv": {
       "label": "TV端",
@@ -15,14 +15,14 @@
     },
     "phone": {
       "label": "手机端",
-      "version": "0.1.25",
-      "versionCode": 26,
-      "tag": "phone-v0.1.25",
-      "apkName": "Hongguo-Phone-v0.1.25.apk",
-      "apkUrl": "https://github.com/bxwjn521/hongguo/releases/download/phone-v0.1.25/Hongguo-Phone-v0.1.25.apk",
-      "sha256": "365cb3c54ff7b18abb4bbef85dd575cecf44f884a297a0184960d7a98d94dbb4",
-      "notes": "红果 手机端 v0.1.25 更新内容：\n1. 打开启动更新弹窗时暂停当前播放，关闭后自动恢复。\n2. 设置页检查更新弹窗同样暂停播放，关闭后自动恢复。\n3. 版本号升级发布。",
-      "publishedAt": "2027-01-01T14:24:44Z"
+      "version": "0.1.26",
+      "versionCode": 27,
+      "tag": "phone-v0.1.26",
+      "apkName": "Hongguo-Phone-v0.1.26.apk",
+      "apkUrl": "https://github.com/bxwjn521/hongguo/releases/download/phone-v0.1.26/Hongguo-Phone-v0.1.26.apk",
+      "sha256": "e1b95c68014d5a26aea05a535efc9c0a87371a950f1fa0104f22609737f58c93",
+      "notes": "红果 手机端 v0.1.26 更新内容：\n1. 修复首页推荐流刷剧切换时旧播放器/预准备播放器双音轨叠加导致的音频异常。\n2. 预准备播放器改为静音预加载，切剧先静音旧播放器再切换，避免音频残留和双声。\n3. 切换预准备播放器时取消上一集未完成的异步加载，并恢复当前播放器音量。\n4. 版本号升级发布。",
+      "publishedAt": "2027-01-01T15:51:01Z"
     },
     "tablet": {
       "label": "平板端",
