@@ -21,6 +21,7 @@ object TvLocalStore {
     private const val PREFS = "hongguo_tv_local_v1"
     private var prefs: SharedPreferences? = null
     private val history = mutableListOf<LocalHistory>()
+    private val episodeProgress = LinkedHashMap<String, Double>()
     private var watchedData: Map<String, Map<String, Set<Int>>> = emptyMap()
 
     @Synchronized
@@ -30,6 +31,8 @@ object TvLocalStore {
         prefs = p
         history.clear()
         history.addAll(parseHistory(p.getString("history", "[]").orEmpty()))
+        episodeProgress.clear()
+        episodeProgress.putAll(parseEpisodeProgress(p.getString("episode_progress_v1", "{}").orEmpty()))
         watchedData = parseWatched(p.getString("watched_sets_v1", "{}").orEmpty())
     }
 
@@ -68,6 +71,73 @@ object TvLocalStore {
     fun historyFor(seriesId: String): LocalHistory? =
         history.firstOrNull { it.seriesId == seriesId.trim() }
 
+    /** 按集记录播放进度（本地），用于切回该集时续播。 */
+    @Synchronized
+    fun recordEpisodeProgress(seriesId: String, episodeIndex: Int, positionSec: Double, durationSec: Double) {
+        val sid = seriesId.trim()
+        if (sid.isBlank() || episodeIndex <= 0) return
+        val key = "$sid:$episodeIndex"
+        val pos = positionSec.coerceAtLeast(0.0)
+        if (pos <= 0.0) return
+        // 已播放到片尾视为看完，切回该集时从头播放
+        val finished = durationSec > 0.0 && (pos >= durationSec - 2.0 || pos / durationSec >= 0.98)
+        if (finished) {
+            if (episodeProgress.remove(key) != null) persistEpisodeProgress()
+            return
+        }
+        val old = episodeProgress[key]
+        if (old != null && kotlin.math.abs(old - pos) < 0.5) return
+        episodeProgress.remove(key)
+        episodeProgress[key] = pos
+        while (episodeProgress.size > 2000) {
+            val firstKey = episodeProgress.keys.firstOrNull() ?: break
+            episodeProgress.remove(firstKey)
+        }
+        persistEpisodeProgress()
+    }
+
+    @Synchronized
+    fun episodeProgressSec(seriesId: String, episodeIndex: Int): Double {
+        val sid = seriesId.trim()
+        if (sid.isBlank() || episodeIndex <= 0) return 0.0
+        return episodeProgress["$sid:$episodeIndex"] ?: 0.0
+    }
+
+    @Synchronized
+    fun clearEpisodeProgress(seriesId: String, episodeIndex: Int) {
+        val sid = seriesId.trim()
+        if (sid.isBlank() || episodeIndex <= 0) return
+        if (episodeProgress.remove("$sid:$episodeIndex") != null) persistEpisodeProgress()
+    }
+
+    @Synchronized
+    private fun removeEpisodeProgressForSeries(seriesIds: Collection<String>) {
+        val targets = seriesIds.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        if (targets.isEmpty() || episodeProgress.isEmpty()) return
+        val removed = episodeProgress.keys.removeAll { key ->
+            targets.any { prefix -> key.startsWith("$prefix:") }
+        }
+        if (removed) persistEpisodeProgress()
+    }
+
+    private fun persistEpisodeProgress() {
+        val obj = JSONObject()
+        for ((key, value) in episodeProgress) obj.put(key, value)
+        prefs?.edit()?.putString("episode_progress_v1", obj.toString())?.apply()
+    }
+
+    private fun parseEpisodeProgress(raw: String): Map<String, Double> = runCatching {
+        val obj = JSONObject(raw)
+        val out = LinkedHashMap<String, Double>()
+        val keys = obj.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            val value = obj.optDouble(key, 0.0)
+            if (value > 0.0 && !value.isNaN()) out[key] = value
+        }
+        out
+    }.getOrDefault(emptyMap())
+
     @Synchronized
     fun historyList(): List<LocalHistory> = history.sortedByDescending { it.updatedAt }
 
@@ -77,6 +147,7 @@ object TvLocalStore {
         if (targets.isEmpty()) return
         val removed = history.removeAll { it.seriesId in targets }
         if (removed) persistHistory()
+        removeEpisodeProgressForSeries(targets)
     }
 
     @Synchronized
@@ -118,8 +189,10 @@ object TvLocalStore {
     @Synchronized
     fun clearHistory() {
         if (history.isEmpty()) return
+        val ids = history.map { it.seriesId }
         history.clear()
         persistHistory()
+        removeEpisodeProgressForSeries(ids)
     }
 
     private fun epCountFromBadge(badge: String): Int =

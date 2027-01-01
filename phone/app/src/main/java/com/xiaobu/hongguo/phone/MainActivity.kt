@@ -741,7 +741,8 @@ private fun PlayerEntry(
     LaunchedEffect(screen) {
         val hist = LocalStore.historyFor(screen.series.id)
         val idx = screen.episodeIndex.coerceIn(0, (screen.detail.episodes.size - 1).coerceAtLeast(0))
-        val pos = if (hist?.episodeIndex == idx) hist.positionMs else 0L
+        val episodePos = LocalStore.episodeProgressMs(screen.series.id, idx)
+        val pos = if (episodePos > 0L) episodePos else if (hist?.episodeIndex == idx) hist.positionMs else 0L
         player.recordOpenedHistory(screen.series, screen.detail, idx, pos)
         if (player.currentSeries?.id != screen.series.id || player.currentVid != screen.detail.episodes.getOrNull(screen.episodeIndex)) {
             player.play(screen.series, screen.detail, idx, pos, autoPlay = true)

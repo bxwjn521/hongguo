@@ -1140,6 +1140,7 @@ object ApiClient {
             episodeCount = episodeCount.coerceAtLeast(0),
             updatedAt = now,
         )
+        TvLocalStore.recordEpisodeProgress(seriesId, idx, pos, durationSec)
         if (watchedIndexes != null) {
             if (TvLocalStore.setWatched(seriesId, watchedIndexes)) scheduleWatchedSync()
         }

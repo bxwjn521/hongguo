@@ -233,7 +233,8 @@ class PhonePlayer(
             return false
         }
         playQueueAnchorId = nextItem.first.id
-        play(nextItem.first, nextItem.second, 0, 0L, autoPlay = true)
+        val resumeMs = LocalStore.episodeProgressMs(nextItem.first.id, 0)
+        play(nextItem.first, nextItem.second, 0, resumeMs, autoPlay = true)
         return true
     }
     var homeUpcomingProvider: (() -> List<Series>)? = null
@@ -362,7 +363,9 @@ class PhonePlayer(
         if (detail.episodes.isEmpty()) return
         if (currentSeries?.id != current.id) return
         playQueueAnchorId = target.id
-        play(target, detail, detail.episodes.lastIndex, 0L, autoPlay = true, recordHistory = false)
+        val lastIndex = detail.episodes.lastIndex
+        val resumeMs = LocalStore.episodeProgressMs(target.id, lastIndex)
+        play(target, detail, lastIndex, resumeMs, autoPlay = true, recordHistory = false)
     }
 
     private suspend fun resolveNextFromQueue(currentId: String): Pair<Series, Detail>? {
@@ -382,7 +385,8 @@ class PhonePlayer(
         if (detailNow.episodes.isEmpty() || currentEpisodeIndex < detailNow.episodes.size - 1) return false
         val resolved = resolveNextSeason(s)
         if (resolved != null) {
-            play(resolved.first, resolved.second, 0, 0L, autoPlay = true)
+            val resumeMs = LocalStore.episodeProgressMs(resolved.first.id, 0)
+            play(resolved.first, resolved.second, 0, resumeMs, autoPlay = true)
             return true
         }
         if (playContext == PlayContext.PLAYER && AccountManager.signedIn) {
@@ -395,7 +399,8 @@ class PhonePlayer(
         if (playContext == PlayContext.PLAYER) {
             val nextItem = resolveNextFromQueue(s.id) ?: return false
             playQueueAnchorId = nextItem.first.id
-            play(nextItem.first, nextItem.second, 0, 0L, autoPlay = true)
+            val resumeMs = LocalStore.episodeProgressMs(nextItem.first.id, 0)
+            play(nextItem.first, nextItem.second, 0, resumeMs, autoPlay = true)
             return true
         }
         return false
@@ -437,6 +442,8 @@ class PhonePlayer(
                     val d = currentDetail
                     val s = currentSeries
                     val next = currentEpisodeIndex + 1
+                    // 本集自然播完：清除该集续播进度，下次切回从头播放
+                    if (s != null) LocalStore.clearEpisodeProgress(s.id, currentEpisodeIndex)
                     if (d != null && s != null && next >= d.episodes.size) {
                         // 已上线预约剧播完最后一集：后台取消预约，失败保留条目并等待重试。
                         AccountManager.autoCancelOnlineReservation(s.id)
@@ -469,7 +476,8 @@ class PhonePlayer(
                             return@onPlaybackStateChanged
                         }
                         if (next < d.episodes.size) {
-                            scope.launch { play(s, d, next, 0L, autoPlay = true) }
+                            val nextResume = if (playContext == PlayContext.PLAYER) LocalStore.episodeProgressMs(s.id, next) else 0L
+                            scope.launch { play(s, d, next, nextResume, autoPlay = true) }
                         } else {
                             scope.launch { playNextAfterLastEpisode() }
                         }
@@ -579,6 +587,16 @@ class PhonePlayer(
         prevTargetDetail = null
         prevTargetIndex = -1
         val index = episodeIndex.coerceIn(0, (detail.episodes.size - 1).coerceAtLeast(0))
+        // 切换剧集前保存当前集播放进度：切换回看过的剧集时从上次进度续播
+        if (playContext == PlayContext.PLAYER) {
+            val prevSeries = currentSeries
+            if (prevSeries != null && currentVid.isNotBlank() &&
+                (prevSeries.id != series.id || currentEpisodeIndex != index)
+            ) {
+                val prevPos = runCatching { active.currentPosition }.getOrDefault(positionMs).coerceAtLeast(0L)
+                LocalStore.recordEpisodeProgress(prevSeries.id, currentEpisodeIndex, prevPos, durationMs)
+            }
+        }
         val vid = detail.episodes.getOrNull(index) ?: run {
             error = "该剧暂无可播放剧集"
             return
@@ -1261,6 +1279,7 @@ class PhonePlayer(
         val pos = runCatching { active.currentPosition }.getOrDefault(positionMs).coerceAtLeast(0L)
         if (pos <= 0L && idx == 0) return
         LocalStore.recordHistory(s, idx, pos)
+        LocalStore.recordEpisodeProgress(s.id, idx, pos, durationMs)
         val now = System.currentTimeMillis()
         if (now - lastCloudUploadAt > 10_000L) {
             lastCloudUploadAt = now

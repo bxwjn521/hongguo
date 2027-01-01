@@ -1405,6 +1405,61 @@ const app = createApp({
     function writeLocalHistory(list) {
       try { localStorage.setItem(LOCAL_HISTORY_KEY, JSON.stringify(list.slice(0, 200))); } catch (_) {}
     }
+    // 按集记录本机播放进度：切换上下集/选集后回到看过的剧集时从上次进度续播
+    const LOCAL_EPISODE_PROGRESS_KEY = 'hongguo_web_episode_progress_v1';
+    let episodeProgressCache = null;
+    function readEpisodeProgressMap() {
+      if (episodeProgressCache) return episodeProgressCache;
+      try {
+        const parsed = JSON.parse(localStorage.getItem(LOCAL_EPISODE_PROGRESS_KEY) || '{}');
+        episodeProgressCache = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+      } catch (_) { episodeProgressCache = {}; }
+      return episodeProgressCache;
+    }
+    function writeEpisodeProgressMap(map) {
+      episodeProgressCache = map;
+      try { localStorage.setItem(LOCAL_EPISODE_PROGRESS_KEY, JSON.stringify(map)); } catch (_) {}
+    }
+    function episodeResumeSecFor(seriesId, episodeIndex) {
+      const sid = String(seriesId || '');
+      const idx = Number(episodeIndex) || 0;
+      if (!sid || idx <= 0) return 0;
+      const entry = readEpisodeProgressMap()[`${sid}:${idx}`];
+      const pos = Number(entry?.positionSec ?? entry) || 0;
+      return pos > 0 ? pos : 0;
+    }
+    function rememberEpisodeProgress(seriesId, episodeIndex, positionSec, durationSec) {
+      const sid = String(seriesId || '');
+      const idx = Number(episodeIndex) || 0;
+      if (!sid || idx <= 0) return;
+      const pos = Number(positionSec) || 0;
+      const dur = Number(durationSec) || 0;
+      if (!(pos > 0)) return;
+      const key = `${sid}:${idx}`;
+      const map = readEpisodeProgressMap();
+      const finished = dur > 0 && (pos >= dur - 2 || pos / dur >= 0.98);
+      if (finished) {
+        if (key in map) { delete map[key]; writeEpisodeProgressMap(map); }
+        return;
+      }
+      const old = Number(map[key]?.positionSec) || 0;
+      if (Math.abs(old - pos) < 0.5) return;
+      map[key] = { positionSec: pos, durationSec: dur, updatedAt: Date.now() };
+      const keys = Object.keys(map);
+      if (keys.length > 500) {
+        keys.sort((a, b) => (Number(map[a]?.updatedAt) || 0) - (Number(map[b]?.updatedAt) || 0));
+        for (const k of keys.slice(0, keys.length - 500)) delete map[k];
+      }
+      writeEpisodeProgressMap(map);
+    }
+    function clearEpisodeProgress(seriesId, episodeIndex) {
+      const sid = String(seriesId || '');
+      const idx = Number(episodeIndex) || 0;
+      if (!sid || idx <= 0) return;
+      const key = `${sid}:${idx}`;
+      const map = readEpisodeProgressMap();
+      if (key in map) { delete map[key]; writeEpisodeProgressMap(map); }
+    }
     function getLocalHistoryEntry(seriesId) {
       const id = String(seriesId || '');
       if (!id) return null;
@@ -5968,6 +6023,9 @@ const app = createApp({
           targetIndex = fallbackIndex;
           resumeSec = 0;
         }
+        if (!(resumeSec > 0)) {
+          resumeSec = episodeResumeSecFor(drama?.series_id, targetIndex);
+        }
         activeEpisodes.value = presetEpisodes;
         loadingSeries.value = false;
         activeEpisodeIndex.value = targetIndex;
@@ -6085,6 +6143,9 @@ const app = createApp({
           targetIndex = fallbackIndex;
           resumeSec = 0;
         }
+        if (!(resumeSec > 0)) {
+          resumeSec = episodeResumeSecFor(detail.series_id || activeSeries.value?.series_id, targetIndex);
+        }
         activeEpisodeIndex.value = targetIndex;
         if (shouldMarkWatchedNow()) markWatched(targetIndex);
         showEpisodeOsd();
@@ -6149,6 +6210,8 @@ const app = createApp({
       }
       releaseRightHold();
       if (!options.skipPreviousProgressSave) saveProgressNow();
+      const seriesId = String(activeSeries.value?.series_id || '');
+      const resumeSec = episodeResumeSecFor(seriesId, ep.vid_index);
       resetPlayback();
       resetComments();
       videoErrorMessage.value = '';
@@ -6156,18 +6219,17 @@ const app = createApp({
       isBuffering.value = true;
       activeEpisodeIndex.value = ep.vid_index;
       if (shouldMarkWatchedNow()) markWatched(ep.vid_index);
-      // 与手机端播放页切换剧集一致：新一集立即记录并上报历史
-      recordOpenedHistoryNow({ positionSec: 0, durationSec: 0 });
+      // 与手机端播放页切换剧集一致：新一集立即记录并上报历史；该集看过则从上次进度续播
+      pendingResumeSec = resumeSec;
+      recordOpenedHistoryNow({ positionSec: resumeSec, durationSec: 0 });
       showEpisodeOsd();
       loadDanmaku();
       loadComments(true);
-      currentTime.value = 0;
-
-
+      currentTime.value = resumeSec;
 
       nextTick(() => {
         if (videoEl.value) {
-          videoEl.value.currentTime = 0;
+          try { videoEl.value.currentTime = resumeSec > 0 ? resumeSec : 0; } catch (_) {}
           attemptAutoplay(videoEl.value);
         }
         keepPlayerFocus();
@@ -6754,6 +6816,8 @@ const app = createApp({
 
     function onEnded(event) {
       if (event && event.target !== videoEl.value) return;
+      // 本集已自然播完，清除该集续播进度，下次切回从头播放
+      clearEpisodeProgress(activeSeries.value?.series_id, activeEpisodeIndex.value);
       console.log('[Player] 本集播放完成，正在无感自动切入下一集...');
       // 仅当确实存在下一集时才上锁；末集保持原行为，避免遗留状态影响后续手动播放。
       const hasNext = activeEpisodes.value.some(ep => ep.vid_index === activeEpisodeIndex.value + 1);
@@ -6771,7 +6835,7 @@ const app = createApp({
       }
       if (hasNext) {
         lockControlsForAutoAdvance();
-        playNextEpisode();
+        playNextEpisode({ skipPreviousProgressSave: true });
         return;
       }
       // 「已上线」预约剧看完最后一集后，自动从已上线取消预约并移除卡片
@@ -7063,6 +7127,12 @@ const app = createApp({
       };
       // 与手机端 saveProgress 一致：第一集尚未产生进度时不写入/上报
       if (!(Number(progressPayload.position_sec) > 0) && Number(progressPayload.episode_index) <= 1) return;
+      rememberEpisodeProgress(
+        progressPayload.series_id,
+        progressPayload.episode_index,
+        progressPayload.position_sec,
+        progressPayload.duration_sec
+      );
       const periodicSave = options?.periodic === true;
       if (periodicSave && progressSavePending) {
         if (account.value) {

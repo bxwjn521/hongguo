@@ -715,7 +715,8 @@ fun PlayerScreen(
                     // 忽略旧剧 Pager 的延迟页码事件，避免刚切到上一部又被切回第一集
                     if (sNow.id != pagerSeriesId || dNow.series.id != pagerSeriesId) return@collect
                     if (page in dNow.episodes.indices && page != player.currentEpisodeIndex) {
-                        player.play(sNow, dNow, page, 0L, true)
+                        val resumeMs = LocalStore.episodeProgressMs(sNow.id, page)
+                        player.play(sNow, dNow, page, resumeMs, true)
                     }
                 }
             }
@@ -1816,7 +1817,8 @@ fun PlayerScreen(
                                     val hist = LocalStore.historyFor(target.id)
                                     val idx = hist?.episodeIndex
                                         ?.coerceIn(0, (detail.episodes.size - 1).coerceAtLeast(0)) ?: 0
-                                    val pos = if (hist?.episodeIndex == idx) hist.positionMs else 0L
+                                    val episodePos = LocalStore.episodeProgressMs(target.id, idx)
+                                    val pos = if (episodePos > 0L) episodePos else if (hist?.episodeIndex == idx) hist.positionMs else 0L
                                     player.play(target, detail, idx, pos, autoPlay = true)
                                 } else {
                                     Toast.makeText(context, "剧集加载失败，请稍后重试", Toast.LENGTH_SHORT).show()
@@ -2627,7 +2629,7 @@ private fun PanelContent(
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(if (active) Color(0xFF3A2B22) else CardBg)
                                     .clickable {
-                                        player.play(series, detail, idx, 0L, true)
+                                        player.play(series, detail, idx, LocalStore.episodeProgressMs(series.id, idx), true)
                                     },
                                 contentAlignment = Alignment.Center
                             ) {
@@ -2816,7 +2818,8 @@ private fun PanelContent(
                                                 val hist = LocalStore.historyFor(target.id)
                                                 val idx = hist?.episodeIndex
                                                     ?.coerceIn(0, (detail.episodes.size - 1).coerceAtLeast(0)) ?: 0
-                                                val pos = if (hist?.episodeIndex == idx) hist.positionMs else 0L
+                                                val episodePos = LocalStore.episodeProgressMs(target.id, idx)
+                                                val pos = if (episodePos > 0L) episodePos else if (hist?.episodeIndex == idx) hist.positionMs else 0L
                                                 onClose()
                                                 player.play(target, detail, idx, pos, autoPlay = true)
                                             } else {
@@ -3555,7 +3558,7 @@ private fun LandscapeEpisodesSidebar(
                             .height(42.dp)
                             .clip(RoundedCornerShape(9.dp))
                             .background(if (active) Color(0xFF3A2B22) else CardBg)
-                            .clickable { player.play(series, detail, idx, 0L, true) },
+                            .clickable { player.play(series, detail, idx, LocalStore.episodeProgressMs(series.id, idx), true) },
                         contentAlignment = Alignment.Center
                     ) {
                         Text(

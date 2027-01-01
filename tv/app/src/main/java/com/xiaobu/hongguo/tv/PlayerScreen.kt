@@ -344,6 +344,10 @@ fun PlayerScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    fun episodeResumeMs(seriesId: String, index: Int): Long {
+        val sec = TvLocalStore.episodeProgressSec(seriesId, index)
+        return if (sec > 0.0) (sec * 1000.0).toLong() else -1L
+    }
 
     var currentDetail by remember { mutableStateOf(detail) }
     var currentEpisodeIndex by remember { mutableIntStateOf(initialEpisodeIndex) }
@@ -357,7 +361,9 @@ fun PlayerScreen(
         val ep = currentDetail.episodes.firstOrNull { it.index == currentEpisodeIndex } ?: return@LaunchedEffect
         val nextWatched = watchedIndexesState.value + currentEpisodeIndex
         watchedIndexesState.value = nextWatched
-        val savedPos = if (currentDetail.savedEpisodeIndex == ep.index) currentDetail.savedPositionSec else 0.0
+        val savedPos = TvLocalStore.episodeProgressSec(currentDetail.seriesId, ep.index)
+            .takeIf { it > 0.0 }
+            ?: if (currentDetail.savedEpisodeIndex == ep.index) currentDetail.savedPositionSec else 0.0
         // 进入播放页/切换剧集：立即记录并上报一次历史（与手机端 recordOpenedHistory 一致）
         runCatching {
             ApiClient.recordOpenedHistory(
@@ -401,13 +407,17 @@ fun PlayerScreen(
     var videoQuality by remember { mutableStateOf("auto") }
     var pendingSeekMs by remember {
         mutableLongStateOf(
-            if (!resumeExisting &&
-                detail.savedEpisodeIndex == initialEpisodeIndex &&
-                detail.savedPositionSec > 0.0
-            ) {
-                (detail.savedPositionSec * 1000.0).toLong()
-            } else {
+            if (resumeExisting) {
                 -1L
+            } else {
+                val episodeMs = episodeResumeMs(detail.seriesId, initialEpisodeIndex)
+                if (episodeMs > 0L) {
+                    episodeMs
+                } else if (detail.savedEpisodeIndex == initialEpisodeIndex && detail.savedPositionSec > 0.0) {
+                    (detail.savedPositionSec * 1000.0).toLong()
+                } else {
+                    -1L
+                }
             }
         )
     }
@@ -815,6 +825,7 @@ fun PlayerScreen(
     fun playPreviousEpisode() {
         val prev = currentDetail.episodes.lastOrNull { it.index < currentEpisodeIndex }
         if (prev != null) {
+            pendingSeekMs = episodeResumeMs(currentDetail.seriesId, prev.index)
             currentEpisodeIndex = prev.index
             showEpisodeSwitchHint(currentDetail, prev.index)
             return
@@ -827,6 +838,7 @@ fun PlayerScreen(
                 ?: return@launch
             val last = newDetail.episodes.lastOrNull() ?: return@launch
             if (currentDetail.seriesId != currentId) return@launch
+            pendingSeekMs = episodeResumeMs(newDetail.seriesId, last.index)
             currentDetail = newDetail
             currentEpisodeIndex = last.index
             showEpisodeSwitchHint(newDetail, last.index)
@@ -836,6 +848,7 @@ fun PlayerScreen(
     fun playNextEpisode() {
         val next = currentDetail.episodes.firstOrNull { it.index > currentEpisodeIndex }
         if (next != null) {
+            pendingSeekMs = episodeResumeMs(currentDetail.seriesId, next.index)
             currentEpisodeIndex = next.index
             showEpisodeSwitchHint(currentDetail, next.index)
             return
@@ -849,6 +862,7 @@ fun PlayerScreen(
                 val first = nextSeason?.episodes?.firstOrNull()
                 if (nextSeason != null && first != null) {
                     if (currentDetail.seriesId != nextSeason.seriesId) recordPlayedSeriesHistory()
+                    pendingSeekMs = episodeResumeMs(nextSeason.seriesId, first.index)
                     currentDetail = nextSeason
                     currentEpisodeIndex = first.index
                     showEpisodeSwitchHint(nextSeason, first.index)
@@ -857,6 +871,7 @@ fun PlayerScreen(
             }
             if (showUpcomingNextCard(detailNow, related, fromEnded = false)) return@launch
             val nextItem = nextSeriesFromPlayQueue(detailNow.seriesId) ?: return@launch
+            pendingSeekMs = episodeResumeMs(nextItem.first.seriesId, nextItem.second.index)
             currentDetail = nextItem.first
             currentEpisodeIndex = nextItem.second.index
             showEpisodeSwitchHint(nextItem.first, nextItem.second.index)
@@ -1116,6 +1131,7 @@ fun PlayerScreen(
         val nextItem = nextSeriesFromPlayQueue(detailNow.seriesId)
         if (nextItem != null) {
             if (currentDetail.seriesId == detailNow.seriesId) {
+                pendingSeekMs = episodeResumeMs(nextItem.first.seriesId, nextItem.second.index)
                 currentDetail = nextItem.first
                 currentEpisodeIndex = nextItem.second.index
                 showAutoNextEpisodeHint(nextItem.first, nextItem.second.index)
@@ -1159,6 +1175,7 @@ fun PlayerScreen(
             if (currentDetail.seriesId != detailNow.seriesId) return@launch
             val nextItem = nextSeriesFromPlayQueue(detailNow.seriesId) ?: return@launch
             if (currentDetail.seriesId == detailNow.seriesId) {
+                pendingSeekMs = episodeResumeMs(nextItem.first.seriesId, nextItem.second.index)
                 currentDetail = nextItem.first
                 currentEpisodeIndex = nextItem.second.index
                 showAutoNextEpisodeHint(nextItem.first, nextItem.second.index)
@@ -1185,7 +1202,7 @@ fun PlayerScreen(
                 -1L
             }
             // 选中相关剧集立即在左侧播放；保留相关剧集侧边栏不关闭，焦点留在原卡片
-            pendingSeekMs = savedPosMs
+            pendingSeekMs = if (savedPosMs > 0L) savedPosMs else episodeResumeMs(newDetail.seriesId, target.index)
             PlayerPlayQueue.useRecommend("")
             if (currentDetail.seriesId != newDetail.seriesId) recordPlayedSeriesHistory()
             currentDetail = newDetail
@@ -1357,8 +1374,10 @@ fun PlayerScreen(
             return@LaunchedEffect
         }
         val detailNow = currentDetail
+        TvLocalStore.clearEpisodeProgress(detailNow.seriesId, currentEpisodeIndex)
         val nextEpisode = detailNow.episodes.firstOrNull { it.index > currentEpisodeIndex }
         if (nextEpisode != null) {
+            pendingSeekMs = episodeResumeMs(detailNow.seriesId, nextEpisode.index)
             currentEpisodeIndex = nextEpisode.index
             showAutoNextEpisodeHint(detailNow, nextEpisode.index)
             return@LaunchedEffect
@@ -1372,6 +1391,7 @@ fun PlayerScreen(
             val firstEpisode = nextDetail?.episodes?.firstOrNull()
             if (nextDetail != null && firstEpisode != null) {
                 if (currentDetail.seriesId != nextDetail.seriesId) recordPlayedSeriesHistory()
+                pendingSeekMs = episodeResumeMs(nextDetail.seriesId, firstEpisode.index)
                 currentDetail = nextDetail
                 currentEpisodeIndex = firstEpisode.index
                 showAutoNextEpisodeHint(nextDetail, firstEpisode.index)
@@ -1383,6 +1403,7 @@ fun PlayerScreen(
         // 当前季最后一集且没有下一季：自动播放来源列表里的下一部作品
         val nextItem = nextSeriesFromPlayQueue(detailNow.seriesId)
         if (nextItem != null) {
+            pendingSeekMs = episodeResumeMs(nextItem.first.seriesId, nextItem.second.index)
             currentDetail = nextItem.first
             currentEpisodeIndex = nextItem.second.index
             showAutoNextEpisodeHint(nextItem.first, nextItem.second.index)
@@ -2647,7 +2668,10 @@ fun PlayerScreen(
                                                 fontSize = 16,
                                                 onFocused = { focusedEpisodeSlot = slot },
                                                 onClick = {
-                                                    if (ep.index != currentEpisodeIndex) currentEpisodeIndex = ep.index
+                                                    if (ep.index != currentEpisodeIndex) {
+                                                        pendingSeekMs = episodeResumeMs(currentDetail.seriesId, ep.index)
+                                                        currentEpisodeIndex = ep.index
+                                                    }
                                                 }
                                             )
                                         }

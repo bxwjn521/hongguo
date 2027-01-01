@@ -33,6 +33,8 @@ object LocalStore {
     private var pendingReservations: List<SavedDrama> = emptyList()
     private var pendingHistory: List<SavedDrama> = emptyList()
     private var pendingWatched: String = "{}"
+    private var pendingEpisodeProgress: String = "{}"
+    private val episodeProgress = LinkedHashMap<String, Long>()
     private var watchedData by mutableStateOf<Map<String, Map<String, Set<Int>>>>(emptyMap())
     private var pendingDeletedHistory: Set<String> = emptySet()
     private val deletedHistoryIds = mutableSetOf<String>()
@@ -56,6 +58,8 @@ object LocalStore {
         }
         history.addAll(cleanedHistory)
         watchedData = parseWatched(p.getString("watched_sets_v1", "{}").orEmpty())
+        episodeProgress.clear()
+        episodeProgress.putAll(parseEpisodeProgress(p.getString("episode_progress_v1", "{}").orEmpty()))
         p.getStringSet("deleted_history_ids", emptySet())?.let { deletedHistoryIds.addAll(it) }
         if (cleanedHistory != loadedHistory) save()
         runCatching {
@@ -118,6 +122,7 @@ object LocalStore {
             pendingReservations = reservations.toList()
             pendingHistory = history.toList()
             pendingWatched = encodeWatched(watchedData)
+            pendingEpisodeProgress = encodeEpisodeProgress(episodeProgress)
             pendingDeletedHistory = deletedHistoryIds.toSet()
             if (saveRunning) {
                 savePending = true
@@ -134,12 +139,14 @@ object LocalStore {
             val res: List<SavedDrama>
             val hist: List<SavedDrama>
             val watchedText: String
+            val episodeText: String
             val deletedHist: Set<String>
             synchronized(saveLock) {
                 fav = pendingFavorites
                 res = pendingReservations
                 hist = pendingHistory
                 watchedText = pendingWatched
+                episodeText = pendingEpisodeProgress
                 deletedHist = pendingDeletedHistory
                 savePending = false
             }
@@ -151,6 +158,7 @@ object LocalStore {
                 .putString("reservations", resText)
                 .putString("history", histText)
                 .putString("watched_sets_v1", watchedText)
+                .putString("episode_progress_v1", episodeText)
                 .putStringSet("deleted_history_ids", deletedHist)
                 .apply()
             synchronized(saveLock) {
@@ -203,6 +211,66 @@ object LocalStore {
 
     fun historyFor(id: String): SavedDrama? = history.firstOrNull { it.series.id == id }
 
+    /** 按集记录本机播放进度：切换上下集/选集后回到看过的剧集时从上次进度续播。 */
+    fun recordEpisodeProgress(seriesId: String, episodeIndex: Int, positionMs: Long, durationMs: Long) {
+        val sid = seriesId.trim()
+        if (sid.isBlank() || episodeIndex < 0) return
+        val pos = positionMs.coerceAtLeast(0L)
+        if (pos <= 0L) return
+        val key = "$sid:$episodeIndex"
+        val finished = durationMs > 0L && (pos >= durationMs - 2000L || pos.toDouble() / durationMs >= 0.98)
+        if (finished) {
+            if (episodeProgress.remove(key) != null) save()
+            return
+        }
+        if (episodeProgress[key] == pos) return
+        episodeProgress.remove(key)
+        episodeProgress[key] = pos
+        while (episodeProgress.size > 2000) {
+            val firstKey = episodeProgress.keys.firstOrNull() ?: break
+            episodeProgress.remove(firstKey)
+        }
+        save()
+    }
+
+    fun episodeProgressMs(seriesId: String, episodeIndex: Int): Long {
+        val sid = seriesId.trim()
+        if (sid.isBlank() || episodeIndex < 0) return 0L
+        return episodeProgress["$sid:$episodeIndex"] ?: 0L
+    }
+
+    fun clearEpisodeProgress(seriesId: String, episodeIndex: Int) {
+        val sid = seriesId.trim()
+        if (sid.isBlank() || episodeIndex < 0) return
+        if (episodeProgress.remove("$sid:$episodeIndex") != null) save()
+    }
+
+    private fun removeEpisodeProgressForSeries(ids: Collection<String>) {
+        val targets = ids.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        if (targets.isEmpty() || episodeProgress.isEmpty()) return
+        val removed = episodeProgress.keys.removeAll { key -> targets.any { prefix -> key.startsWith("$prefix:") } }
+        if (removed) save()
+    }
+
+    private fun encodeEpisodeProgress(map: Map<String, Long>): String {
+        if (map.isEmpty()) return "{}"
+        val obj = JSONObject()
+        for ((key, value) in map) obj.put(key, value)
+        return obj.toString()
+    }
+
+    private fun parseEpisodeProgress(raw: String): Map<String, Long> = runCatching {
+        val obj = JSONObject(raw)
+        val out = LinkedHashMap<String, Long>()
+        val keys = obj.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            val value = obj.optLong(key, 0L)
+            if (value > 0L) out[key] = value
+        }
+        out
+    }.getOrDefault(emptyMap())
+
     fun removeHistory(id: String) = removeHistory(listOf(id))
 
     fun removeHistory(ids: Collection<String>) {
@@ -211,13 +279,16 @@ object LocalStore {
         val removed = history.removeAll { it.series.id in targets }
         val tombstoned = deletedHistoryIds.addAll(targets)
         if (removed || tombstoned) save()
+        removeEpisodeProgressForSeries(targets)
     }
 
     fun clearHistory() {
         if (history.isEmpty()) return
-        deletedHistoryIds.addAll(history.map { it.series.id })
+        val ids = history.map { it.series.id }
+        deletedHistoryIds.addAll(ids)
         history.clear()
         save()
+        removeEpisodeProgressForSeries(ids)
     }
 
     fun mergeCloud(favoritesIn: List<Series>, reservationsIn: List<CloudReservation>, historyIn: List<com.hongguotv.core.CloudProgress>) {
@@ -271,8 +342,11 @@ object LocalStore {
         // 云端历史是账号历史的最终依据：云端已删除且本机较早的记录同步移除（保留最近 60 秒刚写入、可能还在上传的记录）
         val cloudIds = historyIn.map { it.series.id }.toSet()
         val cutoff = System.currentTimeMillis() - 60_000L
+        val removedIds = history.filter { it.series.id !in cloudIds && it.addedAt < cutoff && it.series.id !in deletedHistoryIds }
+            .map { it.series.id }
         history.removeAll { it.series.id !in cloudIds && it.addedAt < cutoff && it.series.id !in deletedHistoryIds }
         save()
+        removeEpisodeProgressForSeries(removedIds)
     }
 
     private fun mergeCloudHistoryInternal(historyIn: List<com.hongguotv.core.CloudProgress>) {
