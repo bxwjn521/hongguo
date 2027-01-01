@@ -118,6 +118,7 @@ private fun AppRoot() {
     val lifecycleOwner = LocalLifecycleOwner.current
     var resumePlaybackOnForeground by remember { mutableStateOf(false) }
     var startupUpdate by remember { mutableStateOf<UpdateInfo?>(null) }
+    var resumeAfterUpdateDialog by remember { mutableStateOf(false) }
     var wasBackgrounded by remember { mutableStateOf(false) }
     DisposableEffect(lifecycleOwner, exoPlayer) {
         val observer = LifecycleEventObserver { _, event ->
@@ -242,6 +243,27 @@ private fun AppRoot() {
     }
 
     val splashVisible = !homeFirstVideoReady && screen != AppScreen.Connect
+    // 打开更新弹窗时暂停播放，关闭后恢复
+    LaunchedEffect(startupUpdate != null, splashVisible) {
+        val dialogVisible = startupUpdate != null && !splashVisible
+        if (dialogVisible) {
+            resumeAfterUpdateDialog = false
+            while (true) {
+                if (exoPlayer.playWhenReady || exoPlayer.isPlaying) {
+                    resumeAfterUpdateDialog = true
+                    runCatching { exoPlayer.pause() }
+                    exoPlayer.playWhenReady = false
+                }
+                kotlinx.coroutines.delay(100)
+            }
+        } else if (resumeAfterUpdateDialog) {
+            resumeAfterUpdateDialog = false
+            runCatching {
+                exoPlayer.playWhenReady = true
+                exoPlayer.play()
+            }
+        }
+    }
     Box(Modifier.fillMaxSize()) {
     when (val current = screen) {
         null -> StartupLoading(checking = checkingSaved)

@@ -26,6 +26,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -55,6 +56,22 @@ import java.util.Locale
 @Composable
 fun MineSettingsPage(player: PhonePlayer, modifier: Modifier = Modifier) {
     var showUpdateDialog by remember { mutableStateOf(false) }
+    var resumeAfterUpdateDialog by remember { mutableStateOf(false) }
+    LaunchedEffect(showUpdateDialog) {
+        if (showUpdateDialog) {
+            resumeAfterUpdateDialog = false
+            while (true) {
+                if (player.playing) {
+                    resumeAfterUpdateDialog = true
+                    player.pauseForBackground()
+                }
+                delay(100)
+            }
+        } else if (resumeAfterUpdateDialog) {
+            resumeAfterUpdateDialog = false
+            player.resumeFromBackground()
+        }
+    }
     val context = LocalContext.current
     val localVersion = remember { AppUpdateManager.localVersion(context).second.ifBlank { "0.1.0" } }
     Box(modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {

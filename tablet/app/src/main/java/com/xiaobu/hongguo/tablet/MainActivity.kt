@@ -188,6 +188,22 @@ private fun PhoneApp(debugScreen: String? = null) {
     var resumeOnForeground by remember { mutableStateOf(false) }
     var appInForeground by remember { mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) }
     var startupUpdate by remember { mutableStateOf<UpdateInfo?>(null) }
+    var resumeAfterUpdateDialog by remember { mutableStateOf(false) }
+    LaunchedEffect(startupUpdate != null) {
+        if (startupUpdate != null) {
+            resumeAfterUpdateDialog = false
+            while (true) {
+                if (player.playing) {
+                    resumeAfterUpdateDialog = true
+                    player.pauseForBackground()
+                }
+                delay(100)
+            }
+        } else if (resumeAfterUpdateDialog) {
+            resumeAfterUpdateDialog = false
+            player.resumeFromBackground()
+        }
+    }
     var wasBackgrounded by remember { mutableStateOf(false) }
     DisposableEffect(lifecycleOwner, player) {
         val observer = LifecycleEventObserver { _, event ->
