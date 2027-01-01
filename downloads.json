@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "updatedAt": "2027-01-01T13:26:46Z",
+  "updatedAt": "2027-01-01T13:26:49Z",
   "platforms": {
     "tv": {
       "label": "TV端",
@@ -15,14 +15,14 @@
     },
     "phone": {
       "label": "手机端",
-      "version": "0.1.21",
-      "versionCode": 22,
-      "tag": "phone-v0.1.21",
-      "apkName": "Hongguo-Phone-v0.1.21.apk",
-      "apkUrl": "https://github.com/bxwjn521/hongguo/releases/download/phone-v0.1.21/Hongguo-Phone-v0.1.21.apk",
-      "sha256": "aab8bd895229485adf4b364ba159bbff3d2adddc89056ee6bdacfa0f627d77bc",
-      "notes": "红果 手机端 v0.1.19 更新内容：\n1. 相关剧集改为按官方接口季标签/季号识别，同一IP多系列分别分组并按季号排序，包含未上线预约季，当前播放系列置顶。\n2. 下一部规则统一：优先下一季；历史/预约/搜索/收藏/相关剧集/小说改编等回落到推荐列表第一条，榜单/筛选与首页对应列表按原列表顺序；确定过的下一部固定记忆。\n3. 弹窗作为最后一集与下一部的中间层：上滑进入弹窗、弹窗继续上滑进入下一部第一集、下滑返回最后一集，超时自动进入下一部第一集；上一部统一按播放历史返回。\n4. 修复未上线下一季预约/取消预约接口与设备标识持久化。\n5. 首页推荐/真人/AI 列表下一部支持自动续页加载，相关剧集多系列分组展示。\n6. 修复更新说明过长时更新弹窗超出屏幕、看不到按钮的问题，更新说明改为滚动区域。\n7. 版本号升级发布。",
-      "publishedAt": "2027-01-01T11:57:31Z"
+      "version": "0.1.22",
+      "versionCode": 23,
+      "tag": "phone-v0.1.22",
+      "apkName": "Hongguo-Phone-v0.1.22.apk",
+      "apkUrl": "https://github.com/bxwjn521/hongguo/releases/download/phone-v0.1.22/Hongguo-Phone-v0.1.22.apk",
+      "sha256": "7cfc9ac1912ece09b032a926ee25b489bd26b585888f79593c6fd62acbc0a6ac",
+      "notes": "红果 手机端 v0.1.22 更新内容：\n1. 新增按集记录播放进度：滑动切集、选集、自动连播返回看过的剧集时，从该集上次播放进度继续播放。\n2. 自然播放到片尾后清除该集续播进度，下次切回从头播放。\n3. 跨季、下一部、相关剧集等进入目标集时，如存在该集观看进度同样续播。\n4. 版本号升级发布。",
+      "publishedAt": "2027-01-01T13:26:49Z"
     },
     "tablet": {
       "label": "平板端",
