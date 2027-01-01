@@ -1,17 +1,17 @@
 {
   "schema": 1,
-  "updatedAt": "2027-01-01T14:24:46Z",
+  "updatedAt": "2027-01-01T15:50:58Z",
   "platforms": {
     "tv": {
       "label": "TV端",
-      "version": "0.3.22",
-      "versionCode": 25,
-      "tag": "tv-v0.3.22",
-      "apkName": "Hongguo-TV-v0.3.22.apk",
-      "apkUrl": "https://github.com/bxwjn521/hongguo/releases/download/tv-v0.3.22/Hongguo-TV-v0.3.22.apk",
-      "sha256": "e461abb509476eb747c04c2b0a62a07a2f15674e573cb4966ef61b5fb14cd46b",
-      "notes": "红果 TV端 v0.3.22 更新内容：\n1. 打开启动更新弹窗时暂停当前播放，关闭后自动恢复。\n2. 设置页检查更新弹窗保持同样行为：打开暂停播放，关闭恢复。\n3. 版本号升级发布。",
-      "publishedAt": "2027-01-01T14:24:42Z"
+      "version": "0.3.23",
+      "versionCode": 26,
+      "tag": "tv-v0.3.23",
+      "apkName": "Hongguo-TV-v0.3.23.apk",
+      "apkUrl": "https://github.com/bxwjn521/hongguo/releases/download/tv-v0.3.23/Hongguo-TV-v0.3.23.apk",
+      "sha256": "e196f81cadc3bfd2d29afe75b9624fdd54ec04b508a682505a6c7cbc3e562f99",
+      "notes": "红果 TV端 v0.3.23 更新内容：\n1. 同步版本号发布；手机/平板端修复首页推荐流刷剧切换时预准备播放器双音轨导致的音频异常。\n2. TV 端采用单播放器架构，不存在双音轨问题，其他逻辑保持不变。",
+      "publishedAt": "2027-01-01T15:50:58Z"
     },
     "phone": {
       "label": "手机端",
