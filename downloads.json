@@ -1,17 +1,17 @@
 {
   "schema": 1,
-  "updatedAt": "2027-01-01T02:33:19Z",
+  "updatedAt": "2027-01-01T04:04:16Z",
   "platforms": {
     "tv": {
       "label": "TV端",
-      "version": "0.3.12",
-      "versionCode": 15,
-      "tag": "tv-v0.3.12",
-      "apkName": "Hongguo-TV-v0.3.12.apk",
-      "apkUrl": "https://github.com/bxwjn521/hongguo/releases/download/tv-v0.3.12/Hongguo-TV-v0.3.12.apk",
-      "sha256": "eec0171adcd394bec1f215f63808997e55b3d039d453aeb572106e749acdda3d",
-      "notes": "红果 TV端 v0.3.12 更新内容：\n1. 图片缓存上限设为 100MB，超限自动清理。\n2. 更新安装包下载前清空旧包，启动及返回前台时自动清理，不再保留旧版本。",
-      "publishedAt": "2027-01-01T02:33:15Z"
+      "version": "0.3.13",
+      "versionCode": 16,
+      "tag": "tv-v0.3.13",
+      "apkName": "Hongguo-TV-v0.3.13.apk",
+      "apkUrl": "https://github.com/bxwjn521/hongguo/releases/download/tv-v0.3.13/Hongguo-TV-v0.3.13.apk",
+      "sha256": "f7f21c3c3d88af65d0a53387ffeabf015046a66c5bec82883fb7270a30ec8ea1",
+      "notes": "红果 TV端 v0.3.13 更新内容：\n1. 修复登录、退出或切换账号后推荐流未立即按新账号刷新的问题，登录后自动重新加载个性化推荐流。\n2. 同步修复推荐流缓存与账号会话未重置的问题。",
+      "publishedAt": "2027-01-01T04:04:16Z"
     },
     "phone": {
       "label": "手机端",
