@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "updatedAt": "2027-01-01T17:05:50Z",
+  "updatedAt": "2027-01-01T17:05:52Z",
   "platforms": {
     "tv": {
       "label": "TV端",
@@ -26,14 +26,14 @@
     },
     "tablet": {
       "label": "平板端",
-      "version": "0.1.24",
-      "versionCode": 25,
-      "tag": "tablet-v0.1.24",
-      "apkName": "Hongguo-Tablet-v0.1.24.apk",
-      "apkUrl": "https://github.com/bxwjn521/hongguo/releases/download/tablet-v0.1.24/Hongguo-Tablet-v0.1.24.apk",
-      "sha256": "aa4b36a11a920f371dabf375b2c2b9ee9cc4b857a19d49b9ab130b65ebad1110",
-      "notes": "红果 平板端 v0.1.24 更新内容：\n1. 修复首页推荐流刷剧切换时旧播放器/预准备播放器双音轨叠加导致的音频异常。\n2. 预准备播放器改为静音预加载，切剧先静音旧播放器再切换，避免音频残留和双声。\n3. 切换预准备播放器时取消上一集未完成的异步加载，并恢复当前播放器音量。\n4. 版本号升级发布。",
-      "publishedAt": "2027-01-01T15:51:03Z"
+      "version": "0.1.25",
+      "versionCode": 26,
+      "tag": "tablet-v0.1.25",
+      "apkName": "Hongguo-Tablet-v0.1.25.apk",
+      "apkUrl": "https://github.com/bxwjn521/hongguo/releases/download/tablet-v0.1.25/Hongguo-Tablet-v0.1.25.apk",
+      "sha256": "9197b9fef222468efb23c5ce8d6b27e662fa1305d55065c3ff02e943fce878ff",
+      "notes": "红果 平板端 v0.1.25 更新内容：\n1. 同步版本号发布；本次手机端修复横屏点击原著返回竖屏、小说阅读页仅支持竖屏。\n2. 平板端其他逻辑保持不变。",
+      "publishedAt": "2027-01-01T17:05:52Z"
     }
   }
 }
