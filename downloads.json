@@ -1,28 +1,28 @@
 {
   "schema": 1,
-  "updatedAt": "2027-01-01T18:39:28Z",
+  "updatedAt": "2027-01-01T18:39:31Z",
   "platforms": {
     "tv": {
       "label": "TV端",
-      "version": "0.3.25",
-      "versionCode": 28,
-      "tag": "tv-v0.3.25",
-      "apkName": "Hongguo-TV-v0.3.25.apk",
-      "apkUrl": "https://github.com/bxwjn521/hongguo/releases/download/tv-v0.3.25/Hongguo-TV-v0.3.25.apk",
-      "sha256": "cb90d6b57357ffa8e3b93f0c05a811c77d425b35bfb32b7175696fe49825a97d",
-      "notes": "红果 TV端 v0.3.25 更新内容：\n1. 首页推荐流增加卡片曝光与行为反馈上报，提升个性化推荐效果。\n2. 同步推荐流协议与加载优化，新增起播/切集行为埋点。\n3. 版本号升级发布。",
-      "publishedAt": "2027-01-01T18:39:28Z"
+      "version": "0.3.24",
+      "versionCode": 27,
+      "tag": "tv-v0.3.24",
+      "apkName": "Hongguo-TV-v0.3.24.apk",
+      "apkUrl": "https://github.com/bxwjn521/hongguo/releases/download/tv-v0.3.24/Hongguo-TV-v0.3.24.apk",
+      "sha256": "25dff740a1e6ece6243142f9f94c386cbc7034b2a1674ea48ca3754528fa09c7",
+      "notes": "红果 TV端 v0.3.24 更新内容：\n1. 同步版本号发布；手机端修复横屏点击原著返回竖屏、小说阅读页仅支持竖屏。\n2. TV 端其他逻辑保持不变。",
+      "publishedAt": "2027-01-01T17:05:48Z"
     },
     "phone": {
       "label": "手机端",
-      "version": "0.1.27",
-      "versionCode": 28,
-      "tag": "phone-v0.1.27",
-      "apkName": "Hongguo-Phone-v0.1.27.apk",
-      "apkUrl": "https://github.com/bxwjn521/hongguo/releases/download/phone-v0.1.27/Hongguo-Phone-v0.1.27.apk",
-      "sha256": "fd35825702ed6323b75b57932ce544b7f18758134126be75776fe319af1870ae",
-      "notes": "红果 手机端 v0.1.27 更新内容：\n1. 横屏播放页点击“原著”时先退出横屏，返回竖屏模式后再打开原著详情/阅读页。\n2. 小说阅读页强制锁定竖屏，仅支持竖屏显示。\n3. 从小说阅读页返回后播放页保持竖屏状态。\n4. 版本号升级发布。",
-      "publishedAt": "2027-01-01T17:05:50Z"
+      "version": "0.1.28",
+      "versionCode": 29,
+      "tag": "phone-v0.1.28",
+      "apkName": "Hongguo-Phone-v0.1.28.apk",
+      "apkUrl": "https://github.com/bxwjn521/hongguo/releases/download/phone-v0.1.28/Hongguo-Phone-v0.1.28.apk",
+      "sha256": "a8c49746ccf2816554b09ff5b9493afd2d46c674d1627f2ba54c9c8ffab4f9e4",
+      "notes": "红果 手机端 v0.1.28 更新内容：\n1. 首页推荐流增加卡片曝光统计、过滤上下文/已展示推荐组回传，行为上报对齐官方个性化推荐。\n2. 推荐流请求补充登录态参数并优先使用账号设备身份；真人/AI/推荐统一官方单列续刷协议。\n3. 新增启动激活与起播/切集 AppLog 行为埋点；优化首页预加载、去重与返回首页画面恢复，已看完短剧重播最后一集。\n4. 版本号升级发布。",
+      "publishedAt": "2027-01-01T18:39:31Z"
     },
     "tablet": {
       "label": "平板端",
