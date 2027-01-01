@@ -1,17 +1,17 @@
 {
   "schema": 1,
-  "updatedAt": "2026-12-31T17:23:32Z",
+  "updatedAt": "2027-01-01T02:33:15Z",
   "platforms": {
     "tv": {
       "label": "TV端",
-      "version": "0.3.11",
-      "versionCode": 14,
-      "tag": "tv-v0.3.11",
-      "apkName": "Hongguo-TV-v0.3.11.apk",
-      "apkUrl": "https://github.com/bxwjn521/hongguo/releases/download/tv-v0.3.11/Hongguo-TV-v0.3.11.apk",
-      "sha256": "200ca239e1b10ac4136e6c66a5470f14b25d364c0a207939cfdd7f636411eb6f",
-      "notes": "红果 TV端 v0.3.11 更新内容：\n1. 历史页新增“管理历史”多选删除，真实删除红果官方云端历史并回读确认，跨端刷新同步移除，不再本地自娱自乐。\n2. 历史刷新以云端为准，自动清理云端已删除的本机旧记录。\n3. 首页自动播放画布不可见时（打开搜索/设置/登录等弹窗、切换到其他标签、进入详情/连接页）自动暂停，返回画布后继续播放。",
-      "publishedAt": "2026-12-31T17:12:34Z"
+      "version": "0.3.12",
+      "versionCode": 15,
+      "tag": "tv-v0.3.12",
+      "apkName": "Hongguo-TV-v0.3.12.apk",
+      "apkUrl": "https://github.com/bxwjn521/hongguo/releases/download/tv-v0.3.12/Hongguo-TV-v0.3.12.apk",
+      "sha256": "eec0171adcd394bec1f215f63808997e55b3d039d453aeb572106e749acdda3d",
+      "notes": "红果 TV端 v0.3.12 更新内容：\n1. 图片缓存上限设为 100MB，超限自动清理。\n2. 更新安装包下载前清空旧包，启动及返回前台时自动清理，不再保留旧版本。",
+      "publishedAt": "2027-01-01T02:33:15Z"
     },
     "phone": {
       "label": "手机端",
