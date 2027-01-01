@@ -1,17 +1,17 @@
 {
   "schema": 1,
-  "updatedAt": "2027-01-01T13:26:51Z",
+  "updatedAt": "2027-01-01T13:52:26Z",
   "platforms": {
     "tv": {
       "label": "TV端",
-      "version": "0.3.19",
-      "versionCode": 22,
-      "tag": "tv-v0.3.19",
-      "apkName": "Hongguo-TV-v0.3.19.apk",
-      "apkUrl": "https://github.com/bxwjn521/hongguo/releases/download/tv-v0.3.19/Hongguo-TV-v0.3.19.apk",
-      "sha256": "96eaafa665ee68930fd3a1ce5a34c9de538fa0c4a5114331a48dc8ac3371bd69",
-      "notes": "红果 TV端 v0.3.19 更新内容：\n1. 新增按集记录播放进度：播放页切换上一集/下一集、选集、自动连播返回看过的剧集时，从该集上次播放进度继续播放。\n2. 自然播放到片尾后清除该集续播进度，下次切回从头播放。\n3. 跨季、下一部、相关剧集等进入目标集时，如存在该集观看进度同样续播。\n4. 版本号升级发布。",
-      "publishedAt": "2027-01-01T13:26:46Z"
+      "version": "0.3.20",
+      "versionCode": 23,
+      "tag": "tv-v0.3.20",
+      "apkName": "Hongguo-TV-v0.3.20.apk",
+      "apkUrl": "https://github.com/bxwjn521/hongguo/releases/download/tv-v0.3.20/Hongguo-TV-v0.3.20.apk",
+      "sha256": "167f4209161c30502f7c1c65c166b9a8c1b4a5eec8075e14708b42c2c45e5d4c",
+      "notes": "红果 TV端 v0.3.20 更新内容：\n1. 首页无限流（真人/AI/推荐）持久化队列、当前剧、播放位置与官方续刷游标，重新打开从上次位置继续，不再从头开始；并记住上次停留的首页标签。\n2. 修复评论数量误显示：服务端 total 包含隐藏/过滤评论时，无任何可见评论按无评论处理。\n3. 无评论时文案统一显示“无评论”。\n4. 版本号升级发布。",
+      "publishedAt": "2027-01-01T13:52:26Z"
     },
     "phone": {
       "label": "手机端",
