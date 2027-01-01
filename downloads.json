@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "updatedAt": "2027-01-01T14:20:22Z",
+  "updatedAt": "2027-01-01T14:20:24Z",
   "platforms": {
     "tv": {
       "label": "TV端",
@@ -15,14 +15,14 @@
     },
     "phone": {
       "label": "手机端",
-      "version": "0.1.23",
-      "versionCode": 24,
-      "tag": "phone-v0.1.23",
-      "apkName": "Hongguo-Phone-v0.1.23.apk",
-      "apkUrl": "https://github.com/bxwjn521/hongguo/releases/download/phone-v0.1.23/Hongguo-Phone-v0.1.23.apk",
-      "sha256": "da37080b0cdef4ca8e0adb401f1cfe2f6216f34faf56e9a5518ae403ce8efa67",
-      "notes": "红果 手机端 v0.1.23 更新内容：\n1. 首页无限流（真人/AI/推荐）持久化队列、当前剧、播放位置与官方续刷游标，重新打开从上次位置继续，不再从头开始；并记住上次停留的首页标签。\n2. 修复评论数量误显示：服务端 total 包含隐藏/过滤评论时，无任何可见评论按无评论处理。\n3. 无评论时文案统一显示“无评论”。\n4. 无评论时评论面板底部仍保留输入框及右侧图片、表情、发表功能，可正常发表评论。\n5. 版本号升级发布。",
-      "publishedAt": "2027-01-01T13:52:29Z"
+      "version": "0.1.24",
+      "versionCode": 25,
+      "tag": "phone-v0.1.24",
+      "apkName": "Hongguo-Phone-v0.1.24.apk",
+      "apkUrl": "https://github.com/bxwjn521/hongguo/releases/download/phone-v0.1.24/Hongguo-Phone-v0.1.24.apk",
+      "sha256": "9c67f78fe30a804bddf593253b0c2a725fb06cc686d5034c99689d684a55d9b4",
+      "notes": "红果 手机端 v0.1.24 更新内容：\n1. 已看完的剧再次点进时重播最后一集，不再直接进入下一部流程；最后一集未看完仍从上次进度续播。\n2. 首页推荐流（真人/AI/推荐）播放进度记录仅保留 10 分钟，超时删除并重新加载；其他播放进度与历史逻辑不变。\n3. 版本号升级发布。",
+      "publishedAt": "2027-01-01T14:20:24Z"
     },
     "tablet": {
       "label": "平板端",
