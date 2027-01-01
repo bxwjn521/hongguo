@@ -1,17 +1,17 @@
 {
   "schema": 1,
-  "updatedAt": "2027-01-01T15:51:03Z",
+  "updatedAt": "2027-01-01T17:05:48Z",
   "platforms": {
     "tv": {
       "label": "TV端",
-      "version": "0.3.23",
-      "versionCode": 26,
-      "tag": "tv-v0.3.23",
-      "apkName": "Hongguo-TV-v0.3.23.apk",
-      "apkUrl": "https://github.com/bxwjn521/hongguo/releases/download/tv-v0.3.23/Hongguo-TV-v0.3.23.apk",
-      "sha256": "e196f81cadc3bfd2d29afe75b9624fdd54ec04b508a682505a6c7cbc3e562f99",
-      "notes": "红果 TV端 v0.3.23 更新内容：\n1. 同步版本号发布；手机/平板端修复首页推荐流刷剧切换时预准备播放器双音轨导致的音频异常。\n2. TV 端采用单播放器架构，不存在双音轨问题，其他逻辑保持不变。",
-      "publishedAt": "2027-01-01T15:50:58Z"
+      "version": "0.3.24",
+      "versionCode": 27,
+      "tag": "tv-v0.3.24",
+      "apkName": "Hongguo-TV-v0.3.24.apk",
+      "apkUrl": "https://github.com/bxwjn521/hongguo/releases/download/tv-v0.3.24/Hongguo-TV-v0.3.24.apk",
+      "sha256": "25dff740a1e6ece6243142f9f94c386cbc7034b2a1674ea48ca3754528fa09c7",
+      "notes": "红果 TV端 v0.3.24 更新内容：\n1. 同步版本号发布；手机端修复横屏点击原著返回竖屏、小说阅读页仅支持竖屏。\n2. TV 端其他逻辑保持不变。",
+      "publishedAt": "2027-01-01T17:05:48Z"
     },
     "phone": {
       "label": "手机端",
