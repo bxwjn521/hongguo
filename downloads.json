@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "updatedAt": "2027-01-01T17:05:48Z",
+  "updatedAt": "2027-01-01T17:05:50Z",
   "platforms": {
     "tv": {
       "label": "TV端",
@@ -15,14 +15,14 @@
     },
     "phone": {
       "label": "手机端",
-      "version": "0.1.26",
-      "versionCode": 27,
-      "tag": "phone-v0.1.26",
-      "apkName": "Hongguo-Phone-v0.1.26.apk",
-      "apkUrl": "https://github.com/bxwjn521/hongguo/releases/download/phone-v0.1.26/Hongguo-Phone-v0.1.26.apk",
-      "sha256": "e1b95c68014d5a26aea05a535efc9c0a87371a950f1fa0104f22609737f58c93",
-      "notes": "红果 手机端 v0.1.26 更新内容：\n1. 修复首页推荐流刷剧切换时旧播放器/预准备播放器双音轨叠加导致的音频异常。\n2. 预准备播放器改为静音预加载，切剧先静音旧播放器再切换，避免音频残留和双声。\n3. 切换预准备播放器时取消上一集未完成的异步加载，并恢复当前播放器音量。\n4. 版本号升级发布。",
-      "publishedAt": "2027-01-01T15:51:01Z"
+      "version": "0.1.27",
+      "versionCode": 28,
+      "tag": "phone-v0.1.27",
+      "apkName": "Hongguo-Phone-v0.1.27.apk",
+      "apkUrl": "https://github.com/bxwjn521/hongguo/releases/download/phone-v0.1.27/Hongguo-Phone-v0.1.27.apk",
+      "sha256": "fd35825702ed6323b75b57932ce544b7f18758134126be75776fe319af1870ae",
+      "notes": "红果 手机端 v0.1.27 更新内容：\n1. 横屏播放页点击“原著”时先退出横屏，返回竖屏模式后再打开原著详情/阅读页。\n2. 小说阅读页强制锁定竖屏，仅支持竖屏显示。\n3. 从小说阅读页返回后播放页保持竖屏状态。\n4. 版本号升级发布。",
+      "publishedAt": "2027-01-01T17:05:50Z"
     },
     "tablet": {
       "label": "平板端",
