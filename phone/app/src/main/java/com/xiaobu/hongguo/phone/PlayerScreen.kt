@@ -153,6 +153,23 @@ fun PlayerScreen(
         player.playContext = PlayContext.PLAYER
         player.homeUpcomingProvider = null
     }
+    // 播放当前剧时异步预取相关列表及前 3 部相关剧详情/首集片源；切剧时清理旧预取
+    val relatedPrefetchSourceId = player.currentDetail?.series?.id ?: player.currentSeries?.id
+    LaunchedEffect(relatedPrefetchSourceId) {
+        val sourceId = relatedPrefetchSourceId ?: return@LaunchedEffect
+        player.clearRelatedPrefetch()
+        delay(700)
+        val current = player.currentSeries ?: return@LaunchedEffect
+        if (current.id != sourceId) return@LaunchedEffect
+        val info = withContext(Dispatchers.IO) { runCatching { player.repository.relatedInfo(sourceId) }.getOrNull() }
+            ?: return@LaunchedEffect
+        if (player.currentSeries?.id != sourceId) return@LaunchedEffect
+        val targets = buildRelatedDisplayWorks(current, info.rows, info.currentSeasonIndex, info.currentSeasonLabel)
+            .filter { !it.upcoming && it.series.id != sourceId }
+            .map { it.series }
+            .take(3)
+        player.prefetchRelatedSeries(sourceId, targets)
+    }
     var upcomingCardBusy by remember { mutableStateOf(false) }
     var upcomingCardError by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(player.upcomingNextSeason?.series?.id) {
@@ -1758,6 +1775,7 @@ fun PlayerScreen(
                 onClose = { panel = PlayerPanel.NONE },
                 onPanelChange = { panel = it },
                 onCommentTotalChanged = { commentTotal = it },
+                onRefreshHistory = { scope.launch { runCatching { AccountManager.refreshCloudHistory() } } },
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .onSizeChanged { activePanelHeightPx = it.height }
@@ -1866,13 +1884,13 @@ fun PlayerScreen(
                                     player.rememberDetail(target, detail)
                                     player.useRecommendQueue("")
                                     player.playContext = PlayContext.PLAYER
-                                    kotlinx.coroutines.withTimeoutOrNull(2000L) { AccountManager.refreshCloudHistory() }
                                     val hist = LocalStore.historyFor(target.id)
                                     val idx = hist?.episodeIndex
                                         ?.coerceIn(0, (detail.episodes.size - 1).coerceAtLeast(0)) ?: 0
                                     val episodePos = LocalStore.episodeProgressMs(target.id, idx)
                                     val pos = if (episodePos > 0L) episodePos else if (hist?.episodeIndex == idx) hist.positionMs else 0L
                                     player.play(target, detail, idx, pos, autoPlay = true)
+                                    scope.launch { runCatching { AccountManager.refreshCloudHistory() } }
                                 } else {
                                     Toast.makeText(context, "剧集加载失败，请稍后重试", Toast.LENGTH_SHORT).show()
                                 }
@@ -2563,6 +2581,7 @@ private fun PanelContent(
     onClose: () -> Unit,
     onPanelChange: (PlayerPanel) -> Unit = {},
     onCommentTotalChanged: (Long) -> Unit = {},
+    onRefreshHistory: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
@@ -2980,7 +2999,6 @@ private fun PanelContent(
                                                 // 手动选择相关剧集后按单剧处理，播完不自动顺着相关剧集/同IP连播
                                                 player.useRecommendQueue("")
                                                 player.playContext = PlayContext.PLAYER
-                                                kotlinx.coroutines.withTimeoutOrNull(2000L) { AccountManager.refreshCloudHistory() }
                                                 val hist = LocalStore.historyFor(target.id)
                                                 val idx = hist?.episodeIndex
                                                     ?.coerceIn(0, (detail.episodes.size - 1).coerceAtLeast(0)) ?: 0
@@ -2988,6 +3006,7 @@ private fun PanelContent(
                                                 val pos = if (episodePos > 0L) episodePos else if (hist?.episodeIndex == idx) hist.positionMs else 0L
                                                 onClose()
                                                 player.play(target, detail, idx, pos, autoPlay = true)
+                                                onRefreshHistory()
                                             } else {
                                                 Toast.makeText(context, "剧集加载失败，请稍后重试", Toast.LENGTH_SHORT).show()
                                             }

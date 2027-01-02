@@ -138,6 +138,11 @@ class PhonePlayer(
     private val prefetching = mutableSetOf<String>()
     private val prefetchFailedAt = mutableMapOf<String, Long>()
     private val prefetchingSeries = mutableSetOf<String>()
+    private var relatedPrefetchGeneration = 0
+    private var relatedPrefetchSourceId = ""
+    private val relatedPrefetchJobs = mutableListOf<Job>()
+    private val relatedPrefetchSeries = mutableSetOf<String>()
+    private val relatedPrefetchVids = mutableSetOf<String>()
     private val seriesDetails = java.util.concurrent.ConcurrentHashMap<String, com.hongguotv.core.Detail>()
     private val seriesHints = java.util.concurrent.ConcurrentHashMap<String, String>()
     var playContext: PlayContext = PlayContext.HOME
@@ -616,6 +621,10 @@ class PhonePlayer(
         val vid = detail.episodes.getOrNull(index) ?: run {
             error = "该剧暂无可播放剧集"
             return
+        }
+        if (previousSeries != null && previousSeries.id != series.id) {
+            // 切换剧集后清理上一部的相关预取，但保留本次点击目标已预取的片源/详情
+            clearRelatedPrefetch(keepSeriesId = series.id, keepVid = vid)
         }
         // 点进已看完的剧：最后一集按集进度已清除时从 0 重播最后一集，不直接进入下一部流程
         val sameEpisode = currentSeries?.id == series.id && currentEpisodeIndex == index && currentVid.isNotBlank()
@@ -1212,11 +1221,71 @@ class PhonePlayer(
         scope.launch { doPrefetchVid(vid) }
     }
 
-    fun prefetchEpisode(series: Series, detail: com.hongguotv.core.Detail, index: Int) {
+    fun prefetchEpisode(series: Series, detail: com.hongguotv.core.Detail, index: Int, relatedGeneration: Int? = null) {
         val vid = detail.episodes.getOrNull(index) ?: return
         if (vid == currentVid && !loading) return
         if (!markPrefetching(vid)) return
-        scope.launch { doPrefetchVid(vid) }
+        scope.launch { doPrefetchVid(vid, relatedGeneration) }
+    }
+
+    /** 切剧或清理时取消上一部剧的相关剧集预取并关闭对应片源缓存。 */
+    fun clearRelatedPrefetch(keepSeriesId: String? = null, keepVid: String? = null) {
+        relatedPrefetchGeneration++
+        relatedPrefetchSourceId = ""
+        relatedPrefetchJobs.forEach { runCatching { it.cancel() } }
+        relatedPrefetchJobs.clear()
+        synchronized(prefetchLock) {
+            val vids = relatedPrefetchVids.toList()
+            relatedPrefetchVids.clear()
+            for (vid in vids) {
+                if (keepVid != null && vid == keepVid) {
+                    relatedPrefetchVids.add(vid)
+                    continue
+                }
+                prefetched.remove(vid)?.let { runCatching { it.close() } }
+                prefetching.remove(vid)
+            }
+            val keep = if (keepSeriesId != null) setOf(keepSeriesId)
+            else setOfNotNull(currentSeries?.id, currentDetail?.series?.id)
+            val keptSeries = mutableSetOf<String>()
+            for (id in relatedPrefetchSeries) {
+                if (id in keep) keptSeries.add(id) else seriesDetails.remove(id)
+            }
+            relatedPrefetchSeries.clear()
+            relatedPrefetchSeries.addAll(keptSeries)
+        }
+    }
+
+    /** 当前剧播放期间，限量预取相关剧集详情与首集片源；切换剧集后自动清理。 */
+    fun prefetchRelatedSeries(sourceId: String, targets: List<com.hongguotv.core.Series>) {
+        if (sourceId.isBlank() || currentSeries?.id != sourceId) return
+        if (relatedPrefetchSourceId != sourceId) clearRelatedPrefetch()
+        if (relatedPrefetchSourceId == sourceId && relatedPrefetchJobs.any { it.isActive }) return
+        relatedPrefetchSourceId = sourceId
+        val generation = relatedPrefetchGeneration
+        val candidates = targets
+            .filter { it.id != sourceId && it.id.matches(Regex("[0-9]{1,24}")) }
+            .distinctBy { it.id }
+            .take(3)
+        if (candidates.isEmpty()) return
+        val job = scope.launch {
+            for (target in candidates) {
+                if (generation != relatedPrefetchGeneration || currentSeries?.id != sourceId) break
+                val detail = seriesDetails[target.id] ?: withContext(Dispatchers.IO) {
+                    runCatching { repository.detail(target) }.getOrNull()
+                }?.also { if (it.episodes.isNotEmpty()) seriesDetails[target.id] = it }
+                if (detail == null || detail.episodes.isEmpty()) continue
+                synchronized(prefetchLock) { relatedPrefetchSeries.add(target.id) }
+                val hist = LocalStore.historyFor(target.id)
+                val idx = hist?.episodeIndex?.coerceIn(0, (detail.episodes.size - 1).coerceAtLeast(0)) ?: 0
+                val vid = detail.episodes.getOrNull(idx) ?: detail.episodes.firstOrNull() ?: continue
+                if (vid == currentVid && !loading) continue
+                synchronized(prefetchLock) { relatedPrefetchVids.add(vid) }
+                prefetchEpisode(target, detail, idx, generation)
+                kotlinx.coroutines.delay(350)
+            }
+        }
+        relatedPrefetchJobs.add(job)
     }
 
     private fun prefetchSeriesFirstEpisode(series: Series) {
@@ -1243,7 +1312,7 @@ class PhonePlayer(
         }
     }
 
-    private suspend fun doPrefetchVid(vid: String) {
+    private suspend fun doPrefetchVid(vid: String, relatedGeneration: Int? = null) {
         try {
             val result = withContext(Dispatchers.IO) {
                 val openedStream = openStream(
@@ -1260,9 +1329,17 @@ class PhonePlayer(
                 ) { track -> track == null || CodecCapabilities.supports(track) }
                     ?: throw IOException("没有可播放的片源")
                 openedStream.video.warm(2 * 1024 * 1024)
-                openedStream
-            }
+                if (relatedGeneration != null && relatedGeneration != relatedPrefetchGeneration) {
+                    runCatching { openedStream.close() }
+                    null
+                } else openedStream
+            } ?: throw IOException("预取已取消")
             synchronized(prefetchLock) {
+                if (relatedGeneration != null && relatedGeneration != relatedPrefetchGeneration) {
+                    prefetching.remove(vid)
+                    runCatching { result.close() }
+                    return
+                }
                 prefetched[vid] = result
                 prefetchFailedAt.remove(vid)
                 while (prefetched.size > 8) {
@@ -1280,6 +1357,10 @@ class PhonePlayer(
     }
 
     fun clearPrefetch() {
+        relatedPrefetchGeneration++
+        relatedPrefetchSourceId = ""
+        relatedPrefetchJobs.forEach { runCatching { it.cancel() } }
+        relatedPrefetchJobs.clear()
         edgePrefetchKey = ""
         edgePrefetchJob?.cancel()
         edgePrefetchJob = null
@@ -1298,6 +1379,8 @@ class PhonePlayer(
             prefetching.clear()
             prefetchingSeries.clear()
             prefetchFailedAt.clear()
+            relatedPrefetchVids.clear()
+            relatedPrefetchSeries.clear()
         }
     }
 

@@ -66,7 +66,7 @@ constructor(
     /** 官方翻页过滤标识：优先使用卡片 recommend_group_id，缺失时回退到作品 ID。 */
     internal fun filterIds(): List<String> {
         val groups = synchronized(seenGroups) { seenGroups.toList() }
-        return if (groups.isNotEmpty()) groups else seenIds().toList()
+        return (groups + seenIds().toList()).distinct()
     }
 
     internal fun registerImpressions(impressions: Collection<RecommendationImpression>) {
@@ -294,7 +294,14 @@ class RecommendationFeed(
     private val tomatoDevice: TomatoDevice? = null,
 ) {
     private val accountHttp =
-        http.newBuilder().followRedirects(false).followSslRedirects(false).build()
+        http.newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .connectTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
+            .writeTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
+            .callTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+            .build()
 
     // 真人/AI/推荐三个首页无限流统一使用官方 App 的单元续刷协议（tab/v1 + cell/change/v1）；
     // 漫剧不在首页无限流内，保持原有分类接口。
@@ -571,8 +578,22 @@ class RecommendationFeed(
                     request.header("Cookie", account.cookie)
                 }
                 val result =
-                    RequestScope.execute(accountHttp.newCall(request.build())) { response ->
-                        JSONObject(feedResponse(response))
+                    try {
+                        RequestScope.execute(accountHttp.newCall(request.build())) { response ->
+                            JSONObject(feedResponse(response))
+                        }
+                    } catch (problem: Exception) {
+                        // 账号身份签名被拒绝（空响应/HTTP 异常/非 JSON）时退回仅 Cookie 的旧路径重试一次
+                        if (signed && !cursor.unsignedFallback &&
+                            problem !is java.net.UnknownHostException &&
+                            problem !is java.net.SocketTimeoutException &&
+                            problem !is java.io.InterruptedIOException
+                        ) {
+                            cursor.unsignedFallback = true
+                            cursor.restartServer()
+                            return@repeat
+                        }
+                        throw problem
                     }
                 val parsed =
                     runCatching {

@@ -122,6 +122,7 @@ private fun PhoneApp(debugScreen: String? = null) {
         AppSettings.init(context)
         SwipedSeriesStore.init(context)
         FeedCache.init(context)
+        HomeProgressStore.init(context)
         ContentRepository.deviceStore = PreferencesPlayerDeviceStore(
             context.getSharedPreferences("hongguo_phone_device", Context.MODE_PRIVATE)
         )
@@ -589,7 +590,8 @@ private fun PhoneApp(debugScreen: String? = null) {
                     onOpenPlayDrag = { startHomeDrag(it) },
                     onOpenPlayDragEnd = { dx, v -> endHomeDrag(dx, v) },
                     onOpenPlayDragCancel = { cancelHomeDrag() },
-                    modifier = Modifier.fillMaxSize()
+                    modifier = Modifier.fillMaxSize(),
+                    preview = true
                 )
                 BottomNav(
                     current = PhoneScreen.Home,
