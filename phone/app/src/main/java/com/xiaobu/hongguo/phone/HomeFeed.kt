@@ -2074,7 +2074,7 @@ private fun ReservationHomeTabPage(
     modifier: Modifier = Modifier,
 ) {
     val signedIn = AccountManager.signedIn
-    val online = LocalStore.reservations.filter { isOnlineReservedEntry(it) }
+    val online = AccountManager.onlineReservationSeries
     val refreshing = AccountManager.reservationsRefreshing
     val scope = rememberCoroutineScope()
     val gridState = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
@@ -2083,8 +2083,11 @@ private fun ReservationHomeTabPage(
     }
     val refreshAction = {
         if (AccountManager.signedIn && !AccountManager.reservationsRefreshing) {
-            AccountManager.refreshReservations()
+            AccountManager.refreshOnlineReservations()
         }
+    }
+    LaunchedEffect(signedIn) {
+        if (signedIn) AccountManager.refreshOnlineReservations()
     }
     Box(modifier = modifier.fillMaxSize().background(AppBg)) {
         Row(
@@ -2152,40 +2155,9 @@ private fun ReservationHomeTabPage(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier.fillMaxSize()
                     ) {
-                        items(online, key = { it.series.id }) { entry ->
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(CardBg)
-                                    .clickable { onOpenReservation(entry.series) }
-                            ) {
-                                Box(Modifier.fillMaxWidth().aspectRatio(3f / 4f).background(Color(0xFF1F2230))) {
-                                    AsyncImage(
-                                        model = entry.series.cover,
-                                        contentDescription = entry.series.title,
-                                        contentScale = ContentScale.Fit,
-                                        modifier = Modifier.fillMaxSize()
-                                    )
-                                }
-                                Column(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 8.dp, vertical = 4.dp)) {
-                                    Text(
-                                        entry.series.title,
-                                        color = TextMain,
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Spacer(Modifier.height(2.dp))
-                                    Text(
-                                        "已上线",
-                                        color = Color(0xFFFFE14D),
-                                        fontSize = 11.sp,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
+                        items(online, key = { it.id }) { series ->
+                            SeriesCoverCard(series, Modifier.fillMaxWidth()) {
+                                onOpenReservation(series)
                             }
                         }
                     }
@@ -2194,7 +2166,8 @@ private fun ReservationHomeTabPage(
                             modifier = Modifier.fillMaxSize().padding(top = 100.dp),
                             contentAlignment = Alignment.Center
                         ) {
-                            Text("暂时没有已上线", color = TextSub, fontSize = 15.sp)
+                            if (refreshing) CircularProgressIndicator(Modifier.size(28.dp), color = Accent)
+                            else Text("暂时没有已上线", color = TextSub, fontSize = 15.sp)
                         }
                     }
                     BackToTopFloatingButton(

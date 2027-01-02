@@ -2394,10 +2394,13 @@ function createAccountService({
       const current = credentials;
       if (!current || !profile) return { success: true, signedIn: false, items: [], hasMore: false, nextOffset: 0 };
       const safeOffset = Math.max(0, Math.min(2000, Math.floor(Number(offset) || 0)));
+      // 对齐官方 App GetUserSubscribeListRequest：subscribe_offset 固定 0，version=1，
+      // 已上线/未上线分别按 is_online 请求并直接信任对应 tab 返回的列表。
       const raw = await accountJson(current, '/reading/user/subscribe/list/v1/', {
         limit: '20',
         offset: String(safeOffset),
-        subscribe_offset: String(safeOffset),
+        subscribe_offset: '0',
+        version: '1',
         tab_type: '13',
         subscribe_order_type: '0',
         swipe_type: '0',

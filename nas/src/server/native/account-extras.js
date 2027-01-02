@@ -8,7 +8,7 @@
  * - 消息未读数与我的消息列表
  */
 
-const { extractOfficialBadge } = require('./official-badge');
+const { extractOfficialBadge, extractRecommendBadge } = require('./official-badge');
 
 function validNumericId(value, minLen = 5, maxLen = 30) {
   const text = String(value ?? '').trim();
@@ -268,7 +268,8 @@ function parseReservationsPage(payload, online, cleanCover) {
   const items = [];
   const seen = new Set();
   for (const row of rows) {
-    if (!row || typeof row !== 'object' || row.has_subscribed === false) continue;
+    // 官方页面不过滤 has_subscribed/is_online，直接展示接口按 tab 返回的条目。
+    if (!row || typeof row !== 'object') continue;
     const detail = row.subscribe_data && typeof row.subscribe_data === 'object' ? row.subscribe_data : {};
     const videoDetail = detail.video_detail && typeof detail.video_detail === 'object' ? detail.video_detail : {};
     const sid = validNumericId(detail.series_id || row.item_id, 6, 30);
@@ -276,7 +277,8 @@ function parseReservationsPage(payload, online, cleanCover) {
     if (!sid || seen.has(sid)) continue;
     seen.add(sid);
     const publishAt = Number(row.schedule_publish_time || row.expected_publish_time) || 0;
-    const badge = extractOfficialBadge({ ...(detail || {}), ...(videoDetail || {}), tag_info: (row && row.tag_info) || detail.tag_info || videoDetail.tag_info }, detail, videoDetail, row);
+    const badge = extractOfficialBadge({ ...(detail || {}), ...(videoDetail || {}), tag_info: (row && row.tag_info) || detail.tag_info || videoDetail.tag_info }, detail, videoDetail, row)
+      || extractRecommendBadge(detail, videoDetail, row);
     items.push({
       series_id: sid,
       reservationId: reservationId || sid,
@@ -284,7 +286,8 @@ function parseReservationsPage(payload, online, cleanCover) {
       cover: cleanCover ? cleanCover(videoDetail.series_cover || detail.cover || row.cover || '') : '',
       intro: cleanText(videoDetail.series_intro || detail.video_desc || row.item_desc || '', 300),
       total: Math.max(0, Number(videoDetail.episode_cnt ?? detail.episode_cnt) || 0),
-      online: Boolean(row.is_online ?? online),
+      // 分类以请求的 is_online tab 为准（官方按 tab 分别请求、分别展示）。
+      online: Boolean(online),
       note: cleanText(row.expected_rec_text || '', 120),
       publishAt: publishAt > 0 && publishAt < 10_000_000_000 ? publishAt * 1000 : publishAt,
       ...(badge ? { official_badge: badge.text, official_badge_color: badge.color } : {}),

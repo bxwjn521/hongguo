@@ -20,6 +20,35 @@ object OfficialBadge {
         return ""
     }
 
+    /** 预约列表推荐角标：subscribe_data.rec_text_item.RecommendText（如「3616万热度」）。 */
+    fun recommendText(vararg roots: JSONObject?): String {
+        for (root in roots) {
+            if (root == null) continue
+            val text = recommendFrom(root)
+            if (text.isNotBlank()) return text
+            val detail = root.optJSONObject("video_detail")
+            if (detail != null) {
+                val dText = recommendFrom(detail)
+                if (dText.isNotBlank()) return dText
+            }
+        }
+        return ""
+    }
+
+    private fun recommendFrom(obj: JSONObject): String {
+        val raw = obj.opt("rec_text_item") ?: return ""
+        val item = maybeJson(raw) as? JSONObject ?: return ""
+        val text =
+            clean(
+                item.optString("RecommendText")
+                    .ifBlank { item.optString("recommend_text") }
+                    .ifBlank { item.optString("text") }
+                    .ifBlank { item.optString("content") }
+            )
+        if (text.isBlank() || text.length > 16) return ""
+        return text
+    }
+
     private fun firstFrom(obj: JSONObject): String {
         obj.optString("officialBadgeHint").takeIf { it.isNotBlank() }?.let { return it }
         tagText(obj.opt("tag_info"))?.let { return it }

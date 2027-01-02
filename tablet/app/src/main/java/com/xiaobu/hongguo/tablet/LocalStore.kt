@@ -323,7 +323,14 @@ object LocalStore {
             }
         }
         for (r in deduped.values.toList().reversed()) {
-            val s = r.series
+            var s = r.series
+            // 预约列表接口只带“热度”或不带角标；已通过搜索补全的官方角标（新剧/红果首发等）不要被覆盖。
+            if (r.online && (s.officialBadge.isBlank() || isRecommendHeatBadge(s.officialBadge))) {
+                val old = reservations.firstOrNull { it.series.id == s.id }?.series?.officialBadge?.trim().orEmpty()
+                if (old.isNotBlank() && old != "预告" && !isRecommendHeatBadge(old)) {
+                    s = s.copy(officialBadge = old)
+                }
+            }
             val publishAt = if (r.online) 0L else r.publishAt
             val reservationItemId = if (r.online) r.itemId else ""
             val idx = reservations.indexOfFirst { it.series.id == s.id }
@@ -332,6 +339,17 @@ object LocalStore {
                 publishAt = publishAt,
                 reservationItemId = reservationItemId,
             ) else reservations.add(0, SavedDrama(s, now, publishAt = publishAt, reservationItemId = reservationItemId))
+        }
+    }
+
+    private fun isRecommendHeatBadge(text: String): Boolean =
+        Regex("""^[0-9]+(\.[0-9]+)?[万亿]?热度$""").matches(text.trim())
+
+    fun updateReservationSeries(series: Series) {
+        val idx = reservations.indexOfFirst { it.series.id == series.id }
+        if (idx >= 0 && reservations[idx].series != series) {
+            reservations[idx] = reservations[idx].copy(series = series)
+            save()
         }
     }
 

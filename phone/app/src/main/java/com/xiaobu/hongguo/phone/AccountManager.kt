@@ -75,6 +75,7 @@ object AccountManager {
     private var store: LocalAccountStore? = null
     private var profileCache: android.content.SharedPreferences? = null
     private var pendingCancelPrefs: android.content.SharedPreferences? = null
+    private var reservationBadgePrefs: android.content.SharedPreferences? = null
     private val executor = Executors.newSingleThreadExecutor()
     private val http by lazy {
         OkHttpClient.Builder()
@@ -132,6 +133,96 @@ object AccountManager {
     var reservationsRefreshing by mutableStateOf(false)
         private set
 
+    /** 首页「预约」标签海报：剧集 ID 和顺序严格来自官方已上线预约接口。 */
+    var onlineReservationSeries by mutableStateOf<List<Series>>(emptyList())
+        private set
+
+    private fun isRecommendHeatBadge(text: String): Boolean =
+        Regex("""^[0-9]+(\.[0-9]+)?[万亿]?热度$""").matches(text.trim())
+
+    private fun reservationBadgeCheckedRecently(id: String): Boolean {
+        val at = reservationBadgePrefs?.getLong("checked_$id", 0L) ?: 0L
+        return at > 0L && System.currentTimeMillis() - at < 12 * 60 * 60 * 1000L
+    }
+
+    private fun markReservationBadgeChecked(ids: Collection<String>) {
+        val prefs = reservationBadgePrefs ?: return
+        val now = System.currentTimeMillis()
+        val edit = prefs.edit()
+        for (id in ids) edit.putLong("checked_$id", now)
+        edit.apply()
+    }
+
+    /** 只请求官方已上线预约接口；返回的剧集 ID 即首页预约海报的唯一来源。 */
+    fun refreshOnlineReservations(onDone: (() -> Unit)? = null) {
+        val creds = credentials
+        if (creds == null || reservationsRefreshing) {
+            onDone?.invoke()
+            return
+        }
+        reservationsRefreshing = true
+        executor.execute {
+            val loaded = runCatching { cloud.reservations(creds, true) }.getOrNull()
+            if (loaded == null) {
+                Handler(Looper.getMainLooper()).post {
+                    reservationsRefreshing = false
+                    onDone?.invoke()
+                }
+                return@execute
+            }
+            Handler(Looper.getMainLooper()).post {
+                if (credentials == creds) {
+                    LocalStore.mergeReservations(loaded)
+                    LocalStore.pruneOnlineReservations(loaded.map { it.series.id }.toSet())
+                    val current = loaded.mapNotNull { row ->
+                        LocalStore.reservations.firstOrNull { it.series.id == row.series.id }?.series
+                    }
+                    onlineReservationSeries = current
+                    // 已上线接口不带“新剧/红果首发”等 tag_info；按官方已上线 ID 精确匹配搜索补全官方角标。
+                    val pending = current.filter { series ->
+                        (series.officialBadge.isBlank() || isRecommendHeatBadge(series.officialBadge)) &&
+                            !reservationBadgeCheckedRecently(series.id)
+                    }
+                    if (pending.isNotEmpty()) {
+                        val pool = Executors.newFixedThreadPool(minOf(4, pending.size))
+                        try {
+                            for (series in pending) {
+                                val title = series.title.trim()
+                                if (title.isBlank()) {
+                                    markReservationBadgeChecked(listOf(series.id))
+                                    continue
+                                }
+                                pool.submit {
+                                    val badge = runCatching {
+                                        ContentRepository(http).officialBadgeForSeries(title, series.id)
+                                    }.getOrDefault("")
+                                    markReservationBadgeChecked(listOf(series.id))
+                                    if (badge.isNotBlank()) {
+                                        Handler(Looper.getMainLooper()).post {
+                                            if (credentials == creds) {
+                                                val next = onlineReservationSeries.map { item ->
+                                                    if (item.id == series.id) item.copy(officialBadge = badge) else item
+                                                }
+                                                onlineReservationSeries = next
+                                                next.firstOrNull { it.id == series.id }?.let {
+                                                    LocalStore.updateReservationSeries(it)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        } finally {
+                            pool.shutdown()
+                        }
+                    }
+                }
+                reservationsRefreshing = false
+                onDone?.invoke()
+            }
+        }
+    }
+
     /** 手动刷新已上线/未上线预约列表（只合并预约，不动收藏和历史）。 */
     fun refreshReservations(onDone: (() -> Unit)? = null) {
         val creds = credentials
@@ -139,30 +230,15 @@ object AccountManager {
             onDone?.invoke()
             return
         }
-        // 刷新前保底收集本机仍标记为未上线的预约，供刷新后按实际可播状态纠正
-        val localOfflineRows = LocalStore.reservations.mapNotNull { entry ->
-            if (entry.series.badge == "待上线" || entry.series.id.startsWith("reservation:")) {
-                com.hongguotv.core.CloudReservation(
-                    series = entry.series,
-                    online = false,
-                    publishAt = entry.publishAt,
-                    itemId = if (entry.series.id.startsWith("reservation:")) {
-                        entry.series.id.removePrefix("reservation:").trim()
-                    } else entry.reservationItemId,
-                )
-            } else null
-        }
         reservationsRefreshing = true
         val key = accountStorageKey()
         executor.execute {
             var anyOk = false
             var onlineOk = false
             var onlineIds: Set<String> = emptySet()
-            val offlineRows = mutableListOf<com.hongguotv.core.CloudReservation>()
             val merged = mutableListOf<com.hongguotv.core.CloudReservation>()
             runCatching { cloud.reservations(creds, false) }.onSuccess {
                 anyOk = true
-                offlineRows += it
                 merged += it
             }
             runCatching { cloud.reservations(creds, true) }.onSuccess {
@@ -178,126 +254,23 @@ object AccountManager {
                 }
                 return@execute
             }
-            // 官方预约列表可能短时仍把已可播放剧留在未上线；先完成实际可播状态纠正，
-            // 再把最终结果一次性写回并结束刷新，避免刷新完成后列表还停在旧分类。
-            val reconcileRows = (offlineRows + localOfflineRows).distinctBy { it.series.id }
-            val promoted = runCatching { promotePlayableReservations(creds, reconcileRows) }
-                .getOrDefault(emptyList())
             Handler(Looper.getMainLooper()).post {
                 if (credentials == creds) {
                     LocalStore.mergeReservations(merged)
-                    if (onlineOk) LocalStore.pruneOnlineReservations(onlineIds)
-                    if (promoted.isNotEmpty()) LocalStore.mergeReservations(promoted)
+                    if (onlineOk) {
+                        LocalStore.pruneOnlineReservations(onlineIds)
+                        onlineReservationSeries = merged.asSequence()
+                            .filter { it.online }
+                            .mapNotNull { row -> LocalStore.reservations.firstOrNull { it.series.id == row.series.id }?.series }
+                            .distinctBy { it.id }
+                            .toList()
+                    }
                 }
                 reservationsRefreshing = false
                 onDone?.invoke()
             }
             retryPendingReservationCancels(creds, key, merged)
         }
-    }
-
-    private fun promotePlayableReservations(
-        creds: AccountCredentials,
-        offlineRows: List<com.hongguotv.core.CloudReservation>,
-    ): List<com.hongguotv.core.CloudReservation> {
-        if (offlineRows.isEmpty()) return emptyList()
-        val now = System.currentTimeMillis()
-        val promoted = mutableListOf<com.hongguotv.core.CloudReservation>()
-        val numericIds = offlineRows.map { it.series.id }.filter { it.matches(Regex("[0-9]{1,30}")) }
-        val details = runCatching { cloud.onlineSeriesByIds(creds, numericIds) }.getOrDefault(emptyMap())
-        val unresolved = mutableListOf<com.hongguotv.core.CloudReservation>()
-        for (row in offlineRows) {
-            val sid = row.series.id
-            val detail = details[sid]
-            if (detail != null) {
-                promoted += com.hongguotv.core.CloudReservation(
-                    series = detail.copy(
-                        // 旧未上线记录的“预告”不能覆盖最新在线角标，缺失时后面再用搜索补全
-                        officialBadge = detail.officialBadge,
-                    ),
-                    online = true,
-                    publishAt = 0L,
-                    itemId = row.itemId.trim(),
-                )
-            } else {
-                if (row.publishAt > 0L && row.publishAt > now + 24 * 60 * 60 * 1000L) continue
-                unresolved += row
-            }
-        }
-        if (unresolved.isNotEmpty()) {
-            val pool = java.util.concurrent.Executors.newFixedThreadPool(minOf(4, unresolved.size))
-            try {
-                val tasks = unresolved.map { row ->
-                    pool.submit<com.hongguotv.core.CloudReservation?> {
-                        val title = row.series.title.trim()
-                        if (title.isBlank()) return@submit null
-                        val repo = ContentRepository(http)
-                        val found = runCatching {
-                            repo.searchAll(title, 1, null).items.firstOrNull {
-                                it.title.trim() == title && it.badge != "待上线" && it.id.matches(Regex("[0-9]{1,30}"))
-                            }
-                        }.getOrNull() ?: return@submit null
-                        val full = runCatching { repo.detail(found) }.getOrNull() ?: return@submit null
-                        if (full.episodes.isEmpty()) return@submit null
-                        val itemId = row.itemId.trim().ifBlank {
-                            row.series.id.removePrefix("reservation:").trim()
-                        }
-                        com.hongguotv.core.CloudReservation(
-                            series = found.copy(
-                                title = found.title.ifBlank { row.series.title },
-                                cover = found.cover.ifBlank { full.series.cover.ifBlank { row.series.cover } },
-                                description = found.description.ifBlank {
-                                    full.series.description.ifBlank { row.series.description }
-                                },
-                                badge = found.badge.ifBlank { "全 ${full.episodes.size} 集" },
-                                // 以最新在线元数据的角标为准（如“红果首发”），不再沿用旧“预告”
-                                officialBadge = found.officialBadge.ifBlank { full.series.officialBadge },
-                            ),
-                            online = true,
-                            publishAt = 0L,
-                            itemId = itemId,
-                        )
-                    }
-                }
-                for (task in tasks) {
-                    val item = runCatching { task.get(12, java.util.concurrent.TimeUnit.SECONDS) }.getOrNull()
-                    if (item != null) promoted += item
-                }
-            } finally {
-                pool.shutdownNow()
-            }
-        }
-        // 多本详情接口可能不带官方角标：对缺失角标的已上线剧用搜索补齐最新角标（如“红果首发”）
-        val needBadge = promoted.withIndex().filter { it.value.series.officialBadge.isBlank() }
-        if (needBadge.isNotEmpty()) {
-            val pool = java.util.concurrent.Executors.newFixedThreadPool(minOf(4, needBadge.size))
-            try {
-                val tasks = needBadge.map { pair ->
-                    val idx = pair.index
-                    pool.submit {
-                        val row = promoted[idx]
-                        val title = row.series.title.trim()
-                        if (title.isBlank()) return@submit
-                        val repo = ContentRepository(http)
-                        val found = runCatching {
-                            repo.searchAll(title, 1, null).items.firstOrNull {
-                                it.title.trim() == title && it.badge != "待上线" && it.id.matches(Regex("[0-9]{1,30}"))
-                            }
-                        }.getOrNull() ?: return@submit
-                        val freshBadge = found.officialBadge.trim()
-                        if (freshBadge.isNotBlank()) {
-                            promoted[idx] = row.copy(
-                                series = row.series.copy(officialBadge = freshBadge),
-                            )
-                        }
-                    }
-                }
-                for (task in tasks) runCatching { task.get(8, java.util.concurrent.TimeUnit.SECONDS) }
-            } finally {
-                pool.shutdownNow()
-            }
-        }
-        return promoted
     }
 
     private fun retryPendingReservationCancels(
@@ -373,6 +346,7 @@ object AccountManager {
         store = LocalAccountStore(appContext)
         profileCache = appContext.getSharedPreferences("hongguo_account_profile_cache_v1", Context.MODE_PRIVATE)
         pendingCancelPrefs = appContext.getSharedPreferences("hongguo_account_pending_reserve_cancel_v1", Context.MODE_PRIVATE)
+        reservationBadgePrefs = appContext.getSharedPreferences("hongguo_reservation_badge_checked_v1", Context.MODE_PRIVATE)
         val saved = store?.read()
         val upgradedSaved = saved?.let { AccountDeviceIdentity.applyCached(it) }
         if (saved != null && upgradedSaved != null && upgradedSaved != saved) {
@@ -514,6 +488,7 @@ object AccountManager {
         cachedCloudHistory = emptyList()
         cloudHistorySyncedAt = 0L
         likedIds = emptySet()
+        onlineReservationSeries = emptyList()
         store?.clear()
     }
 

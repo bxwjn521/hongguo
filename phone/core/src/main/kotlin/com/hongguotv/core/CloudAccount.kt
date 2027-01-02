@@ -488,26 +488,34 @@ class CloudAccountClient(private val http: OkHttpClient) {
         val merged = mutableListOf<CloudReservation>()
         var offset = 0
         var hasMore = false
+        var sessionId = ""
         for (page in 0 until 10) {
+            // 对齐官方 App GetUserSubscribeListRequest：已上线/未上线分别请求 is_online，
+            // subscribe_offset 固定为 0，version=1，翻页携带服务端 session_id。
+            val params = linkedMapOf(
+                "offset" to offset.toString(),
+                "limit" to "20",
+                "is_online" to online.toString(),
+                "tab_type" to "13",
+                "subscribe_order_type" to "0",
+                "swipe_type" to "0",
+                "need_calendar_schema" to "false",
+                "subscribe_offset" to "0",
+                "version" to "1",
+            )
+            if (sessionId.isNotBlank()) params["session_id"] = sessionId
             val raw =
                 json(
                     credentials,
                     "/reading/user/subscribe/list/v1/",
-                    mapOf(
-                        "offset" to offset.toString(),
-                        "limit" to "20",
-                        "is_online" to online.toString(),
-                        "tab_type" to "13",
-                        "subscribe_order_type" to "0",
-                        "swipe_type" to "0",
-                        "need_calendar_schema" to "false",
-                        "subscribe_offset" to offset.toString(),
-                    ),
+                    params,
                     host = "api5-normal-lq.fqnovel.com",
                 )
             val pageRows = parseReservations(raw, online)
             merged.addAll(pageRows)
             val data = raw.optJSONObject("data")
+            val nextSession = data?.str("session_id").orEmpty().trim()
+            if (nextSession.isNotBlank()) sessionId = nextSession
             hasMore = data?.optBoolean("has_more", false) ?: raw.optBoolean("has_more", false)
             val next = data?.optInt("next_offset", -1) ?: raw.optInt("next_offset", -1)
             if (!hasMore || next <= offset) break
@@ -784,9 +792,11 @@ class CloudAccountClient(private val http: OkHttpClient) {
                             row.optJSONObject("subscribe_data")
                                 ?: row.optJSONObject("video_data")
                                 ?: row
+                        val videoDetail = video.optJSONObject("video_detail")
                         val seriesId =
                             video
                                 .str("series_id")
+                                .ifBlank { videoDetail?.str("series_id").orEmpty() }
                                 .ifBlank { row.str("series_id") }
                                 .ifBlank { row.str("book_id") }
                         // Unpublished entries use a flat reservation item, without a playable
@@ -804,26 +814,16 @@ class CloudAccountClient(private val http: OkHttpClient) {
                         val title =
                             row.str("series_title")
                                 .ifBlank { video.str("title") }
+                                .ifBlank { videoDetail?.str("title").orEmpty() }
                                 .ifBlank { video.str("book_name") }
                                 .ifBlank { row.str("name") }
                         if (title.isBlank()) return@mapNotNull null
-                        if (row.has("is_online")) {
-                            val rawOnline = row.opt("is_online")
-                            val flag = when (rawOnline) {
-                                is Boolean -> rawOnline
-                                is Number -> rawOnline.toInt() != 0
-                                is String -> when (rawOnline.trim().lowercase()) {
-                                    "1", "true" -> true
-                                    "0", "false" -> false
-                                    else -> null
-                                }
-                                else -> null
-                            }
-                            if (flag != null && flag != online) return@mapNotNull null
-                        }
+                        // 官方 App 直接信任 is_online 对应 tab 返回的 subscribe_items，
+                        // 不再按条目里的 is_online 字段做客户端二次过滤。
                         val cover =
                             row.str("series_cover_url")
                                 .ifBlank { video.str("cover") }
+                                .ifBlank { videoDetail?.str("cover").orEmpty() }
                                 .ifBlank { video.str("cover_url") }
                                 .ifBlank { video.str("thumb_url") }
                         // 未上线预约的时间在 expected_publish_time；已上线条目用 schedule_publish_time。
@@ -852,11 +852,13 @@ class CloudAccountClient(private val http: OkHttpClient) {
                                     .ifBlank { row.str("item_desc") },
                                 if (online)
                                     episodeBadge(video)
+                                        .ifBlank { videoDetail?.let { episodeBadge(it) }.orEmpty() }
                                         .ifBlank { episodeBadge(row) }
                                         .ifBlank { "已上线" }
                                 else "待上线",
                                 video.str("category"),
-                                OfficialBadge.extract(video, row),
+                                OfficialBadge.extract(video, videoDetail, row)
+                                    .ifBlank { OfficialBadge.recommendText(video, videoDetail, row) },
                             )
                         CloudReservation(
                             series,

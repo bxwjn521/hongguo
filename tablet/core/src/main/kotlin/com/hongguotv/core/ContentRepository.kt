@@ -1044,6 +1044,23 @@ constructor(
             .lowercase(java.util.Locale.ROOT).filter { it.isLetterOrDigit() }
     }
 
+    /** 按官方已上线预约 ID 精确匹配 App 搜索结果，仅读取官方角标（新剧/红果首发等）。 */
+    fun officialBadgeForSeries(title: String, seriesId: String): String {
+        val kw = title.trim()
+        if (kw.isBlank() || kw.length > 80 || !seriesId.matches(Regex("[0-9]{1,30}"))) return ""
+        return RequestScope.withDeadline(System.nanoTime() + TimeUnit.SECONDS.toNanos(12)) {
+            runCatching {
+                    appSearch(kw, 1, ContentType.SHORT)
+                        .items
+                        .firstOrNull { it.id == seriesId }
+                        ?.officialBadge
+                        ?.trim()
+                        .orEmpty()
+                }
+                .getOrDefault("")
+        }
+    }
+
     /** Keep website pagination while available; blocked pages require a registered App search session. */
     fun searchAll(keyword: String, page: Int = 1, type: ContentType? = null): CatalogPage {
         val base = searchAllBase(keyword, page, type)

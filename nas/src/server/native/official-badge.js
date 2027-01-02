@@ -61,4 +61,31 @@ function extractOfficialBadge(video) {
   return candidates[0] || null;
 }
 
-module.exports = { extractOfficialBadge };
+function recommendTextFrom(root) {
+  if (!root || typeof root !== 'object') return '';
+  const item = maybeJson(root.rec_text_item);
+  if (!item || typeof item !== 'object') return '';
+  const candidates = [item.RecommendText, item.recommend_text, item.text, item.content];
+  for (const candidate of candidates) {
+    const text = cleanText(candidate);
+    if (text && text.length <= 16 && !/^\d+$/.test(text)) return text;
+  }
+  return '';
+}
+
+// 预约列表推荐角标：subscribe_data.rec_text_item.RecommendText（如「3616万热度」）
+function extractRecommendBadge(...roots) {
+  for (const root of roots) {
+    if (!root || typeof root !== 'object') continue;
+    const text = recommendTextFrom(root);
+    if (text) return { text, color: '' };
+    const detail = root.video_detail;
+    if (detail && typeof detail === 'object') {
+      const dText = recommendTextFrom(detail);
+      if (dText) return { text: dText, color: '' };
+    }
+  }
+  return null;
+}
+
+module.exports = { extractOfficialBadge, extractRecommendBadge };
