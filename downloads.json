@@ -1,39 +1,39 @@
 {
   "schema": 1,
-  "updatedAt": "2027-01-02T04:22:57Z",
+  "updatedAt": "2027-01-02T05:48:28Z",
   "platforms": {
     "tv": {
       "label": "TV端",
-      "version": "0.3.29",
-      "versionCode": 32,
-      "tag": "tv-v0.3.29",
-      "apkName": "Hongguo-TV-v0.3.29.apk",
-      "apkUrl": "https://github.com/bxwjn521/hongguo/releases/download/tv-v0.3.29/Hongguo-TV-v0.3.29.apk",
-      "sha256": "a849e60992ee0584e4957f6d50b935e945f4df5a5e1eaafd83b82dc8a3f1fe30",
-      "notes": "红果 TV端 v0.3.29 更新内容：\n1. 同步预约刷新修复与最新客户端版本。\n2. 版本号升级发布。",
-      "publishedAt": "2027-01-02T04:22:57Z"
+      "version": "0.3.30",
+      "versionCode": 33,
+      "tag": "tv-v0.3.30",
+      "apkName": "Hongguo-TV-v0.3.30.apk",
+      "apkUrl": "https://github.com/bxwjn521/hongguo/releases/download/tv-v0.3.30/Hongguo-TV-v0.3.30.apk",
+      "sha256": "ff94d8a51492b5597364a5df96c73f6e55be8eba8d6f5eff937aa081e0aa3188",
+      "notes": "红果 TV端 v0.3.30 更新内容：\n1. 同步预约逻辑对齐官方与推荐角标解析显示。\n2. 同步取消预约与角标修复。\n3. 版本号升级发布。",
+      "publishedAt": "2027-01-02T05:48:27Z"
     },
     "phone": {
       "label": "手机端",
-      "version": "0.1.32",
-      "versionCode": 33,
-      "tag": "phone-v0.1.32",
-      "apkName": "Hongguo-Phone-v0.1.32.apk",
-      "apkUrl": "https://github.com/bxwjn521/hongguo/releases/download/phone-v0.1.32/Hongguo-Phone-v0.1.32.apk",
-      "sha256": "34f8721943fb02c6fc897b5fe2742c5527d7dbe2149241bc2bab2d6bd67e63fb",
-      "notes": "红果 手机端 v0.1.32 更新内容：\n1. 修复“我的 → 预约 → 未上线”下滑刷新后，实际已可播放的剧集仍留在未上线、需切到已上线再刷新才移动的问题。\n2. 刷新时先完成实际可播状态校验（剧集详情/搜索校验），再一次性写回并结束刷新；首页顶部“预约”与我的预约同步更新。\n3. 兼容预约接口 is_online 的布尔/数字/字符串格式。",
-      "publishedAt": "2027-01-02T04:22:57Z"
+      "version": "0.1.33",
+      "versionCode": 34,
+      "tag": "phone-v0.1.33",
+      "apkName": "Hongguo-Phone-v0.1.33.apk",
+      "apkUrl": "https://github.com/bxwjn521/hongguo/releases/download/phone-v0.1.33/Hongguo-Phone-v0.1.33.apk",
+      "sha256": "2c8057ebb91d40e9a346f9c954bf5dcaaffc9f349b361268cce1fa54b9f72c50",
+      "notes": "红果 手机端 v0.1.33 更新内容：\n1. 预约逻辑对齐官方：已上线/未上线按 is_online 独立请求，补齐 version=1、subscribe_offset=0、session_id 翻页，移除客户端二次过滤和本地强行纠正。\n2. 预约列表解析并显示官方推荐角标（如“3616万热度”），不再丢失角标。\n3. 首页顶部“预约”标签海报改为榜单/筛选同款样式，剧集 ID 和顺序严格来自官方已上线预约接口，并按 ID 补全官方标签。\n4. 修复预约取消失败与转已上线后旧“预告”角标残留问题。\n5. 版本号升级发布。",
+      "publishedAt": "2027-01-02T05:48:28Z"
     },
     "tablet": {
       "label": "平板端",
-      "version": "0.1.30",
-      "versionCode": 31,
-      "tag": "tablet-v0.1.30",
-      "apkName": "Hongguo-Tablet-v0.1.30.apk",
-      "apkUrl": "https://github.com/bxwjn521/hongguo/releases/download/tablet-v0.1.30/Hongguo-Tablet-v0.1.30.apk",
-      "sha256": "0b4e48fcb30275e8ed961136de828510f7acc1e9c9b7cae5a0b579cf63fe9c1f",
-      "notes": "红果 平板端 v0.1.30 更新内容：\n1. 同步修复未上线预约刷新后未即时纠正为已上线的问题。\n2. 刷新结束前完成实际可播校验并一次性更新本地状态。\n3. 版本号升级发布。",
-      "publishedAt": "2027-01-02T04:22:57Z"
+      "version": "0.1.31",
+      "versionCode": 32,
+      "tag": "tablet-v0.1.31",
+      "apkName": "Hongguo-Tablet-v0.1.31.apk",
+      "apkUrl": "https://github.com/bxwjn521/hongguo/releases/download/tablet-v0.1.31/Hongguo-Tablet-v0.1.31.apk",
+      "sha256": "cfd6ba33e28f98b0e0bfec187464ebe68d526866e1cbf4de7ab4b3b61a561fed",
+      "notes": "红果 平板端 v0.1.31 更新内容：\n1. 同步预约逻辑对齐官方、推荐角标解析显示与取消预约修复。\n2. 首页顶部“预约”标签海报改为榜单/筛选同款样式，剧集 ID 来自官方已上线预约接口。\n3. 版本号升级发布。",
+      "publishedAt": "2027-01-02T05:48:28Z"
     }
   }
 }
