@@ -1,39 +1,39 @@
 {
   "schema": 1,
-  "updatedAt": "2027-01-01T18:39:46Z",
+  "updatedAt": "2027-01-02T03:43:28Z",
   "platforms": {
     "tv": {
       "label": "TV端",
-      "version": "0.3.25",
-      "versionCode": 28,
-      "tag": "tv-v0.3.25",
-      "apkName": "Hongguo-TV-v0.3.25.apk",
-      "apkUrl": "https://github.com/bxwjn521/hongguo/releases/download/tv-v0.3.25/Hongguo-TV-v0.3.25.apk",
-      "sha256": "cb90d6b57357ffa8e3b93f0c05a811c77d425b35bfb32b7175696fe49825a97d",
-      "notes": "红果 TV端 v0.3.25 更新内容：\n1. 首页推荐流增加卡片曝光与行为反馈上报，提升个性化推荐效果。\n2. 同步推荐流协议与加载优化，新增起播/切集行为埋点。\n3. 版本号升级发布。",
-      "publishedAt": "2027-01-01T18:39:46Z"
+      "version": "0.3.26",
+      "versionCode": 29,
+      "tag": "tv-v0.3.26",
+      "apkName": "Hongguo-TV-v0.3.26.apk",
+      "apkUrl": "https://github.com/bxwjn521/hongguo/releases/download/tv-v0.3.26/Hongguo-TV-v0.3.26.apk",
+      "sha256": "721cf604bfc5ccec2237475562241b0128545262a7d6ae935642ff91f263269b",
+      "notes": "红果 TV端 v0.3.26 更新内容：\n1. 同步推荐流加载兜底与请求超时优化。\n2. 版本号升级发布。",
+      "publishedAt": "2027-01-02T03:43:28Z"
     },
     "phone": {
       "label": "手机端",
-      "version": "0.1.28",
-      "versionCode": 29,
-      "tag": "phone-v0.1.28",
-      "apkName": "Hongguo-Phone-v0.1.28.apk",
-      "apkUrl": "https://github.com/bxwjn521/hongguo/releases/download/phone-v0.1.28/Hongguo-Phone-v0.1.28.apk",
-      "sha256": "a8c49746ccf2816554b09ff5b9493afd2d46c674d1627f2ba54c9c8ffab4f9e4",
-      "notes": "红果 手机端 v0.1.28 更新内容：\n1. 首页推荐流增加卡片曝光统计、过滤上下文/已展示推荐组回传，行为上报对齐官方个性化推荐。\n2. 推荐流请求补充登录态参数并优先使用账号设备身份；真人/AI/推荐统一官方单列续刷协议。\n3. 新增启动激活与起播/切集 AppLog 行为埋点；优化首页预加载、去重与返回首页画面恢复，已看完短剧重播最后一集。\n4. 版本号升级发布。",
-      "publishedAt": "2027-01-01T18:39:46Z"
+      "version": "0.1.29",
+      "versionCode": 30,
+      "tag": "phone-v0.1.29",
+      "apkName": "Hongguo-Phone-v0.1.29.apk",
+      "apkUrl": "https://github.com/bxwjn521/hongguo/releases/download/phone-v0.1.29/Hongguo-Phone-v0.1.29.apk",
+      "sha256": "54f38c19f2afedbb143cc154e94342fc59b1918cdd067c0c55de29d8ccca8db0",
+      "notes": "红果 手机端 v0.1.29 更新内容：\n1. 修复从首页进入播放页播放超过 10 分钟后返回首页卡在加载、黑屏但有声音的问题。\n2. 首页推荐流支持按剧保存 10 分钟临时进度，上滑切换下一部后再滑回可继续上次集数和位置。\n3. 相关剧集改为播放时小范围异步预取，点击更快，切换剧集自动清理旧缓存。\n4. 优化推荐流加载失败兜底与请求超时。",
+      "publishedAt": "2027-01-02T03:43:28Z"
     },
     "tablet": {
       "label": "平板端",
-      "version": "0.1.26",
-      "versionCode": 27,
-      "tag": "tablet-v0.1.26",
-      "apkName": "Hongguo-Tablet-v0.1.26.apk",
-      "apkUrl": "https://github.com/bxwjn521/hongguo/releases/download/tablet-v0.1.26/Hongguo-Tablet-v0.1.26.apk",
-      "sha256": "887daa901f9ebd3cbfd84e62968709fd5bd61a965a5ba13cc88ba5f15ee39d8a",
-      "notes": "红果 平板端 v0.1.26 更新内容：\n1. 同步首页推荐流行为上报与个性化推荐优化：卡片曝光统计、过滤反馈与 AppLog 行为埋点。\n2. 优化首页预加载、去重与返回首页画面恢复，已看完短剧重播最后一集。\n3. 版本号升级发布。",
-      "publishedAt": "2027-01-01T18:39:46Z"
+      "version": "0.1.27",
+      "versionCode": 28,
+      "tag": "tablet-v0.1.27",
+      "apkName": "Hongguo-Tablet-v0.1.27.apk",
+      "apkUrl": "https://github.com/bxwjn521/hongguo/releases/download/tablet-v0.1.27/Hongguo-Tablet-v0.1.27.apk",
+      "sha256": "b71c9e84dbe58ec3454f980500a23b001d0e83665355e8bca9675f056be3e39e",
+      "notes": "红果 平板端 v0.1.27 更新内容：\n1. 同步修复首页播放后返回卡加载与黑屏有声问题。\n2. 同步首页按剧保存 10 分钟临时进度，滑走再滑回续播。\n3. 同步相关剧集小范围异步预取与切剧缓存清理。\n4. 同步推荐流加载兜底与超时优化。",
+      "publishedAt": "2027-01-02T03:43:28Z"
     }
   }
 }
