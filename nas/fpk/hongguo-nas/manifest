@@ -1,5 +1,5 @@
 appname               = hongguo-nas
-version               = 1.0.28
+version               = 1.0.29
 display_name          = 红果
 desc                  = 飞牛 NAS 上的红果短剧播放服务：榜单随机播放、预缓存、评论弹幕、安卓客户端下载。
 platform              = all

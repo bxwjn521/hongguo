@@ -304,7 +304,25 @@ object LocalStore {
 
     private fun mergeReservationsInternal(reservationsIn: List<CloudReservation>) {
         val now = System.currentTimeMillis()
-        for (r in reservationsIn.reversed()) {
+        // 同一部剧同时出现在“未上线/已上线”列表时，以已上线记录为准，避免旧未上线记录覆盖新状态。
+        val deduped = LinkedHashMap<String, CloudReservation>()
+        for (r in reservationsIn) {
+            val existing = deduped[r.series.id]
+            if (existing == null || (!existing.online && r.online)) deduped[r.series.id] = r
+        }
+        // 未上线平铺预约条目（reservation:<item_id>）上线后，清理旧占位条目。
+        val onlineItemIds = reservationsIn.asSequence()
+            .filter { it.online }
+            .map { it.itemId.trim() }
+            .filter { it.isNotEmpty() }
+            .toSet()
+        if (onlineItemIds.isNotEmpty()) {
+            reservations.removeAll { entry ->
+                entry.series.id.startsWith("reservation:") &&
+                    entry.series.id.removePrefix("reservation:").trim() in onlineItemIds
+            }
+        }
+        for (r in deduped.values.toList().reversed()) {
             val s = r.series
             val publishAt = if (r.online) 0L else r.publishAt
             val reservationItemId = if (r.online) r.itemId else ""
