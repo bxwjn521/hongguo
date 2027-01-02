@@ -450,6 +450,40 @@ class CloudAccountClient(private val http: OkHttpClient) {
      * upstream categories separate; an unpublished series is never playable. The upstream
      * pagination contract is unverified, so expose only this requested batch.
      */
+    /** 批量查询剧集详情，返回已可播放（有集数）的在线剧集，用于纠正预约状态滞后。 */
+    fun onlineSeriesByIds(credentials: AccountCredentials, ids: Collection<String>): Map<String, Series> {
+        val clean = ids.map { it.trim() }.filter { it.matches(Regex("[0-9]{1,30}")) }.distinct()
+        if (clean.isEmpty()) return emptyMap()
+        val out = linkedMapOf<String, Series>()
+        for (batch in clean.chunked(20)) {
+            val raw = runCatching {
+                json(
+                    credentials,
+                    "/reading/bookapi/multi-detail/v1/",
+                    mapOf("book_id" to batch.joinToString(","), "book_type" to "2"),
+                )
+            }.getOrNull() ?: continue
+            val rows = raw.optJSONArray("data") ?: continue
+            rows.objects().forEach { row ->
+                val id = row.str("book_id").ifEmpty { row.str("series_id") }
+                val title = row.str("book_name").ifEmpty { row.str("series_title") }.ifEmpty { row.str("title") }
+                if (!id.matches(Regex("[0-9]{1,30}")) || title.isBlank()) return@forEach
+                val badge = episodeBadge(row)
+                if (badge.isBlank()) return@forEach
+                out[id] = Series(
+                    id,
+                    title,
+                    cleanUrl(row.str("thumb_url").ifEmpty { row.str("series_cover") }),
+                    row.str("abstract").ifEmpty { row.str("series_intro") },
+                    badge,
+                    "",
+                    OfficialBadge.extract(row),
+                )
+            }
+        }
+        return out
+    }
+
     fun reservations(credentials: AccountCredentials, online: Boolean): List<CloudReservation> {
         val merged = mutableListOf<CloudReservation>()
         var offset = 0
@@ -773,8 +807,20 @@ class CloudAccountClient(private val http: OkHttpClient) {
                                 .ifBlank { video.str("book_name") }
                                 .ifBlank { row.str("name") }
                         if (title.isBlank()) return@mapNotNull null
-                        if (row.has("is_online") && row.optBoolean("is_online") != online)
-                            return@mapNotNull null
+                        if (row.has("is_online")) {
+                            val rawOnline = row.opt("is_online")
+                            val flag = when (rawOnline) {
+                                is Boolean -> rawOnline
+                                is Number -> rawOnline.toInt() != 0
+                                is String -> when (rawOnline.trim().lowercase()) {
+                                    "1", "true" -> true
+                                    "0", "false" -> false
+                                    else -> null
+                                }
+                                else -> null
+                            }
+                            if (flag != null && flag != online) return@mapNotNull null
+                        }
                         val cover =
                             row.str("series_cover_url")
                                 .ifBlank { video.str("cover") }
