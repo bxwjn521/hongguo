@@ -1291,12 +1291,24 @@ constructor(
 
     private val relatedCache = linkedMapOf<String, RelatedResult>()
     private val relatedRowsCache = linkedMapOf<String, List<RelatedWork>>()
+    private val relatedRowsLocks = java.util.concurrent.ConcurrentHashMap<String, Any>()
 
     private fun fetchRelatedRows(id: String, force: Boolean = false): List<RelatedWork> {
         if (!force)
             synchronized(relatedRowsCache) {
                 relatedRowsCache[id]?.let { return it }
             }
+        val lock = relatedRowsLocks.getOrPut(id) { Any() }
+        synchronized(lock) {
+            if (!force)
+                synchronized(relatedRowsCache) {
+                    relatedRowsCache[id]?.let { return it }
+                }
+            return fetchRelatedRowsLocked(id, force)
+        }
+    }
+
+    private fun fetchRelatedRowsLocked(id: String, force: Boolean): List<RelatedWork> {
         var failure: Exception? = null
         val values =
             VendorConstants.device.toMutableMap().apply {
@@ -1409,6 +1421,16 @@ constructor(
             group.members.forEach { out.add(it.copy(groupKey = "g${index + 1}")) }
         }
         return out
+    }
+
+    /** 快速首屏：只请求当前剧的主相关列表，不等反向季校验和分组补全，立即返回可展示条目。 */
+    fun relatedBase(id: String, force: Boolean = false): RelatedResult {
+        require(id.matches(Regex("[0-9]{1,30}")))
+        if (!force)
+            synchronized(relatedCache) {
+                relatedCache[id]?.let { return it }
+            }
+        return RelatedResult(0, "", fetchRelatedRows(id, force))
     }
 
     fun relatedInfo(id: String, force: Boolean = false): RelatedResult {

@@ -230,6 +230,7 @@ fun PlayerScreen(
     var popupWidth by remember { mutableIntStateOf(0) }
     var popupHeight by remember { mutableIntStateOf(0) }
     var landscapeRelated by remember { mutableStateOf<RelatedResult?>(null) }
+    var landscapeRelatedSource by remember { mutableStateOf("") }
     var landscapeRelatedLoading by remember { mutableStateOf(false) }
     var landscapeRelatedError by remember { mutableStateOf<String?>(null) }
     fun exitLandscape() {
@@ -312,12 +313,29 @@ fun PlayerScreen(
     LaunchedEffect(landscapeMode, panel, player.currentSeries?.id) {
         if (!landscapeMode || panel != PlayerPanel.RELATED) return@LaunchedEffect
         val s = player.currentSeries ?: return@LaunchedEffect
-        landscapeRelated = null
+        if (landscapeRelatedSource != s.id) {
+            landscapeRelated = null
+            landscapeRelatedSource = ""
+        }
         landscapeRelatedLoading = true
         landscapeRelatedError = null
+        // 先取主相关列表立即展示，再后台补全季信息和分组
+        val base = withContext(Dispatchers.IO) { runCatching { player.repository.relatedBase(s.id) } }
+        base.onSuccess {
+            if (player.currentSeries?.id == s.id) {
+                landscapeRelated = it
+                landscapeRelatedSource = s.id
+            }
+        }
         val result = withContext(Dispatchers.IO) { runCatching { player.repository.relatedInfo(s.id) } }
-        result.onSuccess { landscapeRelated = it }
-            .onFailure { landscapeRelatedError = it.message ?: "相关剧集加载失败" }
+        result.onSuccess {
+            if (player.currentSeries?.id == s.id) {
+                landscapeRelated = it
+                landscapeRelatedSource = s.id
+            }
+        }.onFailure {
+            if (landscapeRelated == null) landscapeRelatedError = it.message ?: "相关剧集加载失败"
+        }
         landscapeRelatedLoading = false
     }
     val currentThumbs = player.currentThumbs
@@ -2516,9 +2534,12 @@ private fun PanelContent(
         if (relatedWorks != null || relatedLoading) return@LaunchedEffect
         relatedLoading = true
         relatedError = null
+        // 先取主相关列表立即展示，再后台补全季信息和分组
+        val base = withContext(Dispatchers.IO) { runCatching { player.repository.relatedBase(s.id) } }
+        base.onSuccess { if (relatedWorks == null) relatedWorks = it }
         val result = withContext(Dispatchers.IO) { runCatching { player.repository.relatedInfo(s.id) } }
         result.onSuccess { relatedWorks = it }
-            .onFailure { relatedError = it.message ?: "相关剧集加载失败" }
+            .onFailure { if (relatedWorks == null) relatedError = it.message ?: "相关剧集加载失败" }
         relatedLoading = false
     }
     Column(
@@ -2774,7 +2795,7 @@ private fun PanelContent(
                     androidx.compose.runtime.derivedStateOf { relatedGridState.firstVisibleItemIndex >= 10 }
                 }
                 when {
-                    displayWorks.isEmpty() && relatedLoading -> Box(
+                    works == null && relatedLoading -> Box(
                         modifier = Modifier.fillMaxWidth().height(260.dp),
                         contentAlignment = Alignment.Center
                     ) { CircularProgressIndicator(Modifier.size(26.dp), color = Accent) }
@@ -3331,7 +3352,7 @@ private fun LandscapeRelatedSidebar(
     Column(modifier = modifier.landscapeSidebar(end = false)) {
         LandscapeSidebarHeader("相关剧集")
         when {
-            displayWorks.isEmpty() && loading -> Box(
+            works == null && loading -> Box(
                 modifier = Modifier.fillMaxWidth().weight(1f),
                 contentAlignment = Alignment.Center
             ) { CircularProgressIndicator(Modifier.size(24.dp), color = Accent) }
