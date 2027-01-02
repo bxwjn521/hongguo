@@ -1,39 +1,39 @@
 {
   "schema": 1,
-  "updatedAt": "2027-01-02T03:56:29Z",
+  "updatedAt": "2027-01-02T04:09:16Z",
   "platforms": {
     "tv": {
       "label": "TV端",
-      "version": "0.3.27",
-      "versionCode": 30,
-      "tag": "tv-v0.3.27",
-      "apkName": "Hongguo-TV-v0.3.27.apk",
-      "apkUrl": "https://github.com/bxwjn521/hongguo/releases/download/tv-v0.3.27/Hongguo-TV-v0.3.27.apk",
-      "sha256": "bf66478bee88b88f7e67d06cf5ee42704435ddcafd346c04717e1de4a6102f40",
-      "notes": "红果 TV端 v0.3.27 更新内容：\n1. 同步预约列表刷新修复与最新客户端版本。\n2. 版本号升级发布。",
-      "publishedAt": "2027-01-02T03:56:29Z"
+      "version": "0.3.28",
+      "versionCode": 31,
+      "tag": "tv-v0.3.28",
+      "apkName": "Hongguo-TV-v0.3.28.apk",
+      "apkUrl": "https://github.com/bxwjn521/hongguo/releases/download/tv-v0.3.28/Hongguo-TV-v0.3.28.apk",
+      "sha256": "7d8b14c542b5e0757ef6c083fed585b9d62decfb693476914021c80ae8d56869",
+      "notes": "红果 TV端 v0.3.28 更新内容：\n1. 同步相关作品底层快速首屏与请求去重优化。\n2. 版本号升级发布。",
+      "publishedAt": "2027-01-02T04:09:16Z"
     },
     "phone": {
       "label": "手机端",
-      "version": "0.1.30",
-      "versionCode": 31,
-      "tag": "phone-v0.1.30",
-      "apkName": "Hongguo-Phone-v0.1.30.apk",
-      "apkUrl": "https://github.com/bxwjn521/hongguo/releases/download/phone-v0.1.30/Hongguo-Phone-v0.1.30.apk",
-      "sha256": "245ae6c84f4a2e7e9f45c814ff828bdea530b58f3eb5652e4ced763161e2a164",
-      "notes": "红果 手机端 v0.1.30 更新内容：\n1. 修复“我的 → 预约 → 未上线”刷新后，已上线剧集仍停留在未上线列表的问题。\n2. 首页顶部“预约”标签（等同已上线预约）下滑刷新时，同步将刚上线的预约显示到已上线列表。\n3. 合并线上/线下预约时优先采用已上线记录，并清理上线后残留的未上线占位条目。",
-      "publishedAt": "2027-01-02T03:56:29Z"
+      "version": "0.1.31",
+      "versionCode": 32,
+      "tag": "phone-v0.1.31",
+      "apkName": "Hongguo-Phone-v0.1.31.apk",
+      "apkUrl": "https://github.com/bxwjn521/hongguo/releases/download/phone-v0.1.31/Hongguo-Phone-v0.1.31.apk",
+      "sha256": "14495bed3a8f320cbc19a56b2ab7fce5edb0f81f79a230af3053ea93e1271850",
+      "notes": "红果 手机端 v0.1.31 更新内容：\n1. 优化播放页“相关剧集”加载：打开后立即显示主相关列表（下一季、其他季、同 IP 等），不再只显示当前剧海报长时间等待。\n2. 当前剧季号校验与同季分组改为后台补全并自动更新列表。\n3. 主相关列表请求去重，预取与打开面板不再重复请求；横屏重新打开不再清空旧列表。",
+      "publishedAt": "2027-01-02T04:09:16Z"
     },
     "tablet": {
       "label": "平板端",
-      "version": "0.1.28",
-      "versionCode": 29,
-      "tag": "tablet-v0.1.28",
-      "apkName": "Hongguo-Tablet-v0.1.28.apk",
-      "apkUrl": "https://github.com/bxwjn521/hongguo/releases/download/tablet-v0.1.28/Hongguo-Tablet-v0.1.28.apk",
-      "sha256": "bf0f3e341ace5a315316833f2483798744775f446f87cf6a746a7085a673fa36",
-      "notes": "红果 平板端 v0.1.28 更新内容：\n1. 同步修复预约列表刷新后已上线剧集仍停留在未上线列表的问题。\n2. 首页顶部“预约”标签刷新同步更新已上线预约。\n3. 版本号升级发布。",
-      "publishedAt": "2027-01-02T03:56:29Z"
+      "version": "0.1.29",
+      "versionCode": 30,
+      "tag": "tablet-v0.1.29",
+      "apkName": "Hongguo-Tablet-v0.1.29.apk",
+      "apkUrl": "https://github.com/bxwjn521/hongguo/releases/download/tablet-v0.1.29/Hongguo-Tablet-v0.1.29.apk",
+      "sha256": "0de611574a30a238a96999b07acafacd5a7b8962ecda4b783ba8c79197f7b777",
+      "notes": "红果 平板端 v0.1.29 更新内容：\n1. 同步优化播放页“相关剧集”快速首屏展示，季号与分组后台补全。\n2. 主相关列表请求去重，横屏保留已有列表。\n3. 版本号升级发布。",
+      "publishedAt": "2027-01-02T04:09:16Z"
     }
   }
 }
