@@ -212,7 +212,8 @@ object AccountManager {
             if (detail != null) {
                 promoted += com.hongguotv.core.CloudReservation(
                     series = detail.copy(
-                        officialBadge = row.series.officialBadge.ifBlank { detail.officialBadge },
+                        // 旧未上线记录的“预告”不能覆盖最新在线角标，缺失时后面再用搜索补全
+                        officialBadge = detail.officialBadge,
                     ),
                     online = true,
                     publishAt = 0L,
@@ -244,10 +245,13 @@ object AccountManager {
                         com.hongguotv.core.CloudReservation(
                             series = found.copy(
                                 title = found.title.ifBlank { row.series.title },
-                                cover = found.cover.ifBlank { row.series.cover },
-                                description = found.description.ifBlank { row.series.description },
+                                cover = found.cover.ifBlank { full.series.cover.ifBlank { row.series.cover } },
+                                description = found.description.ifBlank {
+                                    full.series.description.ifBlank { row.series.description }
+                                },
                                 badge = found.badge.ifBlank { "全 ${full.episodes.size} 集" },
-                                officialBadge = row.series.officialBadge.ifBlank { found.officialBadge },
+                                // 以最新在线元数据的角标为准（如“红果首发”），不再沿用旧“预告”
+                                officialBadge = found.officialBadge.ifBlank { full.series.officialBadge },
                             ),
                             online = true,
                             publishAt = 0L,
@@ -259,6 +263,36 @@ object AccountManager {
                     val item = runCatching { task.get(12, java.util.concurrent.TimeUnit.SECONDS) }.getOrNull()
                     if (item != null) promoted += item
                 }
+            } finally {
+                pool.shutdownNow()
+            }
+        }
+        // 多本详情接口可能不带官方角标：对缺失角标的已上线剧用搜索补齐最新角标（如“红果首发”）
+        val needBadge = promoted.withIndex().filter { it.value.series.officialBadge.isBlank() }
+        if (needBadge.isNotEmpty()) {
+            val pool = java.util.concurrent.Executors.newFixedThreadPool(minOf(4, needBadge.size))
+            try {
+                val tasks = needBadge.map { pair ->
+                    val idx = pair.index
+                    pool.submit {
+                        val row = promoted[idx]
+                        val title = row.series.title.trim()
+                        if (title.isBlank()) return@submit
+                        val repo = ContentRepository(http)
+                        val found = runCatching {
+                            repo.searchAll(title, 1, null).items.firstOrNull {
+                                it.title.trim() == title && it.badge != "待上线" && it.id.matches(Regex("[0-9]{1,30}"))
+                            }
+                        }.getOrNull() ?: return@submit
+                        val freshBadge = found.officialBadge.trim()
+                        if (freshBadge.isNotBlank()) {
+                            promoted[idx] = row.copy(
+                                series = row.series.copy(officialBadge = freshBadge),
+                            )
+                        }
+                    }
+                }
+                for (task in tasks) runCatching { task.get(8, java.util.concurrent.TimeUnit.SECONDS) }
             } finally {
                 pool.shutdownNow()
             }
@@ -633,6 +667,7 @@ object AccountManager {
         }
         val hintId = reservationItemId.trim()
         executor.execute {
+            var localOnly = false
             val result = runCatching {
                 if (online || hintId.isNotBlank()) {
                     var targetId = hintId
@@ -643,8 +678,25 @@ object AccountManager {
                             .orEmpty()
                             .trim()
                     }
-                    if (targetId.isBlank()) throw IllegalStateException("未找到预约记录，请刷新后重试")
-                    cloud.cancelSubscriptions(creds, listOf(targetId), true)
+                    if (targetId.isBlank()) {
+                        // 官方在线列表暂时没有（本地按可播状态纠正出的预约）：尝试按官方未上线记录取消
+                        val offline = runCatching {
+                            cloud.reservations(creds, false).firstOrNull { it.series.id == series.id }
+                        }.getOrNull()
+                        if (offline != null) {
+                            val offId = offline.itemId.trim()
+                            if (offId.isNotBlank()) {
+                                cloud.cancelSubscriptions(creds, listOf(offId), false)
+                            } else {
+                                cloud.reserve(creds, RelatedWork(series, "", true), false)
+                            }
+                        } else {
+                            // 官方两处列表均无记录（如本地纠正出的测试/残留条目）：只清理本地，不再提示未找到预约记录
+                            localOnly = true
+                        }
+                    } else {
+                        cloud.cancelSubscriptions(creds, listOf(targetId), true)
+                    }
                 } else if (series.id.startsWith("reservation:")) {
                     // 没有可播放剧集 ID 的未上线预约条目：按预约条目 ID + is_online=false 官方取消
                     val targetId = series.id.removePrefix("reservation:").trim()
@@ -656,8 +708,10 @@ object AccountManager {
             }
             Handler(Looper.getMainLooper()).post {
                 if (credentials != creds) return@post
-                result.onSuccess { onDone(true, null) }
-                    .onFailure { onDone(false, it.message ?: "取消预约失败，请稍后重试") }
+                result.onSuccess {
+                    if (localOnly) LocalStore.removeReservation(series.id)
+                    onDone(true, null)
+                }.onFailure { onDone(false, it.message ?: "取消预约失败，请稍后重试") }
             }
         }
     }

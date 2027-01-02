@@ -11,8 +11,8 @@ android {
         applicationId = "com.xiaobu.hongguo.tv"
         minSdk = 24
         targetSdk = 36
-        versionCode = 32
-        versionName = "0.3.29"
+        versionCode = 33
+        versionName = "0.3.30"
     }
 
     buildTypes {
